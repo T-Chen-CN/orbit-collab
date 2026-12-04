@@ -25,9 +25,10 @@ model User {
   createdTasks   Task[]            @relation("TaskCreator")
   timeLogs       TimeLog[]
   mcpTokens      McpToken[]
-  oauthAuthCodes OAuthAuthCode[]
-  oauthDevices   OAuthDeviceCode[]
-  activities     ActivityLog[]
+  oauthAuthCodes    OAuthAuthCode[]
+  oauthDevices      OAuthDeviceCode[]
+  activities        ActivityLog[]
+  githubConnections GitHubConnection[] @relation("GitHubConnectedBy")
 }
 
 model McpToken {
@@ -130,12 +131,56 @@ model Project {
   createdAt   DateTime  @default(now())
   updatedAt   DateTime  @updatedAt
 
-  statuses   WorkflowStatus[]
-  milestones Milestone[]
-  modules    Module[]
-  tasks      Task[]
-  activities ActivityLog[]
-  gitConfig  GitWebhookConfig?
+  statuses    WorkflowStatus[]
+  milestones  Milestone[]
+  modules     Module[]
+  tasks       Task[]
+  activities  ActivityLog[]
+  gitConfig   GitWebhookConfig?
+  githubRepos ProjectGitHubRepo[]
+}
+
+model GitHubConnection {
+  id                   String   @id @default(cuid())
+  singletonKey         String   @unique @default("default")
+  githubUserId         Int
+  login                String
+  name                 String   @default("")
+  avatarUrl            String   @default("")
+  profileUrl           String   @default("")
+  scopes               String   @default("")
+  accessTokenEncrypted String
+  connectedByUserId    String?
+  connectedAt          DateTime @default(now())
+  updatedAt            DateTime @updatedAt
+
+  connectedBy User? @relation("GitHubConnectedBy", fields: [connectedByUserId], references: [id], onDelete: SetNull)
+
+  @@index([connectedByUserId])
+}
+
+model ProjectGitHubRepo {
+  id              String    @id @default(cuid())
+  projectId       String
+  githubRepoId    Int
+  repoOwner       String
+  repoName        String
+  repoFullName    String
+  repoUrl         String    @default("")
+  isPrivate       Boolean   @default(false)
+  defaultBranch   String    @default("main")
+  remoteWebhookId Int?
+  webhookStatus   String    @default("PENDING") // ACTIVE | LOCAL_ONLY | FAILED | MANUAL
+  webhookError    String    @default("")
+  lastSyncedAt    DateTime?
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+
+  project Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  @@unique([projectId, repoFullName])
+  @@index([projectId])
+  @@index([repoFullName])
 }
 
 model GitWebhookConfig {
@@ -285,20 +330,21 @@ model TimeLog {
 }
 
 model GitLink {
-  id        String   @id @default(cuid())
-  taskId    String
-  provider  String // GITHUB | GITLAB | GITEE
-  kind      String // COMMIT | PR | BRANCH
-  ref       String
-  title     String
-  url       String   @default("")
-  state     String   @default("OPEN")
-  author    String   @default("")
-  createdAt DateTime @default(now())
+  id           String   @id @default(cuid())
+  taskId       String
+  provider     String   @default("GITHUB") // GITHUB
+  repoFullName String   @default("")
+  kind         String // COMMIT | PR | BRANCH
+  ref          String
+  title        String
+  url          String   @default("")
+  state        String   @default("OPEN")
+  author       String   @default("")
+  createdAt    DateTime @default(now())
 
   task Task @relation(fields: [taskId], references: [id], onDelete: Cascade)
 
-  @@unique([taskId, provider, kind, ref])
+  @@unique([taskId, provider, repoFullName, kind, ref])
   @@index([createdAt])
 }
 

@@ -23,13 +23,17 @@ import {
   getClientIp,
 } from "@/server/security/rate-limit";
 import {
-  computeGiteeSignature,
   computeGitHubSignature,
   extractTaskKeys,
   parseGitWebhookEvents,
   sanitizeHttpUrl,
   verifyGitWebhookSignature,
 } from "@/server/services/git-webhook.service";
+import {
+  isPublicWebhookOrigin,
+  parseGitHubRepoFullName,
+} from "@/server/services/github-oauth.service";
+import { decryptSecret, encryptSecret } from "@/server/security/crypto";
 import {
   computePkceS256Challenge,
   isExternalHttpsRedirectUri,
@@ -733,7 +737,7 @@ describe("Git Webhook Extraction, Signature Verification, URL Sanitization & Par
     expect(sanitizeHttpUrl("ftp://internal/file")).toBe("");
   });
 
-  it("verifies GitHub HMAC-SHA256, GitLab token, and Gitee both plain & HMAC-SHA256 signed mode", () => {
+  it("verifies GitHub HMAC-SHA256 signatures and rejects invalid or unsigned requests", () => {
     const secret = "orb_wh_test_secret_123456";
     const body = JSON.stringify({ commits: [{ id: "abc1234", message: "fix CORE-8" }] });
 
@@ -741,56 +745,33 @@ describe("Git Webhook Extraction, Signature Verification, URL Sanitization & Par
       "x-github-event": "push",
       "x-hub-signature-256": computeGitHubSignature(body, secret),
     });
-    expect(verifyGitWebhookSignature("GITHUB", ghValidHeaders, body, secret)).toBe(true);
-    expect(verifyGitWebhookSignature("GITHUB", ghValidHeaders, `${body} `, secret)).toBe(false);
+    expect(verifyGitWebhookSignature(ghValidHeaders, body, secret)).toBe(true);
+    expect(verifyGitWebhookSignature(ghValidHeaders, `${body} `, secret)).toBe(false);
+    expect(verifyGitWebhookSignature(new Headers({ "x-github-event": "push" }), body, secret)).toBe(
+      false
+    );
 
-    const glHeaders = new Headers({
-      "x-gitlab-event": "Merge Request Hook",
-      "x-gitlab-token": secret,
+    const genericHeaders = new Headers({
+      "x-github-event": "push",
+      "x-orbit-webhook-secret": secret,
     });
-    expect(verifyGitWebhookSignature("GITLAB", glHeaders, body, secret)).toBe(true);
-    expect(verifyGitWebhookSignature("GITLAB", glHeaders, body, "wrong")).toBe(false);
-
-    const giteePlainHeaders = new Headers({
-      "x-gitee-event": "Push Hook",
-      "x-gitee-token": secret,
-    });
-    expect(verifyGitWebhookSignature("GITEE", giteePlainHeaders, body, secret)).toBe(true);
-
-    // Gitee HMAC-SHA256 signed mode with fresh timestamp + replay rejection
-    const freshTs = String(Date.now());
-    const giteeSignedHeaders = new Headers({
-      "x-gitee-event": "Push Hook",
-      "x-gitee-timestamp": freshTs,
-      "x-gitee-token": computeGiteeSignature(freshTs, secret),
-    });
-    expect(
-      verifyGitWebhookSignature("GITEE", giteeSignedHeaders, body, secret, {
-        replayScope: "test-proj",
-      })
-    ).toBe(true);
-    // Exact replay within the same scope must be rejected
-    expect(
-      verifyGitWebhookSignature("GITEE", giteeSignedHeaders, body, secret, {
-        replayScope: "test-proj",
-      })
-    ).toBe(false);
-
-    // Gitee stale timestamp (>5m old) must be rejected
-    const staleTs = String(Date.now() - 6 * 60 * 1000);
-    const giteeStaleHeaders = new Headers({
-      "x-gitee-event": "Push Hook",
-      "x-gitee-timestamp": staleTs,
-      "x-gitee-token": computeGiteeSignature(staleTs, secret),
-    });
-    expect(verifyGitWebhookSignature("GITEE", giteeStaleHeaders, body, secret)).toBe(false);
+    expect(verifyGitWebhookSignature(genericHeaders, body, secret)).toBe(true);
+    expect(verifyGitWebhookSignature(genericHeaders, body, "wrong")).toBe(false);
   });
 
-  it("maps PR labeled/edited to PR_SYNC (non-transition) and strips dangerous URLs", () => {
+  it("maps GitHub PR actions accurately, extracts repository.full_name, handles ping, and strips dangerous URLs", () => {
+    // Ping event returns no tasks/links
+    expect(
+      parseGitWebhookEvents(new Headers({ "x-github-event": "ping" }), {
+        zen: "Keep it logically awesome.",
+      })
+    ).toEqual([]);
+
     const labeledEvents = parseGitWebhookEvents(
       new Headers({ "x-github-event": "pull_request" }),
       {
         action: "labeled",
+        repository: { full_name: "acme/web-app" },
         pull_request: {
           number: 42,
           title: "feat(CORE-8): label update",
@@ -804,6 +785,7 @@ describe("Git Webhook Extraction, Signature Verification, URL Sanitization & Par
     expect(labeledEvents).toHaveLength(1);
     expect(labeledEvents[0]).toMatchObject({
       provider: "GITHUB",
+      repoFullName: "acme/web-app",
       eventAction: "PR_SYNC",
       url: "",
     });
@@ -812,11 +794,12 @@ describe("Git Webhook Extraction, Signature Verification, URL Sanitization & Par
       new Headers({ "x-github-event": "pull_request" }),
       {
         action: "closed",
+        repository: { full_name: "acme/api-server" },
         pull_request: {
           number: 88,
           title: "feat(CORE-8): complete OAuth flow",
           merged: true,
-          html_url: "https://github.com/org/repo/pull/88",
+          html_url: "https://github.com/acme/api-server/pull/88",
           head: { ref: "feat/core-8" },
           user: { login: "chenmo" },
         },
@@ -824,64 +807,10 @@ describe("Git Webhook Extraction, Signature Verification, URL Sanitization & Par
     );
     expect(ghMerge[0]).toMatchObject({
       provider: "GITHUB",
+      repoFullName: "acme/api-server",
       kind: "PR",
       eventAction: "PR_MERGE",
       ref: "PR #88",
-      state: "MERGED",
-    });
-
-    const glUpdate = parseGitWebhookEvents(
-      new Headers({ "x-gitlab-event": "Merge Request Hook" }),
-      {
-        object_kind: "merge_request",
-        user: { name: "苏婉" },
-        object_attributes: {
-          iid: 19,
-          title: "CORE-14 编辑描述",
-          action: "update",
-          state: "opened",
-          source_branch: "feat/core-14",
-          url: "https://gitlab.example.com/mr/19",
-        },
-      }
-    );
-    expect(glUpdate[0]).toMatchObject({
-      provider: "GITLAB",
-      eventAction: "PR_SYNC",
-      ref: "MR !19",
-    });
-
-    // GitLab non-MR events (Issue, Note, Pipeline) must NOT be misclassified as Merge Requests
-    expect(
-      parseGitWebhookEvents(new Headers({ "x-gitlab-event": "Issue Hook" }), {
-        object_kind: "issue",
-        object_attributes: { iid: 5, title: "CORE-10 issue", action: "open", state: "opened" },
-      })
-    ).toEqual([]);
-    expect(
-      parseGitWebhookEvents(new Headers({ "x-gitlab-event": "Note Hook" }), {
-        object_kind: "note",
-        object_attributes: { note: "CORE-10 comment" },
-      })
-    ).toEqual([]);
-
-    // Editing an already-merged GitLab MR must emit PR_SYNC, not replay PR_MERGE
-    const glMergedEdit = parseGitWebhookEvents(
-      new Headers({ "x-gitlab-event": "Merge Request Hook" }),
-      {
-        object_kind: "merge_request",
-        object_attributes: {
-          iid: 21,
-          title: "CORE-15 已合并 MR 修改标签",
-          action: "update",
-          state: "merged",
-          url: "https://gitlab.example.com/mr/21",
-        },
-      }
-    );
-    expect(glMergedEdit[0]).toMatchObject({
-      provider: "GITLAB",
-      eventAction: "PR_SYNC",
       state: "MERGED",
     });
 
@@ -910,16 +839,44 @@ describe("Git Webhook Extraction, Signature Verification, URL Sanitization & Par
     });
     expect(ghReady[0]?.eventAction).toBe("PR_OPEN");
 
-    // Push webhook caps commit parsing at 50 items
+    // Push webhook caps commit parsing at 50 items and attaches repoFullName
     const manyCommits = Array.from({ length: 65 }, (_, i) => ({
       id: `sha${String(i).padStart(7, "0")}`,
       message: `chore(CORE-1): commit ${i}`,
       url: `https://github.com/org/repo/commit/${i}`,
     }));
     const capped = parseGitWebhookEvents(new Headers({ "x-github-event": "push" }), {
+      repository: { full_name: "org/repo" },
       commits: manyCommits,
     });
     expect(capped).toHaveLength(50);
+    expect(capped[0]?.repoFullName).toBe("org/repo");
+  });
+
+  it("validates GitHub repo full names, public webhook origins, and AES-256-GCM secret round-trips", () => {
+    expect(parseGitHubRepoFullName("T-Chen-CN/orbit-collab")).toEqual({
+      owner: "T-Chen-CN",
+      repo: "orbit-collab",
+      fullName: "T-Chen-CN/orbit-collab",
+    });
+    expect(() => parseGitHubRepoFullName("invalid-no-slash")).toThrow(AppError);
+    expect(() => parseGitHubRepoFullName("owner/../secret")).toThrow(AppError);
+    expect(() => parseGitHubRepoFullName("owner/repo?foo=bar")).toThrow(AppError);
+
+    expect(isPublicWebhookOrigin("https://orbit.example.com")).toBe(true);
+    expect(isPublicWebhookOrigin("http://localhost:3000")).toBe(false);
+    expect(isPublicWebhookOrigin("http://127.0.0.1:3000")).toBe(false);
+    expect(isPublicWebhookOrigin("http://192.168.1.25:3000")).toBe(false);
+    expect(isPublicWebhookOrigin("http://10.0.0.5:3000")).toBe(false);
+    expect(isPublicWebhookOrigin("https://orbit.local")).toBe(false);
+
+    const enc1 = encryptSecret("gho_super_secret_token_123456");
+    const enc2 = encryptSecret("gho_super_secret_token_123456");
+    expect(enc1).not.toBe(enc2); // fresh random IV every call
+    expect(enc1).not.toContain("gho_super_secret_token");
+    expect(decryptSecret(enc1)).toBe("gho_super_secret_token_123456");
+    expect(() => decryptSecret(`${enc1}tampered`)).toThrow(AppError);
+    expect(() => decryptSecret("v2:bad:payload:format")).toThrow(AppError);
   });
 });
 

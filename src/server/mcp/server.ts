@@ -296,7 +296,7 @@ export function createOrbitMcpServer(
 
   server.tool(
     "get_git_integration",
-    "查看指定项目的 Git Webhook 联动状态、自动流转规则及近期关联的 Commit / PR 记录（密钥自动脱敏）。",
+    "查看指定项目的 GitHub 代码仓联动状态、已绑定仓库、自动流转规则及近期关联的 Commit / PR 记录（密钥自动脱敏）。",
     {
       project: z.string().describe("项目 ID 或 Key（例如 CORE）"),
     },
@@ -656,10 +656,10 @@ export function createOrbitMcpServer(
 
     server.tool(
       "update_git_config",
-      "【管理员】启停项目 Git Webhook 自动联动并配置 Commit / PR Open / PR Merge 对应的流转目标状态（不轮换或返回明文密钥）。",
+      "【管理员】启停项目 GitHub 自动联动并配置 Commit / PR Open / PR Merge 对应的流转目标状态（不轮换或返回明文密钥）。",
       {
         project: z.string().describe("项目 ID 或 Key"),
-        enabled: z.boolean().optional().describe("是否启用该项目的 Git Webhook 联动"),
+        enabled: z.boolean().optional().describe("是否启用该项目的 GitHub 代码联动"),
         onCommitStatusId: z
           .string()
           .nullable()
@@ -669,12 +669,12 @@ export function createOrbitMcpServer(
           .string()
           .nullable()
           .optional()
-          .describe("PR/MR 新建时目标状态列 ID，传 null 关闭自动流转"),
+          .describe("PR 新建/重开时目标状态列 ID，传 null 关闭自动流转"),
         onPrMergeStatusId: z
           .string()
           .nullable()
           .optional()
-          .describe("PR/MR 合并时目标状态列 ID，传 null 关闭自动流转"),
+          .describe("PR 合并时目标状态列 ID，传 null 关闭自动流转"),
       },
       async ({ project, ...patch }) =>
         safeTool(async () => {

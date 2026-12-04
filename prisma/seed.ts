@@ -596,7 +596,7 @@ async function main() {
     }),
   ]);
 
-  // Sample Git Webhook Config + GitLinks (GitHub / GitLab examples)
+  // Sample GitHub Webhook Config + GitLinks
   await prisma.gitWebhookConfig.create({
     data: {
       projectId: coreProject.id,
@@ -612,11 +612,12 @@ async function main() {
     prisma.gitLink.create({
       data: {
         taskId: t6Sub2.id,
-        provider: "GITLAB",
+        provider: "GITHUB",
+        repoFullName: "orbit-demo/engine",
         kind: "COMMIT",
         ref: "a83f21c",
         title: "feat(CORE-8): add worker heartbeat lease renewal & failover probe",
-        url: "https://gitlab.example.com/core/engine/-/commit/a83f21c",
+        url: "https://github.com/orbit-demo/engine/commit/a83f21c",
         state: "PUSHED",
         author: "陈默",
       },
@@ -625,6 +626,7 @@ async function main() {
       data: {
         taskId: t9Sub1.id,
         provider: "GITHUB",
+        repoFullName: "orbit-demo/studio",
         kind: "PR",
         ref: "PR #142",
         title: "feat(CORE-14): virtualized canvas viewport and bezier edge renderer",

@@ -540,7 +540,8 @@ export async function getTaskDetail(actor: ActorContext, taskIdOrKey: string) {
     })),
     gitLinks: task.gitLinks.map((g) => ({
       id: g.id,
-      provider: g.provider as "GITHUB" | "GITLAB" | "GITEE",
+      provider: "GITHUB" as const,
+      repoFullName: g.repoFullName,
       kind: g.kind as "COMMIT" | "PR" | "BRANCH",
       ref: g.ref,
       title: g.title,

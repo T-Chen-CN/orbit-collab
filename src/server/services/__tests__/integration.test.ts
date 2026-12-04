@@ -48,7 +48,6 @@ import { ActorContext, AppError, PermissionError } from "@/server/auth/types";
 import { createOrbitMcpServer } from "@/server/mcp/server";
 import { prisma } from "@/server/prisma";
 import {
-  computeGiteeSignature,
   computeGitHubSignature,
   getProjectGitIntegration,
   processGitWebhook,
@@ -139,6 +138,8 @@ async function resetTestDatabase() {
       "ActivityLog",
       "TimeLog",
       "GitLink",
+      "ProjectGitHubRepo",
+      "GitHubConnection",
       "GitWebhookConfig",
       "TaskDependency",
       "Task",
@@ -625,7 +626,7 @@ describe("PostgreSQL Integration: OAuth 2.1, Atomic Refresh Rotation & Device Fl
 });
 
 describe("PostgreSQL Integration: Real Signed Git Webhooks & Time Report Date Filter", () => {
-  it("masks secret for non-admins, processes signed GitHub & Gitee webhooks without regressing DONE tasks", async () => {
+  it("masks secret for non-admins, processes signed GitHub webhooks across repos without regressing DONE tasks", async () => {
     const { adminActor, memberAActor } = await seedBaseUsers();
     const proj = await createProject(adminActor, { key: "GIT", name: "代码联动测试" });
     const task = await createTask(adminActor, {
@@ -759,36 +760,36 @@ describe("PostgreSQL Integration: Real Signed Git Webhooks & Time Report Date Fi
     });
     expect(taskAfterLateMerge.status.category).toBe("DONE");
 
-    // 4. Gitee HMAC-SHA256 signed push commit links cleanly without regressing DONE task
-    const giteePayload = {
+    // 4. GitHub push commit from a second repository links cleanly with distinct repoFullName without regressing DONE task
+    const pushPayload = {
       ref: "refs/heads/main",
+      repository: { full_name: "org/docs-repo" },
       commits: [
         {
           id: "abcdef1234567",
           message: `chore(${task.key}): follow-up docs`,
-          url: "https://gitee.com/org/repo/commit/abcdef1",
-          author: { name: "alice" },
+          url: "https://github.com/org/docs-repo/commit/abcdef1",
+          author: { username: "alice" },
         },
       ],
     };
-    const giteeRaw = JSON.stringify(giteePayload);
-    const ts = String(Date.now());
-    const giteeRes = await processGitWebhook(
+    const pushRaw = JSON.stringify(pushPayload);
+    const pushRes = await processGitWebhook(
       proj.key,
       new Headers({
-        "x-gitee-event": "Push Hook",
-        "x-gitee-timestamp": ts,
-        "x-gitee-token": computeGiteeSignature(ts, secret),
+        "x-github-event": "push",
+        "x-hub-signature-256": computeGitHubSignature(pushRaw, secret),
       }),
-      giteeRaw,
-      giteePayload
+      pushRaw,
+      pushPayload
     );
-    expect(giteeRes.linkedCount).toBe(1);
+    expect(pushRes.linkedCount).toBe(1);
     const taskAfterPush = await prisma.task.findUniqueOrThrow({
       where: { id: task.id },
-      include: { status: true },
+      include: { status: true, gitLinks: true },
     });
     expect(taskAfterPush.status.category).toBe("DONE");
+    expect(taskAfterPush.gitLinks.some((l) => l.repoFullName === "org/docs-repo")).toBe(true);
   });
 
   it("filters time report leaf tasks by date range while excluding parent containers", async () => {

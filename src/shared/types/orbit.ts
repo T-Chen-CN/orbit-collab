@@ -245,7 +245,8 @@ export interface TaskDetailData {
   }[];
   gitLinks: {
     id: string;
-    provider: "GITHUB" | "GITLAB" | "GITEE";
+    provider: "GITHUB";
+    repoFullName: string;
     kind: "COMMIT" | "PR" | "BRANCH";
     ref: string;
     title: string;
@@ -439,9 +440,83 @@ export interface ScheduleSnapshotItem {
   expectedUpdatedAt?: string | null;
 }
 
+export interface GitHubConnectionSummary {
+  id: string;
+  githubUserId: number;
+  login: string;
+  name: string;
+  avatarUrl: string;
+  profileUrl: string;
+  scopes: string[];
+  connectedAt: string;
+  connectedBy: { id: string; name: string } | null;
+}
+
+export interface GitHubDeviceFlowStartPayload {
+  flowId: string;
+  userCode: string;
+  verificationUri: string;
+  expiresIn: number;
+  interval: number;
+}
+
+export interface GitHubDeviceFlowPollPayload {
+  status: "pending" | "connected" | "expired" | "denied";
+  interval?: number;
+  connection?: GitHubConnectionSummary;
+}
+
+export interface GitHubRemoteRepoItem {
+  id: number;
+  owner: string;
+  name: string;
+  fullName: string;
+  htmlUrl: string;
+  description: string;
+  isPrivate: boolean;
+  defaultBranch: string;
+  canAdminHooks: boolean;
+  updatedAt: string;
+}
+
+export type ProjectGitHubWebhookStatus = "ACTIVE" | "LOCAL_ONLY" | "FAILED" | "PENDING" | "MANUAL";
+
+export interface ProjectGitHubRepoItem {
+  id: string;
+  projectId: string;
+  githubRepoId: number;
+  repoOwner: string;
+  repoName: string;
+  repoFullName: string;
+  repoUrl: string;
+  isPrivate: boolean;
+  defaultBranch: string;
+  remoteWebhookId: number | null;
+  webhookStatus: ProjectGitHubWebhookStatus;
+  webhookError: string;
+  lastSyncedAt: string | null;
+  createdAt: string;
+}
+
+export interface GitHubRepoSyncResult {
+  repoFullName: string;
+  scannedCommits: number;
+  scannedPrs: number;
+  matchedKeys: string[];
+  linkedCount: number;
+  newLinksCount: number;
+  transitions: { taskKey: string; fromStatus: string; toStatus: string }[];
+}
+
 export interface GitIntegrationPayload {
   projectKey: string;
   webhookUrl: string;
+  isPublicWebhookOrigin: boolean;
+  github: {
+    oauthConfigured: boolean;
+    connection: GitHubConnectionSummary | null;
+  };
+  boundRepos: ProjectGitHubRepoItem[];
   config: {
     enabled: boolean;
     configured?: boolean;
@@ -459,7 +534,8 @@ export interface GitIntegrationPayload {
   }[];
   recentLinks: {
     id: string;
-    provider: "GITHUB" | "GITLAB" | "GITEE";
+    provider: "GITHUB";
+    repoFullName: string;
     kind: "COMMIT" | "PR" | "BRANCH";
     ref: string;
     title: string;

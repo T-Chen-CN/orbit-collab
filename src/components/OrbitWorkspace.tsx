@@ -815,7 +815,7 @@ export function OrbitWorkspace() {
     {
       label: "集成与配置",
       items: [
-        { id: "git", label: "Git 代码联动", icon: <GitPullRequest className="h-[15px] w-[15px]" /> },
+        { id: "git", label: "GitHub 代码联动", icon: <GitPullRequest className="h-[15px] w-[15px]" /> },
         {
           id: "mcp",
           label: "开放 MCP 中心",

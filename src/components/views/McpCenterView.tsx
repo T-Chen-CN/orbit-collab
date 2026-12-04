@@ -631,7 +631,7 @@ export function McpCenterView({
                 required
                 value={tokenName}
                 onChange={(e) => setTokenName(e.target.value)}
-                placeholder="例如：GitLab CI 巡检机器人"
+                placeholder="例如：GitHub Actions 巡检机器人"
               />
             </Field>
 

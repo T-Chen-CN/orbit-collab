@@ -953,8 +953,8 @@ export function TaskDetailDrawer({
                             ) : (
                               <GitCommitHorizontal className="h-3.5 w-3.5 shrink-0 text-fg-muted" />
                             )}
-                            <Badge tone="neutral" size="xs">
-                              {g.provider}
+                            <Badge tone="neutral" size="xs" className="font-mono-code">
+                              {g.repoFullName || "GitHub"}
                             </Badge>
                             <Text as="span" variant="mono" className="shrink-0 font-semibold">
                               {g.ref}

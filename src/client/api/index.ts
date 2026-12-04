@@ -1,5 +1,6 @@
 export { ApiClientError, buildApiUrl, subscribeUnauthorized } from "@/client/api/http";
 export { authApi } from "@/client/api/auth";
+export { githubApi } from "@/client/api/github";
 export { projectsApi } from "@/client/api/projects";
 export { tasksApi } from "@/client/api/tasks";
 export type { CreateTaskInput, UpdateTaskResponse } from "@/client/api/tasks";

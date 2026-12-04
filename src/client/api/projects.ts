@@ -14,6 +14,7 @@ export type UpdatedGitConfigDto = Omit<GitIntegrationPayload["config"], "secretV
   id: string;
   projectId: string;
   secretVisible?: boolean;
+  webhookSyncResults?: { repoFullName: string; synced: boolean; error?: string }[];
 };
 
 const enc = encodeURIComponent;
