@@ -1,0 +1,1088 @@
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+
+/**
+ * Route Prisma to TEST_DATABASE_URL (orbit_test) BEFORE any module imports `@/server/prisma`.
+ * Refuses to run unless the target database name ends with `_test` so dev data is never touched.
+ */
+await vi.hoisted(async () => {
+  const fs = await import("fs");
+  const path = await import("path");
+  if (!process.env.TEST_DATABASE_URL) {
+    const envPath = path.resolve(process.cwd(), ".env");
+    if (fs.existsSync(envPath)) {
+      const content = fs.readFileSync(envPath, "utf8");
+      for (const line of content.split(/\r?\n/)) {
+        const match = line.match(/^\s*([A-Z0-9_]+)\s*=\s*(.*)\s*$/);
+        if (!match) continue;
+        const key = match[1];
+        const rawVal = match[2].replace(/^["']|["']$/g, "");
+        if (!process.env[key]) {
+          process.env[key] = rawVal;
+        }
+      }
+    }
+  }
+  const testUrl = process.env.TEST_DATABASE_URL;
+  if (!testUrl) {
+    throw new Error("TEST_DATABASE_URL must be configured for PostgreSQL integration tests.");
+  }
+  const parsed = new URL(testUrl);
+  const dbName = parsed.pathname.replace(/^\//, "");
+  if (!dbName.endsWith("_test")) {
+    throw new Error(`Refusing to run integration tests on non-test database: "${dbName}"`);
+  }
+  process.env.DATABASE_URL = testUrl;
+  process.env.JWT_SECRET =
+    process.env.JWT_SECRET || "orbit-integration-test-secret-0123456789abcdef";
+});
+
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import bcrypt from "bcryptjs";
+import {
+  createSessionToken,
+  resolveActorFromBearerToken,
+  verifySessionToken,
+} from "@/server/auth/session";
+import { ActorContext, AppError, PermissionError } from "@/server/auth/types";
+import { createOrbitMcpServer } from "@/server/mcp/server";
+import { prisma } from "@/server/prisma";
+import {
+  computeGiteeSignature,
+  computeGitHubSignature,
+  getProjectGitIntegration,
+  processGitWebhook,
+  updateProjectGitConfig,
+} from "@/server/services/git-webhook.service";
+import {
+  createMcpToken,
+  listTeamMcpTokens,
+  revokeMcpToken,
+} from "@/server/services/mcp-token.service";
+import {
+  approveAuthorizationCode,
+  computePkceS256Challenge,
+  createDeviceAuthorization,
+  decideDeviceAuthorization,
+  exchangeAuthorizationCode,
+  OAuthProtocolError,
+  pollDeviceToken,
+  refreshOAuthToken,
+  registerOAuthClient,
+  validateAuthorizationRequest,
+} from "@/server/services/oauth.service";
+import {
+  createModule,
+  createProject,
+  deleteWorkflowStatus,
+  getProjectWorkspace,
+  listProjects,
+} from "@/server/services/project.service";
+import { getTimeReport } from "@/server/services/report.service";
+import { POST as postSetupRoute } from "@/app/api/auth/setup/route";
+import {
+  getSetupStatus,
+  initializeFirstAdmin,
+} from "@/server/services/setup.service";
+import {
+  addTaskDependency,
+  createTask,
+  deleteTask,
+  getTaskDetail,
+  getTeamWorkload,
+  listTasks,
+  logTaskTime,
+  restoreTaskScheduleBatch,
+  splitSubtasks,
+  updateTask,
+} from "@/server/services/task.service";
+import {
+  adminResetUserPassword,
+  changeMyPassword,
+  createTeamUser,
+  deleteTeamUser,
+  updateTeamUser,
+} from "@/server/services/user.service";
+
+function makeHumanActor(user: {
+  id: string;
+  email: string;
+  name: string;
+  title: string;
+  avatarColor: string;
+  role: string;
+  dailyCapacityHours: number;
+}): ActorContext {
+  const role = user.role as "ADMIN" | "MEMBER" | "VIEWER";
+  const scopes: ("read" | "write" | "admin")[] =
+    role === "ADMIN" ? ["read", "write", "admin"] : role === "MEMBER" ? ["read", "write"] : ["read"];
+  return {
+    userId: user.id,
+    email: user.email,
+    name: user.name,
+    title: user.title,
+    avatarColor: user.avatarColor,
+    role,
+    dailyCapacityHours: user.dailyCapacityHours,
+    actorType: "HUMAN",
+    scopes,
+    onlyAssignedToSelf: false,
+    allowedProjectIds: null,
+  };
+}
+
+async function resetTestDatabase() {
+  await prisma.$executeRawUnsafe(`
+    TRUNCATE TABLE
+      "ActivityLog",
+      "TimeLog",
+      "GitLink",
+      "GitWebhookConfig",
+      "TaskDependency",
+      "Task",
+      "Module",
+      "Milestone",
+      "WorkflowStatus",
+      "Project",
+      "OAuthAuthCode",
+      "OAuthDeviceCode",
+      "OAuthClient",
+      "McpToken",
+      "User"
+    RESTART IDENTITY CASCADE;
+  `);
+}
+
+async function seedBaseUsers() {
+  const hash = await bcrypt.hash("StrongPass!2026", 10);
+  const admin = await prisma.user.create({
+    data: {
+      email: "admin@test.dev",
+      name: "管理员",
+      title: "负责人",
+      avatarColor: "#6366f1",
+      passwordHash: hash,
+      role: "ADMIN",
+      dailyCapacityHours: 8,
+    },
+  });
+  const memberA = await prisma.user.create({
+    data: {
+      email: "alice@test.dev",
+      name: "爱丽丝",
+      title: "后端",
+      avatarColor: "#0ea5e9",
+      passwordHash: hash,
+      role: "MEMBER",
+      dailyCapacityHours: 8,
+    },
+  });
+  const memberB = await prisma.user.create({
+    data: {
+      email: "bob@test.dev",
+      name: "鲍勃",
+      title: "前端",
+      avatarColor: "#ec4899",
+      passwordHash: hash,
+      role: "MEMBER",
+      dailyCapacityHours: 8,
+    },
+  });
+  const viewer = await prisma.user.create({
+    data: {
+      email: "viewer@test.dev",
+      name: "访客",
+      title: "产品",
+      avatarColor: "#64748b",
+      passwordHash: hash,
+      role: "VIEWER",
+      dailyCapacityHours: 8,
+    },
+  });
+  return {
+    admin,
+    memberA,
+    memberB,
+    viewer,
+    adminActor: makeHumanActor(admin),
+    memberAActor: makeHumanActor(memberA),
+    memberBActor: makeHumanActor(memberB),
+    viewerActor: makeHumanActor(viewer),
+  };
+}
+
+beforeAll(async () => {
+  const rows = await prisma.$queryRawUnsafe<Array<{ db: string }>>(
+    `SELECT current_database() AS db`
+  );
+  expect(rows[0]?.db).toBe("orbit_test");
+});
+
+beforeEach(async () => {
+  await resetTestDatabase();
+});
+
+afterAll(async () => {
+  await prisma.$disconnect();
+});
+
+describe("PostgreSQL Integration: Auth, Password Lifecycle & Soft-Disable", () => {
+  it("enforces password policy, bumps tokenVersion on change/reset, revokes tokens on disable, and guards physical delete", async () => {
+    const { adminActor, memberA, memberAActor } = await seedBaseUsers();
+
+    // Create user rejects short passwords
+    await expect(
+      createTeamUser(adminActor, {
+        email: "short@test.dev",
+        name: "短密码",
+        role: "MEMBER",
+        password: "1234567",
+      })
+    ).rejects.toThrow(AppError);
+
+    // Issue a valid JWT at tokenVersion 0
+    const oldJwt = await createSessionToken(memberA.id, memberA.tokenVersion);
+    const verifiedOld = await verifySessionToken(oldJwt);
+    expect(verifiedOld).toEqual({ userId: memberA.id, tokenVersion: 0 });
+
+    // Personal password change increments tokenVersion
+    const changed = await changeMyPassword(memberAActor, {
+      currentPassword: "StrongPass!2026",
+      newPassword: "NewStrongPass!2026",
+    });
+    expect(changed.tokenVersion).toBe(1);
+    const reloaded = await prisma.user.findUniqueOrThrow({ where: { id: memberA.id } });
+    expect(reloaded.tokenVersion).toBe(1);
+    expect(verifiedOld?.tokenVersion).not.toBe(reloaded.tokenVersion);
+
+    // Admin reset password increments tokenVersion again
+    const reset = await adminResetUserPassword(adminActor, memberA.id, "ResetStrong!2026");
+    expect(reset.tokenVersion).toBe(2);
+
+    // Issue an MCP token for memberA and confirm it resolves
+    const pat = await createMcpToken(memberAActor, {
+      name: "Alice Cursor",
+      scopes: ["read", "write"],
+    });
+    const resolvedAgent = await resolveActorFromBearerToken(pat.rawToken);
+    expect(resolvedAgent.userId).toBe(memberA.id);
+
+    // Admin team token audit sees memberA's token; MEMBER cannot audit team tokens
+    const teamTokens = await listTeamMcpTokens(adminActor);
+    expect(teamTokens.some((t) => t.id === pat.id && t.owner.email === memberA.email)).toBe(true);
+    await expect(listTeamMcpTokens(memberAActor)).rejects.toThrow(PermissionError);
+
+    // Create a project & task assigned to memberA so memberA has history
+    const proj = await createProject(adminActor, {
+      key: "CORE",
+      name: "核心平台",
+    });
+    await createTask(adminActor, {
+      projectIdOrKey: proj.id,
+      title: "历史任务",
+      assigneeId: memberA.id,
+      estimatedHours: 8,
+    });
+
+    // Physical delete blocked when user has history
+    await expect(deleteTeamUser(adminActor, memberA.id)).rejects.toMatchObject({
+      code: "USER_HAS_HISTORY",
+      status: 409,
+    });
+
+    // Soft-disable revokes all MCP tokens, increments tokenVersion, and blocks task assignment
+    const disabledUser = await updateTeamUser(adminActor, memberA.id, { disabled: true });
+    expect(disabledUser.isDisabled).toBe(true);
+    await expect(resolveActorFromBearerToken(pat.rawToken)).rejects.toThrow(PermissionError);
+    await expect(
+      createTask(adminActor, {
+        projectIdOrKey: proj.id,
+        title: "指派给已停用成员",
+        assigneeId: memberA.id,
+        estimatedHours: 4,
+      })
+    ).rejects.toThrow(/停用/);
+
+    // Fresh user with 0 history can be physically deleted cleanly
+    const tempUser = await createTeamUser(adminActor, {
+      email: "temp@test.dev",
+      name: "临时成员",
+      role: "VIEWER",
+      password: "TempPassword!2026",
+    });
+    const deletedRes = await deleteTeamUser(adminActor, tempUser.id);
+    expect(deletedRes.deleted).toBe(true);
+    expect(await prisma.user.findUnique({ where: { id: tempUser.id } })).toBeNull();
+  });
+});
+
+describe("PostgreSQL Integration: Tasks, Mandatory estimatedHours, DAG & RBAC", () => {
+  it("enforces positive estimatedHours, parent-subtask sync, case-insensitive search, DAG cycle protection & onlyAssignedToSelf guard", async () => {
+    const { adminActor, memberA, memberB, memberAActor, viewerActor } = await seedBaseUsers();
+
+    const projA = await createProject(adminActor, { key: "CORE", name: "核心引擎" });
+    const projB = await createProject(adminActor, { key: "OPS", name: "运维平台" });
+
+    const mod1 = await createModule(adminActor, projA.id, {
+      name: "认证模块",
+      color: "#6366f1",
+    });
+    const mod2 = await createModule(adminActor, projA.id, {
+      name: "网关模块",
+      color: "#0ea5e9",
+    });
+
+    // VIEWER cannot create tasks
+    await expect(
+      createTask(viewerActor, { projectIdOrKey: projA.id, title: "非法创建", estimatedHours: 4 })
+    ).rejects.toThrow(PermissionError);
+
+    // Mandatory positive estimatedHours enforced everywhere
+    await expect(
+      createTask(adminActor, { projectIdOrKey: projA.id, title: "缺少预估", estimatedHours: 0 })
+    ).rejects.toThrow(/预估工时/);
+    await expect(
+      createTask(adminActor, { projectIdOrKey: projA.id, title: "负数预估", estimatedHours: -3 })
+    ).rejects.toThrow(/预估工时/);
+
+    const parent = await createTask(adminActor, {
+      projectIdOrKey: projA.id,
+      moduleId: mod1.id,
+      title: "OAuth2 Token Flow Architecture",
+      assigneeId: memberA.id,
+      estimatedHours: 16,
+      startDate: "2026-12-01",
+      dueDate: "2026-12-10",
+    });
+
+    // PostgreSQL case-insensitive search ("oauth" matches "OAuth2 Token Flow Architecture")
+    const searchRes = await listTasks(adminActor, { projectIdOrKey: projA.id, search: "oauth" });
+    expect(searchRes.map((t) => t.id)).toContain(parent.id);
+
+    // Move parent to DONE, then split subtasks -> parent must auto-reopen to IN_PROGRESS
+    const statuses = await prisma.workflowStatus.findMany({
+      where: { projectId: projA.id },
+      orderBy: { position: "asc" },
+    });
+    const doneStatus = statuses.find((s) => s.category === "DONE")!;
+    await updateTask(adminActor, parent.id, { statusId: doneStatus.id });
+
+    // splitSubtasks rejects invalid estimatedHours
+    await expect(
+      splitSubtasks(adminActor, parent.id, [{ title: "坏子任务", estimatedHours: 0 }])
+    ).rejects.toThrow(/预估工时/);
+
+    const subs = await splitSubtasks(adminActor, parent.id, [
+      { title: "后端实现", assigneeId: memberA.id, estimatedHours: 8, startDate: "2026-12-01", dueDate: "2026-12-04" },
+      { title: "前端联调", assigneeId: memberB.id, estimatedHours: 6, startDate: "2026-12-05", dueDate: "2026-12-08" },
+    ]);
+    expect(subs).toHaveLength(2);
+    const parentAfterSplit = await prisma.task.findUniqueOrThrow({
+      where: { id: parent.id },
+      include: { status: true },
+    });
+    expect(parentAfterSplit.status.category).not.toBe("DONE");
+
+    // Updating parent's moduleId automatically propagates to subtasks
+    await updateTask(adminActor, parent.id, { moduleId: mod2.id });
+    const reloadedSubs = await prisma.task.findMany({ where: { parentId: parent.id } });
+    expect(reloadedSubs.every((s) => s.moduleId === mod2.id)).toBe(true);
+
+    // Restricted onlyAssignedToSelf + allowedProjectIds MCP token
+    const restrictedPat = await createMcpToken(memberAActor, {
+      name: "Alice Restricted",
+      scopes: ["read", "write"],
+      onlyAssignedToSelf: true,
+      allowedProjectIds: [projA.id],
+    });
+    const restrictedAgent = await resolveActorFromBearerToken(restrictedPat.rawToken);
+
+    // DB-level allowedProjectIds filtering
+    const visibleProjects = await listProjects(restrictedAgent);
+    expect(visibleProjects.map((p) => p.id)).toEqual([projA.id]);
+    await expect(getProjectWorkspace(restrictedAgent, projB.id)).rejects.toThrow(PermissionError);
+
+    // Cannot delete parent task when a child subtask belongs to memberB!
+    await expect(deleteTask(restrictedAgent, parent.id)).rejects.toThrow(PermissionError);
+
+    // Completing sub[0] and deleting sub[1] auto-completes parent to DONE
+    await updateTask(adminActor, subs[0].id, { statusId: doneStatus.id });
+    await deleteTask(adminActor, subs[1].id);
+    const parentAfterSubDelete = await prisma.task.findUniqueOrThrow({
+      where: { id: parent.id },
+      include: { status: true },
+    });
+    expect(parentAfterSubDelete.status.category).toBe("DONE");
+
+    // Transactional DAG cycle detection
+    const t1 = await createTask(adminActor, { projectIdOrKey: projA.id, title: "节点1", estimatedHours: 4 });
+    const t2 = await createTask(adminActor, { projectIdOrKey: projA.id, title: "节点2", estimatedHours: 4 });
+    await addTaskDependency(adminActor, t1.id, t2.id);
+    await expect(addTaskDependency(adminActor, t2.id, t1.id)).rejects.toThrow(/循环依赖/);
+
+    // Batch schedule restore rejects inverted dates
+    await expect(
+      restoreTaskScheduleBatch(adminActor, projA.id, [
+        { taskId: t1.id, startDate: "2026-12-10", dueDate: "2026-12-05" },
+      ])
+    ).rejects.toThrow(/截止日期不能早于开始日期/);
+
+    // getTeamWorkload rejects NaN / malformed query params cleanly with 400
+    await expect(getTeamWorkload(adminActor, { days: Number.NaN })).rejects.toMatchObject({
+      status: 400,
+    });
+    await expect(getTeamWorkload(adminActor, { startDate: "2026-02-31" })).rejects.toMatchObject({
+      status: 400,
+    });
+
+    // getTaskDetail includes projectStatuses, projectModules, projectTasks for cross-project drawers
+    const detail = await getTaskDetail(adminActor, t1.id);
+    expect(detail.projectStatuses.length).toBeGreaterThanOrEqual(4);
+    expect(detail.projectModules.map((m) => m.id)).toContain(mod2.id);
+    expect(detail.projectTasks.some((pt) => pt.id === t2.id)).toBe(true);
+  });
+
+  it("blocks deleting the last workflow status and cleans dangling GitWebhookConfig refs", async () => {
+    const { adminActor } = await seedBaseUsers();
+    const proj = await createProject(adminActor, { key: "FLOW", name: "流程测试" });
+    const statuses = await prisma.workflowStatus.findMany({
+      where: { projectId: proj.id },
+      orderBy: { position: "asc" },
+    });
+
+    // Bind git config to statuses[1] & statuses[2]
+    await updateProjectGitConfig(adminActor, proj.id, {
+      onPrOpenStatusId: statuses[1].id,
+      onPrMergeStatusId: statuses[2].id,
+    });
+
+    // Delete all statuses except the last one
+    for (let i = 0; i < statuses.length - 1; i++) {
+      await deleteWorkflowStatus(adminActor, proj.id, statuses[i].id);
+    }
+
+    // Dangling GitWebhookConfig status refs must now be null
+    const cfg = await prisma.gitWebhookConfig.findUniqueOrThrow({ where: { projectId: proj.id } });
+    expect(cfg.onPrOpenStatusId).toBeNull();
+    expect(cfg.onPrMergeStatusId).toBeNull();
+
+    // Deleting the final remaining status is blocked
+    await expect(
+      deleteWorkflowStatus(adminActor, proj.id, statuses[statuses.length - 1].id)
+    ).rejects.toMatchObject({ code: "LAST_STATUS_REQUIRED", status: 409 });
+  });
+});
+
+describe("PostgreSQL Integration: OAuth 2.1, Atomic Refresh Rotation & Device Flow", () => {
+  it("enforces strict redirect_uri/client_id binding, PKCE, code replay revocation & refresh rotation", async () => {
+    const { memberAActor } = await seedBaseUsers();
+
+    const client = await registerOAuthClient({
+      client_name: "Cursor Test IDE",
+      redirect_uris: ["http://127.0.0.1:45678/callback"],
+    });
+
+    // Server-side validation blocks unregistered client & XSS / mismatched redirect_uri
+    const badUri = await validateAuthorizationRequest(client.client_id, "javascript:alert(1)");
+    expect(badUri.redirectUriValid).toBe(false);
+    const validReq = await validateAuthorizationRequest(
+      client.client_id,
+      "http://127.0.0.1:45678/callback"
+    );
+    expect(validReq.redirectUriValid).toBe(true);
+
+    // Approve authorization code
+    const verifier = "orbit-pkce-verifier-0123456789abcdefghijklmnopqrstuvwxyz";
+    const challenge = computePkceS256Challenge(verifier);
+    const { redirectUrl } = await approveAuthorizationCode(memberAActor, {
+      clientId: client.client_id,
+      redirectUri: "http://127.0.0.1:45678/callback",
+      codeChallenge: challenge,
+      codeChallengeMethod: "S256",
+      state: "xyz123",
+      scopes: ["read", "write", "admin"], // clamped to MEMBER ceiling ["read", "write"]
+    });
+    const code = new URL(redirectUrl).searchParams.get("code")!;
+    expect(code).toBeTruthy();
+
+    // Missing client_id or mismatched redirect_uri rejected
+    await expect(
+      exchangeAuthorizationCode({
+        code,
+        codeVerifier: verifier,
+        redirectUri: "http://127.0.0.1:45678/callback",
+      })
+    ).rejects.toThrow(OAuthProtocolError);
+    await expect(
+      exchangeAuthorizationCode({
+        code,
+        codeVerifier: verifier,
+        clientId: client.client_id,
+        redirectUri: "http://127.0.0.1:99999/wrong",
+      })
+    ).rejects.toThrow(OAuthProtocolError);
+
+    // Valid exchange succeeds and scopes are clamped to MEMBER ceiling
+    const issued = await exchangeAuthorizationCode({
+      code,
+      codeVerifier: verifier,
+      clientId: client.client_id,
+      redirectUri: "http://127.0.0.1:45678/callback",
+    });
+    expect(issued.scope).toBe("read write");
+    const actor = await resolveActorFromBearerToken(issued.access_token);
+    expect(actor.scopes).toEqual(["read", "write"]);
+
+    // Atomic refresh token rotation requires matching client_id and invalidates previous refresh_token
+    await expect(refreshOAuthToken(issued.refresh_token, "wrong_client")).rejects.toThrow(
+      OAuthProtocolError
+    );
+    const rotated = await refreshOAuthToken(issued.refresh_token, client.client_id);
+    expect(rotated.access_token).not.toBe(issued.access_token);
+    expect(rotated.refresh_token).not.toBe(issued.refresh_token);
+    // Reusing old refresh token fails
+    await expect(refreshOAuthToken(issued.refresh_token, client.client_id)).rejects.toThrow(
+      OAuthProtocolError
+    );
+
+    // Replaying the already-consumed auth code revokes the issued OAuth session (RFC OAuth 2.1 §4.1.3)
+    await expect(
+      exchangeAuthorizationCode({
+        code,
+        codeVerifier: verifier,
+        clientId: client.client_id,
+        redirectUri: "http://127.0.0.1:45678/callback",
+      })
+    ).rejects.toThrow(/重放/);
+    await expect(resolveActorFromBearerToken(rotated.access_token)).rejects.toThrow(PermissionError);
+  });
+
+  it("supports Device Flow with 8-char code, slow_down throttling, approval & revocation", async () => {
+    const { memberAActor } = await seedBaseUsers();
+
+    const dev = await createDeviceAuthorization("https://orbit.example.com", {
+      clientName: "CLI Agent",
+      scope: "read write",
+    });
+    expect(dev.user_code).toMatch(/^ORBT-[A-Z0-9]{4}-[A-Z0-9]{4}$/);
+
+    // First poll returns authorization_pending; immediate second poll triggers slow_down
+    await expect(pollDeviceToken(dev.device_code)).rejects.toMatchObject({
+      oauthError: "authorization_pending",
+    });
+    await expect(pollDeviceToken(dev.device_code)).rejects.toMatchObject({
+      oauthError: "slow_down",
+    });
+
+    // Human approves device code
+    const decision = await decideDeviceAuthorization(memberAActor, {
+      userCode: dev.user_code,
+      approve: true,
+      scopes: ["read", "write"],
+    });
+    expect(decision.status).toBe("APPROVED");
+
+    const issued = await pollDeviceToken(dev.device_code);
+    const agent = await resolveActorFromBearerToken(issued.access_token);
+    expect(agent.userId).toBe(memberAActor.userId);
+
+    // Revoking token immediately invalidates Bearer auth
+    await revokeMcpToken(memberAActor, agent.tokenId!);
+    await expect(resolveActorFromBearerToken(issued.access_token)).rejects.toThrow(PermissionError);
+  });
+});
+
+describe("PostgreSQL Integration: Real Signed Git Webhooks & Time Report Date Filter", () => {
+  it("masks secret for non-admins, processes signed GitHub & Gitee webhooks without regressing DONE tasks", async () => {
+    const { adminActor, memberAActor } = await seedBaseUsers();
+    const proj = await createProject(adminActor, { key: "GIT", name: "代码联动测试" });
+    const task = await createTask(adminActor, {
+      projectIdOrKey: proj.id,
+      title: "实现 Webhook 验签",
+      estimatedHours: 8,
+    });
+
+    // Non-admin sees fully masked webhookSecret (zero real characters leaked)
+    const memberCfg = await getProjectGitIntegration(memberAActor, proj.id, "https://orbit.test");
+    expect(memberCfg.config.secretVisible).toBe(false);
+    expect(memberCfg.config.webhookSecret).not.toContain("orb_wh_");
+    expect(memberCfg.config.webhookSecret).toMatch(/^•+$/);
+
+    const adminCfg = await getProjectGitIntegration(adminActor, proj.id, "https://orbit.test");
+    const secret = adminCfg.config.webhookSecret;
+    expect(secret.startsWith("orb_wh_")).toBe(true);
+
+    // 1. GitHub PR labeled (PR_SYNC) must NOT change task status
+    const labeledPayload = {
+      action: "labeled",
+      pull_request: {
+        number: 10,
+        title: `feat(${task.key}): add label`,
+        merged: false,
+        html_url: "javascript:alert(1)",
+        head: { ref: `feat/${task.key.toLowerCase()}` },
+        user: { login: "alice" },
+      },
+    };
+    const labeledRaw = JSON.stringify(labeledPayload);
+    const labeledRes = await processGitWebhook(
+      proj.key,
+      new Headers({
+        "x-github-event": "pull_request",
+        "x-hub-signature-256": computeGitHubSignature(labeledRaw, secret),
+      }),
+      labeledRaw,
+      labeledPayload
+    );
+    expect(labeledRes.linkedCount).toBe(1);
+    expect(labeledRes.transitions).toHaveLength(0);
+
+    // Confirm javascript: URL was sanitized to "" in DB
+    const links = await prisma.gitLink.findMany({ where: { taskId: task.id } });
+    expect(links[0]?.url).toBe("");
+
+    // 2. GitHub PR opened -> transitions to REVIEW
+    const openPayload = {
+      action: "opened",
+      pull_request: {
+        number: 10,
+        title: `feat(${task.key}): open PR`,
+        merged: false,
+        html_url: "https://github.com/org/repo/pull/10",
+        head: { ref: `feat/${task.key.toLowerCase()}` },
+        user: { login: "alice" },
+      },
+    };
+    const openRaw = JSON.stringify(openPayload);
+    const openRes = await processGitWebhook(
+      proj.key,
+      new Headers({
+        "x-github-event": "pull_request",
+        "x-hub-signature-256": computeGitHubSignature(openRaw, secret),
+      }),
+      openRaw,
+      openPayload
+    );
+    expect(openRes.transitions).toHaveLength(1);
+
+    // 3. GitHub PR merged -> advances to default PR_MERGE status ("测试验收")
+    const mergePayload = {
+      action: "closed",
+      pull_request: {
+        number: 10,
+        title: `feat(${task.key}): merge PR`,
+        merged: true,
+        html_url: "https://github.com/org/repo/pull/10",
+        head: { ref: `feat/${task.key.toLowerCase()}` },
+        user: { login: "alice" },
+      },
+    };
+    const mergeRaw = JSON.stringify(mergePayload);
+    const mergeRes = await processGitWebhook(
+      proj.key,
+      new Headers({
+        "x-github-event": "pull_request",
+        "x-hub-signature-256": computeGitHubSignature(mergeRaw, secret),
+      }),
+      mergeRaw,
+      mergePayload
+    );
+    expect(mergeRes.transitions).toHaveLength(1);
+    expect(mergeRes.transitions[0].toStatus).toBe("测试中");
+
+    // Mark task DONE, then verify a late PR_MERGE NEVER regresses DONE back to 测试验收
+    const doneStatus = (
+      await prisma.workflowStatus.findFirstOrThrow({
+        where: { projectId: proj.id, category: "DONE" },
+      })
+    );
+    await updateTask(adminActor, task.id, { statusId: doneStatus.id });
+
+    const lateMergePayload = {
+      action: "closed",
+      pull_request: {
+        number: 11,
+        title: `chore(${task.key}): late follow-up PR`,
+        merged: true,
+        html_url: "https://github.com/org/repo/pull/11",
+        head: { ref: `chore/${task.key.toLowerCase()}` },
+        user: { login: "alice" },
+      },
+    };
+    const lateMergeRaw = JSON.stringify(lateMergePayload);
+    const lateMergeRes = await processGitWebhook(
+      proj.key,
+      new Headers({
+        "x-github-event": "pull_request",
+        "x-hub-signature-256": computeGitHubSignature(lateMergeRaw, secret),
+      }),
+      lateMergeRaw,
+      lateMergePayload
+    );
+    expect(lateMergeRes.transitions).toHaveLength(0);
+
+    const taskAfterLateMerge = await prisma.task.findUniqueOrThrow({
+      where: { id: task.id },
+      include: { status: true },
+    });
+    expect(taskAfterLateMerge.status.category).toBe("DONE");
+
+    // 4. Gitee HMAC-SHA256 signed push commit links cleanly without regressing DONE task
+    const giteePayload = {
+      ref: "refs/heads/main",
+      commits: [
+        {
+          id: "abcdef1234567",
+          message: `chore(${task.key}): follow-up docs`,
+          url: "https://gitee.com/org/repo/commit/abcdef1",
+          author: { name: "alice" },
+        },
+      ],
+    };
+    const giteeRaw = JSON.stringify(giteePayload);
+    const ts = String(Date.now());
+    const giteeRes = await processGitWebhook(
+      proj.key,
+      new Headers({
+        "x-gitee-event": "Push Hook",
+        "x-gitee-timestamp": ts,
+        "x-gitee-token": computeGiteeSignature(ts, secret),
+      }),
+      giteeRaw,
+      giteePayload
+    );
+    expect(giteeRes.linkedCount).toBe(1);
+    const taskAfterPush = await prisma.task.findUniqueOrThrow({
+      where: { id: task.id },
+      include: { status: true },
+    });
+    expect(taskAfterPush.status.category).toBe("DONE");
+  });
+
+  it("filters time report leaf tasks by date range while excluding parent containers", async () => {
+    const { adminActor, memberA } = await seedBaseUsers();
+    const proj = await createProject(adminActor, { key: "RPT", name: "报表项目" });
+
+    // Parent task spanning Dec 1..15 with 2 subtasks (1 in Dec 1..5, 1 in Dec 20..25)
+    const parent = await createTask(adminActor, {
+      projectIdOrKey: proj.id,
+      title: "父需求",
+      estimatedHours: 30,
+      startDate: "2026-12-01",
+      dueDate: "2026-12-15",
+    });
+    const subs = await splitSubtasks(adminActor, parent.id, [
+      {
+        title: "窗口内子任务",
+        assigneeId: memberA.id,
+        estimatedHours: 10,
+        startDate: "2026-12-02",
+        dueDate: "2026-12-05",
+      },
+      {
+        title: "窗口外子任务",
+        assigneeId: memberA.id,
+        estimatedHours: 20,
+        startDate: "2026-12-20",
+        dueDate: "2026-12-25",
+      },
+    ]);
+    await logTaskTime(adminActor, subs[0].id, {
+      hours: 12,
+      note: "实际投入",
+      loggedDate: "2026-12-03",
+    });
+
+    const report = await getTimeReport(adminActor, {
+      projectIdOrKey: proj.id,
+      startDate: "2026-12-01",
+      endDate: "2026-12-10",
+    });
+
+    // Only subs[0] (10h est, 12h logged) should be counted — neither parent (30h) nor subs[1] (20h)
+    expect(report.summary.totalLeafCount).toBe(1);
+    expect(report.summary.totalEstimatedHours).toBe(10);
+    expect(report.summary.totalLoggedHours).toBe(12);
+    expect(report.summary.overBudgetTaskCount).toBe(1);
+    expect(report.tasks.map((t) => t.taskId)).toEqual([subs[0].id]);
+  });
+});
+
+describe("PostgreSQL Integration: MCP Server Protocol & Role-Scoped Tools", () => {
+  it("hides write tools from VIEWER and enforces required estimatedHours on create_task for MEMBER", async () => {
+    const { adminActor, memberAActor, viewerActor } = await seedBaseUsers();
+    const proj = await createProject(adminActor, { key: "MCP", name: "MCP 协议测试" });
+
+    // 1. VIEWER MCP session only exposes read tools
+    const viewerPat = await createMcpToken(viewerActor, {
+      name: "Viewer MCP",
+      scopes: ["read", "write"],
+    });
+    const viewerAgent = await resolveActorFromBearerToken(viewerPat.rawToken);
+    const [viewerClientTransport, viewerServerTransport] = InMemoryTransport.createLinkedPair();
+    const viewerServer = createOrbitMcpServer(viewerAgent);
+    const viewerClient = new Client({ name: "test-viewer-client", version: "1.0.0" });
+    await Promise.all([
+      viewerServer.connect(viewerServerTransport),
+      viewerClient.connect(viewerClientTransport),
+    ]);
+    const viewerTools = await viewerClient.listTools();
+    const viewerToolNames = viewerTools.tools.map((t) => t.name);
+    expect(viewerToolNames).toHaveLength(12);
+    expect(viewerToolNames).toContain("list_projects");
+    expect(viewerToolNames).toContain("get_time_report");
+    expect(viewerToolNames).toContain("get_git_integration");
+    expect(viewerToolNames).not.toContain("create_task");
+    expect(viewerToolNames).not.toContain("delete_task");
+    expect(viewerToolNames).not.toContain("create_team_member");
+    await viewerClient.close();
+    await viewerServer.close();
+
+    // 2. MEMBER MCP session exposes 21 tools (read + write), hides admin tools, enforces estimatedHours, supports moduleId move & delete_task
+    const mod1 = await createModule(adminActor, proj.id, { name: "MCP 模块" });
+    const memberPat = await createMcpToken(memberAActor, {
+      name: "Member MCP",
+      scopes: ["read", "write", "admin"], // clamped to MEMBER ceiling ["read", "write"]
+    });
+    const memberAgent = await resolveActorFromBearerToken(memberPat.rawToken);
+    const [memberClientTransport, memberServerTransport] = InMemoryTransport.createLinkedPair();
+    const memberServer = createOrbitMcpServer(memberAgent, { origin: "https://orbit.test" });
+    const memberClient = new Client({ name: "test-member-client", version: "1.0.0" });
+    await Promise.all([
+      memberServer.connect(memberServerTransport),
+      memberClient.connect(memberClientTransport),
+    ]);
+
+    const memberTools = await memberClient.listTools();
+    const memberToolNames = memberTools.tools.map((t) => t.name);
+    expect(memberToolNames).toHaveLength(21);
+    expect(memberToolNames).toContain("create_task");
+    expect(memberToolNames).toContain("delete_task");
+    expect(memberToolNames).toContain("restore_schedule_batch");
+    expect(memberToolNames).not.toContain("create_team_member");
+    expect(memberToolNames).not.toContain("create_workflow_status");
+    expect(memberToolNames).not.toContain("update_git_config");
+
+    // Calling create_task without estimatedHours returns an MCP input validation error
+    const missingEstCall = await memberClient.callTool({
+      name: "create_task",
+      arguments: { project: proj.key, title: "缺少预估工时的 MCP 任务" },
+    });
+    expect(missingEstCall.isError).toBe(true);
+    expect(JSON.stringify(missingEstCall.content)).toContain("estimatedHours");
+
+    // Calling create_task with positive estimatedHours persists cleanly
+    const createdCall = await memberClient.callTool({
+      name: "create_task",
+      arguments: {
+        project: proj.key,
+        title: "MCP 创建的合法任务",
+        estimatedHours: 6,
+      },
+    });
+    expect(createdCall.isError).not.toBe(true);
+    const tasksInDb = await prisma.task.findMany({ where: { projectId: proj.id } });
+    expect(tasksInDb).toHaveLength(1);
+    expect(tasksInDb[0].estimatedHours).toBe(6);
+
+    // Move task to mod1 via update_task(moduleId), fetch time report, then delete via delete_task
+    const moveCall = await memberClient.callTool({
+      name: "update_task",
+      arguments: { task: tasksInDb[0].key, moduleId: mod1.id },
+    });
+    expect(moveCall.isError).not.toBe(true);
+    expect(
+      (await prisma.task.findUniqueOrThrow({ where: { id: tasksInDb[0].id } })).moduleId
+    ).toBe(mod1.id);
+
+    const reportCall = await memberClient.callTool({
+      name: "get_time_report",
+      arguments: { project: proj.key },
+    });
+    expect(reportCall.isError).not.toBe(true);
+    const reportJson = JSON.parse(
+      (reportCall.content as Array<{ type: string; text: string }>)[0].text
+    );
+    expect(reportJson.summary.totalEstimatedHours).toBe(6);
+
+    const deleteCall = await memberClient.callTool({
+      name: "delete_task",
+      arguments: { task: tasksInDb[0].key },
+    });
+    expect(deleteCall.isError).not.toBe(true);
+    expect(await prisma.task.count({ where: { projectId: proj.id } })).toBe(0);
+
+    await memberClient.close();
+    await memberServer.close();
+
+    // 3. ADMIN MCP session exposes all 30 tools: member management, workflow CRUD, masked Git config
+    const adminPat = await createMcpToken(adminActor, {
+      name: "Admin MCP",
+      scopes: ["read", "write", "admin"],
+    });
+    const adminAgent = await resolveActorFromBearerToken(adminPat.rawToken);
+    const [adminClientTransport, adminServerTransport] = InMemoryTransport.createLinkedPair();
+    const adminServer = createOrbitMcpServer(adminAgent, { origin: "https://orbit.test" });
+    const adminClient = new Client({ name: "test-admin-client", version: "1.0.0" });
+    await Promise.all([
+      adminServer.connect(adminServerTransport),
+      adminClient.connect(adminClientTransport),
+    ]);
+
+    const adminTools = await adminClient.listTools();
+    expect(adminTools.tools).toHaveLength(30);
+
+    // Create & soft-disable a team member via MCP
+    const createUserCall = await adminClient.callTool({
+      name: "create_team_member",
+      arguments: {
+        email: "mcp-newdev@test.dev",
+        name: "MCP新研发",
+        title: "全栈工程师",
+        role: "MEMBER",
+        password: "StrongDevPassword!2026",
+        dailyCapacityHours: 8,
+      },
+    });
+    expect(createUserCall.isError).not.toBe(true);
+    const createdUser = await prisma.user.findUniqueOrThrow({
+      where: { email: "mcp-newdev@test.dev" },
+    });
+    expect(createdUser.role).toBe("MEMBER");
+
+    const disableUserCall = await adminClient.callTool({
+      name: "update_team_member",
+      arguments: { userId: createdUser.id, role: "VIEWER", disabled: true },
+    });
+    expect(disableUserCall.isError).not.toBe(true);
+    const updatedUser = await prisma.user.findUniqueOrThrow({ where: { id: createdUser.id } });
+    expect(updatedUser.role).toBe("VIEWER");
+    expect(updatedUser.disabledAt).not.toBeNull();
+
+    // Workflow status create -> update -> delete via MCP
+    const addStatusCall = await adminClient.callTool({
+      name: "create_workflow_status",
+      arguments: { project: proj.key, name: "灰度验收", category: "REVIEW", color: "#8b5cf6" },
+    });
+    expect(addStatusCall.isError).not.toBe(true);
+    const addedStatus = await prisma.workflowStatus.findFirstOrThrow({
+      where: { projectId: proj.id, name: "灰度验收" },
+    });
+
+    const editStatusCall = await adminClient.callTool({
+      name: "update_workflow_status",
+      arguments: { project: proj.key, statusId: addedStatus.id, name: "预发验收" },
+    });
+    expect(editStatusCall.isError).not.toBe(true);
+
+    // Git integration read MUST mask secret even for ADMIN Agent, and update_git_config never returns secret
+    const gitReadCall = await adminClient.callTool({
+      name: "get_git_integration",
+      arguments: { project: proj.key },
+    });
+    expect(gitReadCall.isError).not.toBe(true);
+    const gitReadText = JSON.stringify(gitReadCall.content);
+    expect(gitReadText).toContain("https://orbit.test/api/webhooks/git/MCP");
+    expect(gitReadText).not.toContain("orb_wh_");
+
+    const gitUpdateCall = await adminClient.callTool({
+      name: "update_git_config",
+      arguments: { project: proj.key, enabled: true, onPrOpenStatusId: addedStatus.id },
+    });
+    expect(gitUpdateCall.isError).not.toBe(true);
+    expect(JSON.stringify(gitUpdateCall.content)).not.toContain("orb_wh_");
+
+    const delStatusCall = await adminClient.callTool({
+      name: "delete_workflow_status",
+      arguments: { project: proj.key, statusId: addedStatus.id },
+    });
+    expect(delStatusCall.isError).not.toBe(true);
+    expect(await prisma.workflowStatus.findUnique({ where: { id: addedStatus.id } })).toBeNull();
+
+    await adminClient.close();
+    await adminServer.close();
+  });
+});
+
+describe("PostgreSQL Integration: Interactive First-Run Setup Wizard", () => {
+  it("validates request format, blocks weak passwords, handles concurrent races safely, and permanently locks after creation", async () => {
+    expect(await getSetupStatus()).toEqual({ needsSetup: true });
+
+    // 1. Route handler rejects non-JSON Content-Type (415) and malformed JSON (400)
+    const nonJsonRes = await postSetupRoute(
+      new Request("http://localhost:3000/api/auth/setup", {
+        method: "POST",
+        headers: { "content-type": "text/plain" },
+        body: JSON.stringify({ email: "a@b.com", name: "x", password: "StrongPassword!2026" }),
+      })
+    );
+    expect(nonJsonRes.status).toBe(415);
+
+    const badJsonRes = await postSetupRoute(
+      new Request("http://localhost:3000/api/auth/setup", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: "{not-valid-json",
+      })
+    );
+    expect(badJsonRes.status).toBe(400);
+
+    // 2. Rejects weak password
+    await expect(
+      initializeFirstAdmin({
+        email: "founder@orbit.dev",
+        name: "创始人",
+        password: "orbit123",
+      })
+    ).rejects.toMatchObject({ status: 400, code: "WEAK_PASSWORD" });
+
+    // 3. Concurrent race: 3 simultaneous requests -> exactly 1 succeeds, 2 get 403 SETUP_ALREADY_COMPLETED
+    const raceResults = await Promise.allSettled([
+      initializeFirstAdmin({
+        email: "first@orbit.dev",
+        name: "首位管理员",
+        password: "FounderStrong!2026",
+      }),
+      initializeFirstAdmin({
+        email: "second@orbit.dev",
+        name: "并发管理员2",
+        password: "FounderStrong!2026",
+      }),
+      initializeFirstAdmin({
+        email: "third@orbit.dev",
+        name: "并发管理员3",
+        password: "FounderStrong!2026",
+      }),
+    ]);
+
+    const fulfilled = raceResults.filter((r) => r.status === "fulfilled");
+    const rejected = raceResults.filter((r) => r.status === "rejected");
+    expect(fulfilled).toHaveLength(1);
+    expect(rejected).toHaveLength(2);
+    for (const rej of rejected) {
+      expect((rej as PromiseRejectedResult).reason).toMatchObject({
+        status: 403,
+        code: "SETUP_ALREADY_COMPLETED",
+      });
+    }
+
+    // Only 1 ADMIN user exists in DB + 1 SYSTEM_INITIALIZED audit log
+    const usersInDb = await prisma.user.findMany();
+    expect(usersInDb).toHaveLength(1);
+    expect(usersInDb[0].role).toBe("ADMIN");
+    const initLog = await prisma.activityLog.findFirst({
+      where: { action: "SYSTEM_INITIALIZED" },
+    });
+    expect(initLog).not.toBeNull();
+
+    // 4. Permanently locked afterwards
+    expect(await getSetupStatus()).toEqual({ needsSetup: false });
+    await expect(
+      initializeFirstAdmin({
+        email: "attacker@orbit.dev",
+        name: "攻击者",
+        password: "AttackerStrong!2026",
+      })
+    ).rejects.toMatchObject({ status: 403, code: "SETUP_ALREADY_COMPLETED" });
+  });
+});

@@ -2,7 +2,7 @@
 
 本指南覆盖 **生产环境单机 Docker Compose 部署（PostgreSQL 16 + Next.js Standalone + Caddy 自动 HTTPS）** 与 **本地 PostgreSQL 16 开发环境**，确保 Web 协同、SSE 实时推送、远程 **MCP OAuth 2.1 / Device Flow 授权** 与 **GitHub / GitLab / Gitee Webhook** 全部开箱即用。
 
-> **部署形态说明**：Orbit 面向中小研发团队的 **单机单实例部署**，实时事件总线（SSE）与接口限流器运行在进程内存中，无需额外运维 Redis。请勿将同一数据库挂载给多个并行 `orbit` 容器副本；如需横向扩容，需先将 `src/lib/realtime/bus.ts` 与 `src/lib/security/rate-limit.ts` 接入共享后端。
+> **部署形态说明**：Orbit 面向中小研发团队的 **单机单实例部署**，实时事件总线（SSE）与接口限流器运行在进程内存中，无需额外运维 Redis。请勿将同一数据库挂载给多个并行 `orbit` 容器副本；如需横向扩容，需先将 `src/server/realtime/bus.ts` 与 `src/server/security/rate-limit.ts` 接入共享后端。
 
 ---
 

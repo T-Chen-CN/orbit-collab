@@ -14,45 +14,14 @@ import {
   Webhook,
 } from "lucide-react";
 import { Modal, StatusPill } from "@/components/ui/primitives";
-import { apiFetch } from "@/lib/api-client";
-import { cn } from "@/lib/utils";
-import { ProjectWorkspaceData, ToastItem, UserSummary } from "@/types/orbit";
-
-interface GitIntegrationPayload {
-  projectKey: string;
-  webhookUrl: string;
-  config: {
-    enabled: boolean;
-    webhookSecret: string;
-    secretVisible: boolean;
-    onCommitStatusId: string | null;
-    onPrOpenStatusId: string | null;
-    onPrMergeStatusId: string | null;
-  };
-  statuses: {
-    id: string;
-    name: string;
-    category: string;
-    color: string;
-  }[];
-  recentLinks: {
-    id: string;
-    provider: "GITHUB" | "GITLAB" | "GITEE";
-    kind: "COMMIT" | "PR" | "BRANCH";
-    ref: string;
-    title: string;
-    url: string;
-    state: string;
-    author: string;
-    task: {
-      id: string;
-      key: string;
-      title: string;
-      status: { name: string; color: string };
-    };
-    createdAt: string;
-  }[];
-}
+import { projectsApi } from "@/client/api";
+import { cn } from "@/shared/utils";
+import {
+  GitIntegrationPayload,
+  ProjectWorkspaceData,
+  ToastItem,
+  UserSummary,
+} from "@/shared/types/orbit";
 
 const PROVIDER_META: Record<
   "GITHUB" | "GITLAB" | "GITEE",
@@ -140,9 +109,7 @@ export function GitIntegrationView({
     async (forceSyncForm = false) => {
       setLoading(true);
       try {
-        const res = await apiFetch<GitIntegrationPayload>(
-          `/api/projects/${workspace.project.id}/git-config`
-        );
+        const res = await projectsApi.getGitConfig(workspace.project.id);
         setData(res);
         if (forceSyncForm || !formDirtyRef.current) {
           setEnabled(res.config.enabled);
@@ -190,15 +157,12 @@ export function GitIntegrationView({
     if (!isAdmin) return;
     setSaving(true);
     try {
-      await apiFetch(`/api/projects/${workspace.project.id}/git-config`, {
-        method: "PATCH",
-        body: JSON.stringify({
-          enabled,
-          onCommitStatusId: onCommitStatusId || null,
-          onPrOpenStatusId: onPrOpenStatusId || null,
-          onPrMergeStatusId: onPrMergeStatusId || null,
-          rotateSecret,
-        }),
+      await projectsApi.updateGitConfig(workspace.project.id, {
+        enabled,
+        onCommitStatusId: onCommitStatusId || null,
+        onPrOpenStatusId: onPrOpenStatusId || null,
+        onPrMergeStatusId: onPrMergeStatusId || null,
+        rotateSecret,
       });
       setRotateConfirmOpen(false);
       await loadConfig(true);

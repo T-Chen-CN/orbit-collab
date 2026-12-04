@@ -1,7 +1,7 @@
 import { z } from "zod";
-import { requireActor } from "@/lib/auth/session";
-import { handleApiError, ok } from "@/lib/http";
-import * as mcpTokenService from "@/lib/services/mcp-token.service";
+import { requireActor } from "@/server/auth/session";
+import { handleApiError, ok } from "@/server/http";
+import * as mcpTokenService from "@/server/services/mcp-token.service";
 
 const createTokenSchema = z.object({
   name: z.string().min(1).max(80),

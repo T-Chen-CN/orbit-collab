@@ -21,9 +21,9 @@ import {
   PriorityBadge,
   RoleTagBadge,
 } from "@/components/ui/primitives";
-import { apiFetch } from "@/lib/api-client";
-import { cn, generateRankBetween } from "@/lib/utils";
-import { ProjectWorkspaceData, TaskItem, UserSummary, WorkflowStatusItem } from "@/types/orbit";
+import { projectsApi, tasksApi } from "@/client/api";
+import { cn, generateRankBetween } from "@/shared/utils";
+import { ProjectWorkspaceData, TaskItem, UserSummary, WorkflowStatusItem } from "@/shared/types/orbit";
 
 function KanbanCard({
   task,
@@ -415,13 +415,10 @@ export function KanbanView({
       [draggedId]: { statusId: targetStatusId, sortOrder: optimisticSortOrder },
     }));
     try {
-      await apiFetch(`/api/tasks/${draggedId}`, {
-        method: "PATCH",
-        body: JSON.stringify({
-          statusId: targetStatusId,
-          prevSortOrder,
-          nextSortOrder,
-        }),
+      await tasksApi.update(draggedId, {
+        statusId: targetStatusId,
+        prevSortOrder,
+        nextSortOrder,
       });
       await onRefresh();
     } catch (err) {
@@ -437,16 +434,13 @@ export function KanbanView({
 
   async function handleQuickCreate(statusId: string, title: string, estimatedHours: number) {
     try {
-      await apiFetch("/api/tasks", {
-        method: "POST",
-        body: JSON.stringify({
-          projectId: project.id,
-          statusId,
-          moduleId: filterModule || null,
-          assigneeId: filterAssignee || null,
-          title,
-          estimatedHours,
-        }),
+      await tasksApi.create({
+        projectId: project.id,
+        statusId,
+        moduleId: filterModule || null,
+        assigneeId: filterAssignee || null,
+        title,
+        estimatedHours,
       });
       await onRefresh();
     } catch (err) {
@@ -457,10 +451,7 @@ export function KanbanView({
   async function handleAddColumn(e: React.FormEvent) {
     e.preventDefault();
     try {
-      await apiFetch(`/api/projects/${project.id}/statuses`, {
-        method: "POST",
-        body: JSON.stringify({ name: colName, category: colCat, color: colColor }),
-      });
+      await projectsApi.createStatus(project.id, { name: colName, category: colCat, color: colColor });
       setColName("");
       setNewColOpen(false);
       onToast({ title: "状态列已新增", variant: "success" });

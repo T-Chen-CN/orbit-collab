@@ -1,8 +1,8 @@
 import { z } from "zod";
-import { requireActor, setSessionCookie } from "@/lib/auth/session";
-import { handleApiError, ok } from "@/lib/http";
-import { enforceRateLimit } from "@/lib/security/rate-limit";
-import * as userService from "@/lib/services/user.service";
+import { requireActor, setSessionCookie } from "@/server/auth/session";
+import { handleApiError, ok } from "@/server/http";
+import { enforceRateLimit } from "@/server/security/rate-limit";
+import * as userService from "@/server/services/user.service";
 
 const changePasswordSchema = z.object({
   currentPassword: z.string().min(1, "请输入当前密码"),

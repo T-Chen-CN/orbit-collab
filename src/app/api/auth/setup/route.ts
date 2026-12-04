@@ -1,10 +1,10 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
-import { setSessionCookie } from "@/lib/auth/session";
-import { AppError } from "@/lib/auth/types";
-import { handleApiError } from "@/lib/http";
-import { enforceKeyRateLimit, enforceRateLimit } from "@/lib/security/rate-limit";
-import { getSetupStatus, initializeFirstAdmin } from "@/lib/services/setup.service";
+import { setSessionCookie } from "@/server/auth/session";
+import { AppError } from "@/server/auth/types";
+import { handleApiError } from "@/server/http";
+import { enforceKeyRateLimit, enforceRateLimit } from "@/server/security/rate-limit";
+import { getSetupStatus, initializeFirstAdmin } from "@/server/services/setup.service";
 
 export const dynamic = "force-dynamic";
 

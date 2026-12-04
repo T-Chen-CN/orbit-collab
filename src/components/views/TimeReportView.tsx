@@ -14,10 +14,10 @@ import {
   TrendingUp,
   Users,
 } from "lucide-react";
-import { apiFetch } from "@/lib/api-client";
-import { cn } from "@/lib/utils";
+import { reportsApi, type TimeReportQuery } from "@/client/api";
+import { cn } from "@/shared/utils";
 import { Avatar, StatusPill } from "@/components/ui/primitives";
-import type { TimeReportData } from "@/types/orbit";
+import type { TimeReportData } from "@/shared/types/orbit";
 
 type SegmentMode = "modules" | "members" | "tasks";
 
@@ -53,20 +53,13 @@ export function TimeReportView({
   const [loading, setLoading] = useState(true);
   const [exporting, setExporting] = useState(false);
 
-  const buildQuery = useCallback(
-    (format: "json" | "csv") => {
-      const qs = new URLSearchParams();
-      if (scope === "project") {
-        qs.set("projectId", projectId);
-        qs.set("scope", "project");
-      } else {
-        qs.set("scope", "all");
-      }
-      if (startDate) qs.set("startDate", startDate);
-      if (endDate) qs.set("endDate", endDate);
-      if (format === "csv") qs.set("format", "csv");
-      return `/api/reports/time?${qs.toString()}`;
-    },
+  const reportQuery = useMemo<TimeReportQuery>(
+    () => ({
+      scope,
+      projectId: scope === "project" ? projectId : undefined,
+      startDate: startDate || undefined,
+      endDate: endDate || undefined,
+    }),
     [endDate, projectId, scope, startDate]
   );
 
@@ -78,7 +71,7 @@ export function TimeReportView({
   const loadReport = useCallback(async () => {
     setLoading(true);
     try {
-      const data = await apiFetch<TimeReportData>(buildQuery("json"));
+      const data = await reportsApi.getTimeReport(reportQuery);
       setReport(data);
     } catch (err) {
       onNotifyRef.current(
@@ -88,7 +81,7 @@ export function TimeReportView({
     } finally {
       setLoading(false);
     }
-  }, [buildQuery]);
+  }, [reportQuery]);
 
   useEffect(() => {
     void loadReport();
@@ -97,13 +90,7 @@ export function TimeReportView({
   async function handleExportCsv() {
     setExporting(true);
     try {
-      const res = await fetch(buildQuery("csv"), { cache: "no-store" });
-      if (!res.ok) {
-        const err = await res.json().catch(() => ({}));
-        onNotify(err.error || "导出 CSV 失败", "error");
-        return;
-      }
-      const blob = await res.blob();
+      const blob = await reportsApi.exportTimeReportCsv(reportQuery);
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
       const tag = scope === "project" ? projectKey : "ALL";
@@ -114,6 +101,8 @@ export function TimeReportView({
       a.remove();
       URL.revokeObjectURL(url);
       onNotify("已导出 UTF-8 CSV 报表（可直接用 Excel 打开）", "success");
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : "导出 CSV 失败", "error");
     } finally {
       setExporting(false);
     }

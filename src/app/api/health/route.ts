@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
-import { prisma } from "@/lib/prisma";
-import { getAppVersionInfo } from "@/lib/version";
+import { prisma } from "@/server/prisma";
+import { getAppVersionInfo } from "@/server/version";
 
 export const dynamic = "force-dynamic";
 

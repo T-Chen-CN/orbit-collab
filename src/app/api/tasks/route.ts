@@ -1,7 +1,7 @@
 import { z } from "zod";
-import { requireActor } from "@/lib/auth/session";
-import { handleApiError, ok } from "@/lib/http";
-import * as taskService from "@/lib/services/task.service";
+import { requireActor } from "@/server/auth/session";
+import { handleApiError, ok } from "@/server/http";
+import * as taskService from "@/server/services/task.service";
 
 const createTaskSchema = z.object({
   projectId: z.string().min(1),

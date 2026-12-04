@@ -1,8 +1,8 @@
 import { NextResponse } from "next/server";
-import { getHumanActor } from "@/lib/auth/session";
-import { prisma } from "@/lib/prisma";
-import { getSetupStatus } from "@/lib/services/setup.service";
-import { getAppVersionInfo } from "@/lib/version";
+import { getHumanActor } from "@/server/auth/session";
+import { prisma } from "@/server/prisma";
+import { getSetupStatus } from "@/server/services/setup.service";
+import { getAppVersionInfo } from "@/server/version";
 
 export const dynamic = "force-dynamic";
 

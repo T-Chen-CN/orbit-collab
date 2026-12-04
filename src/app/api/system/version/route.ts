@@ -1,10 +1,10 @@
 import { NextResponse } from "next/server";
-import { assertScope } from "@/lib/auth/permissions";
-import { requireActor } from "@/lib/auth/session";
-import { PermissionError } from "@/lib/auth/types";
-import { handleApiError } from "@/lib/http";
-import { enforceRateLimit } from "@/lib/security/rate-limit";
-import { checkLatestRelease, getAppVersionInfo } from "@/lib/version";
+import { assertScope } from "@/server/auth/permissions";
+import { requireActor } from "@/server/auth/session";
+import { PermissionError } from "@/server/auth/types";
+import { handleApiError } from "@/server/http";
+import { enforceRateLimit } from "@/server/security/rate-limit";
+import { checkLatestRelease, getAppVersionInfo } from "@/server/version";
 
 export const dynamic = "force-dynamic";
 

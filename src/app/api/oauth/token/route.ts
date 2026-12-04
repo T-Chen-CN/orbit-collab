@@ -1,12 +1,12 @@
 import { NextResponse } from "next/server";
-import { AppError } from "@/lib/auth/types";
-import { enforceRateLimit } from "@/lib/security/rate-limit";
+import { AppError } from "@/server/auth/types";
+import { enforceRateLimit } from "@/server/security/rate-limit";
 import {
   exchangeAuthorizationCode,
   OAuthProtocolError,
   pollDeviceToken,
   refreshOAuthToken,
-} from "@/lib/services/oauth.service";
+} from "@/server/services/oauth.service";
 
 export const dynamic = "force-dynamic";
 

@@ -1,5 +1,5 @@
-import { clearSessionCookie } from "@/lib/auth/session";
-import { ok } from "@/lib/http";
+import { clearSessionCookie } from "@/server/auth/session";
+import { ok } from "@/server/http";
 
 export async function POST() {
   await clearSessionCookie();

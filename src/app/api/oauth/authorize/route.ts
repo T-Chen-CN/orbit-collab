@@ -1,10 +1,10 @@
 import { z } from "zod";
-import { requireActor } from "@/lib/auth/session";
-import { handleApiError, ok } from "@/lib/http";
+import { requireActor } from "@/server/auth/session";
+import { handleApiError, ok } from "@/server/http";
 import {
   approveAuthorizationCode,
   validateAuthorizationRequest,
-} from "@/lib/services/oauth.service";
+} from "@/server/services/oauth.service";
 
 const approveSchema = z.object({
   clientId: z.string().min(1),

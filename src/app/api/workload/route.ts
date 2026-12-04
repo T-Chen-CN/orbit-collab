@@ -1,7 +1,7 @@
-import { requireActor } from "@/lib/auth/session";
-import { AppError } from "@/lib/auth/types";
-import { handleApiError, ok } from "@/lib/http";
-import * as taskService from "@/lib/services/task.service";
+import { requireActor } from "@/server/auth/session";
+import { AppError } from "@/server/auth/types";
+import { handleApiError, ok } from "@/server/http";
+import * as taskService from "@/server/services/task.service";
 
 export async function GET(request: Request) {
   try {

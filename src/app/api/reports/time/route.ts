@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
-import { requireActor } from "@/lib/auth/session";
-import { handleApiError, ok } from "@/lib/http";
-import * as reportService from "@/lib/services/report.service";
+import { requireActor } from "@/server/auth/session";
+import { handleApiError, ok } from "@/server/http";
+import * as reportService from "@/server/services/report.service";
 
 export async function GET(request: Request) {
   try {

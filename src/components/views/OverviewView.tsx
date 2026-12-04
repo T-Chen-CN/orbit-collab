@@ -15,7 +15,7 @@ import {
   ProgressBar,
   StatusPill,
 } from "@/components/ui/primitives";
-import { ProjectWorkspaceData } from "@/types/orbit";
+import { ProjectWorkspaceData } from "@/shared/types/orbit";
 
 function formatRelativeTime(iso: string) {
   const diffMin = Math.max(0, Math.round((Date.now() - new Date(iso).getTime()) / 60000));

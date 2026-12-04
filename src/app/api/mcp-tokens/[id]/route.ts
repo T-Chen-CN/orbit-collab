@@ -1,6 +1,6 @@
-import { requireActor } from "@/lib/auth/session";
-import { handleApiError, ok } from "@/lib/http";
-import * as mcpTokenService from "@/lib/services/mcp-token.service";
+import { requireActor } from "@/server/auth/session";
+import { handleApiError, ok } from "@/server/http";
+import * as mcpTokenService from "@/server/services/mcp-token.service";
 
 export async function DELETE(
   request: Request,

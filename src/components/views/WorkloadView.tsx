@@ -3,9 +3,9 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { AlertTriangle, ArrowRight, CalendarRange, ChevronLeft, ChevronRight } from "lucide-react";
 import { Avatar } from "@/components/ui/primitives";
-import { apiFetch } from "@/lib/api-client";
-import { addDays, cn, diffDays, formatIsoDate, startOfUtcDay } from "@/lib/utils";
-import { ToastItem, UserSummary, WorkloadResponse } from "@/types/orbit";
+import { reportsApi, tasksApi } from "@/client/api";
+import { addDays, cn, diffDays, formatIsoDate, startOfUtcDay } from "@/shared/utils";
+import { ToastItem, UserSummary, WorkloadResponse } from "@/shared/types/orbit";
 
 export interface WorkloadNavTarget {
   focusUserId: string;
@@ -154,12 +154,11 @@ export function WorkloadView({
   const loadWorkload = useCallback(async () => {
     setLoading(true);
     try {
-      const qs = new URLSearchParams({
+      const res = await reportsApi.getWorkload({
         startDate,
-        days: String(daysCount),
+        days: daysCount,
+        projectId: scopeAllProjects ? undefined : projectId,
       });
-      if (!scopeAllProjects) qs.set("projectId", projectId);
-      const res = await apiFetch<WorkloadResponse>(`/api/workload?${qs.toString()}`);
       setData(res);
     } catch (err) {
       onToast({
@@ -280,13 +279,7 @@ export function WorkloadView({
       if (Object.keys(patch).length === 0) return;
 
       try {
-        const res = await apiFetch<{
-          cascaded: { key: string; newDueDate: string }[];
-          undoSnapshot: { taskId: string; startDate: string | null; dueDate: string | null }[];
-        }>(`/api/tasks/${task.id}`, {
-          method: "PATCH",
-          body: JSON.stringify(patch),
-        });
+        const res = await tasksApi.update(task.id, patch);
         await Promise.all([loadWorkload(), onRefreshProject()]);
 
         if (res.cascaded && res.cascaded.length > 0) {
@@ -295,9 +288,9 @@ export function WorkloadView({
             variant: "warning",
             actionLabel: "撤销顺延",
             onAction: async () => {
-              await apiFetch("/api/tasks/restore-schedule", {
-                method: "POST",
-                body: JSON.stringify({ projectId: task.projectId, items: res.undoSnapshot }),
+              await tasksApi.restoreSchedule({
+                projectId: task.projectId,
+                items: res.undoSnapshot,
               });
               await Promise.all([loadWorkload(), onRefreshProject()]);
             },

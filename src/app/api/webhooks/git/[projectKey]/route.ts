@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
-import { handleApiError } from "@/lib/http";
-import { enforceRateLimit } from "@/lib/security/rate-limit";
-import { processGitWebhook } from "@/lib/services/git-webhook.service";
+import { handleApiError } from "@/server/http";
+import { enforceRateLimit } from "@/server/security/rate-limit";
+import { processGitWebhook } from "@/server/services/git-webhook.service";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";

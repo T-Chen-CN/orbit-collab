@@ -1,7 +1,7 @@
 import { z } from "zod";
-import { requireActor, setSessionCookie } from "@/lib/auth/session";
-import { handleApiError, ok } from "@/lib/http";
-import * as userService from "@/lib/services/user.service";
+import { requireActor, setSessionCookie } from "@/server/auth/session";
+import { handleApiError, ok } from "@/server/http";
+import * as userService from "@/server/services/user.service";
 
 const resetSchema = z.object({
   newPassword: z.string().min(8, "新密码至少需要 8 位字符").max(128),

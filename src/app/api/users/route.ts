@@ -1,7 +1,7 @@
 import { z } from "zod";
-import { requireActor } from "@/lib/auth/session";
-import { handleApiError, ok } from "@/lib/http";
-import * as userService from "@/lib/services/user.service";
+import { requireActor } from "@/server/auth/session";
+import { handleApiError, ok } from "@/server/http";
+import * as userService from "@/server/services/user.service";
 
 const createUserSchema = z.object({
   email: z.string().email("请输入有效邮箱"),

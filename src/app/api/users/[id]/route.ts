@@ -1,7 +1,7 @@
 import { z } from "zod";
-import { requireActor } from "@/lib/auth/session";
-import { handleApiError, ok } from "@/lib/http";
-import * as userService from "@/lib/services/user.service";
+import { requireActor } from "@/server/auth/session";
+import { handleApiError, ok } from "@/server/http";
+import * as userService from "@/server/services/user.service";
 
 const patchSchema = z.object({
   name: z.string().min(1).max(60).optional(),

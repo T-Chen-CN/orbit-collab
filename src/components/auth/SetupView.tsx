@@ -13,8 +13,8 @@ import {
   Sun,
 } from "lucide-react";
 import { OrbitLogoMark } from "@/components/ui/primitives";
-import { ApiClientError, apiFetch } from "@/lib/api-client";
-import { UserSummary } from "@/types/orbit";
+import { ApiClientError, authApi } from "@/client/api";
+import { UserSummary } from "@/shared/types/orbit";
 
 export function SetupView({
   onInitialized,
@@ -65,14 +65,11 @@ export function SetupView({
 
     setLoading(true);
     try {
-      const res = await apiFetch<{ user: UserSummary }>("/api/auth/setup", {
-        method: "POST",
-        body: JSON.stringify({
-          name: name.trim(),
-          email: email.trim(),
-          title: title.trim() || "系统管理员",
-          password,
-        }),
+      const res = await authApi.setup({
+        name: name.trim(),
+        email: email.trim(),
+        title: title.trim() || "系统管理员",
+        password,
       });
       onInitialized(res.user);
     } catch (err) {

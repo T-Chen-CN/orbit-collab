@@ -1,11 +1,11 @@
 import bcrypt from "bcryptjs";
 import { NextResponse } from "next/server";
 import { z } from "zod";
-import { setSessionCookie } from "@/lib/auth/session";
-import { AppError } from "@/lib/auth/types";
-import { handleApiError } from "@/lib/http";
-import { prisma } from "@/lib/prisma";
-import { enforceKeyRateLimit, enforceRateLimit } from "@/lib/security/rate-limit";
+import { setSessionCookie } from "@/server/auth/session";
+import { AppError } from "@/server/auth/types";
+import { handleApiError } from "@/server/http";
+import { prisma } from "@/server/prisma";
+import { enforceKeyRateLimit, enforceRateLimit } from "@/server/security/rate-limit";
 
 const loginSchema = z.object({
   email: z.string().email("请输入有效的邮箱地址"),

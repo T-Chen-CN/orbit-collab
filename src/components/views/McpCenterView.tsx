@@ -16,15 +16,15 @@ import {
   Users,
 } from "lucide-react";
 import { AgentBadge, Avatar, Modal } from "@/components/ui/primitives";
-import { apiFetch } from "@/lib/api-client";
-import { cn } from "@/lib/utils";
+import { mcpApi, oauthApi } from "@/client/api";
+import { cn } from "@/shared/utils";
 import {
   ActivityItem,
   McpTokenItem,
   ProjectSummary,
   ToastItem,
   UserSummary,
-} from "@/types/orbit";
+} from "@/shared/types/orbit";
 
 const SOURCE_BADGE: Record<string, { label: string; cls: string }> = {
   OAUTH: {
@@ -109,11 +109,7 @@ export function McpCenterView({
   const loadData = useCallback(async (silent = false) => {
     if (!silent) setLoading(true);
     try {
-      const res = await apiFetch<{
-        tokens: McpTokenItem[];
-        teamTokens?: McpTokenItem[];
-        agentActivities: ActivityItem[];
-      }>("/api/mcp-tokens");
+      const res = await mcpApi.listTokens();
       setTokens(res.tokens);
       setTeamTokens(res.teamTokens ?? []);
       setAgentLogs(res.agentActivities);
@@ -152,14 +148,7 @@ export function McpCenterView({
 
   async function handleStartDemoDeviceFlow() {
     try {
-      const res = await apiFetch<{
-        device_code: string;
-        user_code: string;
-        verification_uri_complete: string;
-      }>("/api/oauth/device", {
-        method: "POST",
-        body: JSON.stringify({ client_name: "演示 AI Agent" }),
-      });
+      const res = await oauthApi.startDeviceFlow("演示 AI Agent");
       setDemoDevice(res);
       onToast({
         title: `已生成登录授权链接（确认码 ${res.user_code}）`,
@@ -175,20 +164,8 @@ export function McpCenterView({
     if (!demoDevice) return;
     setPollingDevice(true);
     try {
-      const res = await fetch("/api/oauth/token", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          grant_type: "urn:ietf:params:oauth:grant-type:device_code",
-          device_code: demoDevice.device_code,
-        }),
-      });
-      const data = (await res.json()) as {
-        access_token?: string;
-        error?: string;
-        error_description?: string;
-      };
-      if (!res.ok || !data.access_token) {
+      const data = await oauthApi.pollDeviceToken(demoDevice.device_code);
+      if (!data.ok || !data.access_token) {
         onToast({
           title: data.error_description || "尚未完成网页确认，请先打开链接点「同意授权」",
           variant: "warning",
@@ -216,17 +193,12 @@ export function McpCenterView({
       if (allowWrite && currentUser.role !== "VIEWER") scopes.push("write");
       if (allowAdmin && currentUser.role === "ADMIN") scopes.push("admin");
 
-      const res = await apiFetch<{
-        token: { id: string; name: string; rawToken: string; scopes: string[] };
-      }>("/api/mcp-tokens", {
-        method: "POST",
-        body: JSON.stringify({
-          name: tokenName,
-          scopes,
-          onlyAssignedToSelf,
-          allowedProjectIds: selectedProjects.length > 0 ? selectedProjects : null,
-          expiresInDays: expiresInDays ? Number(expiresInDays) : null,
-        }),
+      const res = await mcpApi.mintToken({
+        name: tokenName,
+        scopes,
+        onlyAssignedToSelf,
+        allowedProjectIds: selectedProjects.length > 0 ? selectedProjects : null,
+        expiresInDays: expiresInDays ? Number(expiresInDays) : null,
       });
 
       setMintedSecret(res.token);
@@ -248,7 +220,7 @@ export function McpCenterView({
     if (!revokeTarget) return;
     const target = revokeTarget;
     try {
-      await apiFetch(`/api/mcp-tokens/${target.id}`, { method: "DELETE" });
+      await mcpApi.revokeToken(target.id);
       if (mintedSecret?.id === target.id) {
         setMintedSecret(null);
       }
@@ -289,16 +261,8 @@ export function McpCenterView({
               params: { name: testTool, arguments: parsedArgs },
             };
 
-      const res = await fetch("/api/mcp", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Accept: "application/json, text/event-stream",
-          Authorization: `Bearer ${testToken.trim()}`,
-        },
-        body: JSON.stringify(payload),
-      });
-      const text = await res.text();
+      const res = await mcpApi.invokeRpc(testToken.trim(), payload);
+      const text = res.text;
       try {
         setTestOutput(JSON.stringify(JSON.parse(text), null, 2));
       } catch {

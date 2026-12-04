@@ -4,8 +4,8 @@ import React, { useEffect, useState } from "react";
 import { useTheme } from "next-themes";
 import { ArrowRight, Bot, CalendarRange, Moon, ShieldCheck, Sun } from "lucide-react";
 import { Avatar, OrbitLogoMark } from "@/components/ui/primitives";
-import { apiFetch } from "@/lib/api-client";
-import { UserSummary } from "@/types/orbit";
+import { authApi } from "@/client/api";
+import { UserSummary } from "@/shared/types/orbit";
 
 const ROLE_LABEL: Record<string, string> = {
   ADMIN: "管理员",
@@ -42,10 +42,7 @@ export function LoginView({
     setLoading(true);
     setError("");
     try {
-      const res = await apiFetch<{ user: UserSummary }>("/api/auth/login", {
-        method: "POST",
-        body: JSON.stringify({ email: targetEmail, password: targetPassword }),
-      });
+      const res = await authApi.login({ email: targetEmail, password: targetPassword });
       onLoggedIn(res.user);
     } catch (err) {
       setError(err instanceof Error ? err.message : "登录失败");

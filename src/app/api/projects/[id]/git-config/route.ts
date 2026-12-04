@@ -1,11 +1,11 @@
 import { z } from "zod";
-import { requireActor } from "@/lib/auth/session";
-import { handleApiError, ok } from "@/lib/http";
+import { requireActor } from "@/server/auth/session";
+import { handleApiError, ok } from "@/server/http";
 import {
   getProjectGitIntegration,
   updateProjectGitConfig,
-} from "@/lib/services/git-webhook.service";
-import { getPublicOrigin } from "@/lib/services/oauth.service";
+} from "@/server/services/git-webhook.service";
+import { getPublicOrigin } from "@/server/services/oauth.service";
 
 const patchSchema = z.object({
   enabled: z.boolean().optional(),

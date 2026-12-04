@@ -21,9 +21,9 @@ import {
   RoleTagBadge,
   StatusPill,
 } from "@/components/ui/primitives";
-import { apiFetch } from "@/lib/api-client";
-import { cn } from "@/lib/utils";
-import { TaskDetailData, ToastItem, UserSummary } from "@/types/orbit";
+import { tasksApi } from "@/client/api";
+import { cn } from "@/shared/utils";
+import { TaskDetailData, ToastItem, UserSummary } from "@/shared/types/orbit";
 
 export function TaskDetailDrawer({
   taskId,
@@ -97,7 +97,7 @@ export function TaskDetailDrawer({
       const seq = ++reqSeqRef.current;
       if (!isBackgroundRefresh) setLoading(true);
       try {
-        const res = await apiFetch<{ task: TaskDetailData }>(`/api/tasks/${id}`);
+        const res = await tasksApi.getDetail(id);
         if (seq !== reqSeqRef.current) return;
         setDetail(res.task);
         syncDraftFields(res.task, !isBackgroundRefresh);
@@ -137,14 +137,7 @@ export function TaskDetailDrawer({
   async function patchField(patch: Record<string, unknown>) {
     if (!detail || !canWrite) return;
     try {
-      const res = await apiFetch<{
-        task: TaskDetailData;
-        cascaded: { key: string; newDueDate: string }[];
-        undoSnapshot: { taskId: string; startDate: string | null; dueDate: string | null }[];
-      }>(`/api/tasks/${detail.id}`, {
-        method: "PATCH",
-        body: JSON.stringify(patch),
-      });
+      const res = await tasksApi.update(detail.id, patch);
       setDetail(res.task);
       syncDraftFields(res.task, true);
       await onRefresh();
@@ -159,10 +152,7 @@ export function TaskDetailDrawer({
           variant: "warning",
           actionLabel: "撤销本次顺延",
           onAction: async () => {
-            await apiFetch("/api/tasks/restore-schedule", {
-              method: "POST",
-              body: JSON.stringify({ projectId: projId, items: snapshot }),
-            });
+            await tasksApi.restoreSchedule({ projectId: projId, items: snapshot });
             await onRefresh();
             await loadDetail(tid, true);
           },
@@ -183,19 +173,16 @@ export function TaskDetailDrawer({
       return;
     }
     try {
-      await apiFetch("/api/tasks", {
-        method: "POST",
-        body: JSON.stringify({
-          projectId: detail.projectId,
-          moduleId: detail.moduleId,
-          parentId: detail.id,
-          title: newSubTitle.trim(),
-          roleTag: newSubRole || null,
-          assigneeId: newSubAssignee || null,
-          startDate: detail.startDate,
-          dueDate: detail.dueDate,
-          estimatedHours: hoursNum,
-        }),
+      await tasksApi.create({
+        projectId: detail.projectId,
+        moduleId: detail.moduleId,
+        parentId: detail.id,
+        title: newSubTitle.trim(),
+        roleTag: newSubRole || null,
+        assigneeId: newSubAssignee || null,
+        startDate: detail.startDate,
+        dueDate: detail.dueDate,
+        estimatedHours: hoursNum,
       });
       setNewSubTitle("");
       setNewSubHours("4");
@@ -210,10 +197,7 @@ export function TaskDetailDrawer({
     e.preventDefault();
     if (!detail || !selectedPredId) return;
     try {
-      await apiFetch("/api/dependencies", {
-        method: "POST",
-        body: JSON.stringify({ predecessorId: selectedPredId, successorId: detail.id }),
-      });
+      await tasksApi.addDependency({ predecessorId: selectedPredId, successorId: detail.id });
       setSelectedPredId("");
       await loadDetail(detail.id, true);
       await onRefresh();
@@ -226,7 +210,7 @@ export function TaskDetailDrawer({
   async function handleRemoveDependency(depId: string) {
     if (!detail) return;
     try {
-      await apiFetch(`/api/dependencies/${depId}`, { method: "DELETE" });
+      await tasksApi.removeDependency(depId);
       await loadDetail(detail.id, true);
       await onRefresh();
     } catch (err) {
@@ -238,10 +222,7 @@ export function TaskDetailDrawer({
     e.preventDefault();
     if (!detail) return;
     try {
-      await apiFetch(`/api/tasks/${detail.id}/time-logs`, {
-        method: "POST",
-        body: JSON.stringify({ hours: Number(logHours), note: logNote }),
-      });
+      await tasksApi.logTime(detail.id, { hours: Number(logHours), note: logNote });
       setLogNote("");
       await loadDetail(detail.id, true);
       await onRefresh();
@@ -254,7 +235,7 @@ export function TaskDetailDrawer({
   async function handleConfirmDelete() {
     if (!detail) return;
     try {
-      await apiFetch(`/api/tasks/${detail.id}`, { method: "DELETE" });
+      await tasksApi.delete(detail.id);
       setDeleteConfirmOpen(false);
       onToast({ title: `已删除 ${detail.key}`, variant: "success" });
       onClose();

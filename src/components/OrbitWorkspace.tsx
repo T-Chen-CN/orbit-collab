@@ -43,15 +43,23 @@ import { OverviewView } from "@/components/views/OverviewView";
 import { SettingsView } from "@/components/views/SettingsView";
 import { TimeReportView } from "@/components/views/TimeReportView";
 import { WorkloadNavTarget, WorkloadView } from "@/components/views/WorkloadView";
-import { ApiClientError, apiFetch } from "@/lib/api-client";
-import { cn } from "@/lib/utils";
+import {
+  ApiClientError,
+  authApi,
+  projectsApi,
+  subscribeRealtimeEvents,
+  tasksApi,
+  usersApi,
+} from "@/client/api";
+import { cn } from "@/shared/utils";
 import {
   ActiveTab,
+  Priority,
   ProjectSummary,
   ProjectWorkspaceData,
   ToastItem,
   UserSummary,
-} from "@/types/orbit";
+} from "@/shared/types/orbit";
 
 interface NavItemDef {
   id: ActiveTab;
@@ -101,7 +109,7 @@ export function OrbitWorkspace() {
   const [ntTitle, setNtTitle] = useState("");
   const [ntModuleId, setNtModuleId] = useState("");
   const [ntAssigneeId, setNtAssigneeId] = useState("");
-  const [ntPriority, setNtPriority] = useState("MEDIUM");
+  const [ntPriority, setNtPriority] = useState<Priority>("MEDIUM");
   const [ntRoleTag, setNtRoleTag] = useState("");
   const [ntStart, setNtStart] = useState("");
   const [ntDue, setNtDue] = useState("");
@@ -169,19 +177,7 @@ export function OrbitWorkspace() {
 
   const loadSession = useCallback(async () => {
     try {
-      const res = await apiFetch<{
-        user: UserSummary | null;
-        demoUsers: {
-          id: string;
-          email: string;
-          name: string;
-          title: string;
-          avatarColor: string;
-          role: string;
-        }[];
-        needsSetup?: boolean;
-        appVersion?: { version: string; commitSha: string };
-      }>("/api/auth/me");
+      const res = await authApi.getSession();
       setCurrentUser(res.user);
       setDemoUsers(res.demoUsers);
       setNeedsSetup(Boolean(res.needsSetup));
@@ -201,8 +197,8 @@ export function OrbitWorkspace() {
     if (!currentUser) return;
     try {
       const [projRes, userRes] = await Promise.all([
-        apiFetch<{ projects: ProjectSummary[] }>("/api/projects"),
-        apiFetch<{ users: UserSummary[] }>("/api/users?includeDisabled=true"),
+        projectsApi.list(),
+        usersApi.list({ includeDisabled: true }),
       ]);
       setProjects(projRes.projects);
       setUsers(userRes.users);
@@ -229,7 +225,7 @@ export function OrbitWorkspace() {
     if (!currentUser || !activeProjectId) return;
     const seq = ++workspaceReqSeq.current;
     try {
-      const ws = await apiFetch<ProjectWorkspaceData>(`/api/projects/${activeProjectId}`);
+      const ws = await projectsApi.getWorkspace(activeProjectId);
       if (seq === workspaceReqSeq.current) {
         setWorkspace(ws);
       }
@@ -288,30 +284,23 @@ export function OrbitWorkspace() {
   useEffect(() => {
     if (!userId) return;
     let disposed = false;
-    const es = new EventSource("/api/events");
 
-    es.addEventListener("connected", () => {
-      if (!disposed) setSseConnected(true);
-    });
-    es.addEventListener("revoked", () => {
-      if (disposed) return;
-      es.close();
-      setCurrentUser(null);
-      setWorkspace(null);
-      setSelectedTaskId(null);
-      pushToastRef.current({
-        title: "当前账号会话已被吊销，请重新登录",
-        variant: "warning",
-      });
-    });
-    es.addEventListener("update", (ev) => {
-      if (disposed) return;
-      try {
-        const data = JSON.parse(ev.data) as {
-          actorType?: "HUMAN" | "AGENT";
-          actorName?: string;
-          summary?: string;
-        };
+    const unsubscribe = subscribeRealtimeEvents({
+      onConnected: () => {
+        if (!disposed) setSseConnected(true);
+      },
+      onRevoked: () => {
+        if (disposed) return;
+        setCurrentUser(null);
+        setWorkspace(null);
+        setSelectedTaskId(null);
+        pushToastRef.current({
+          title: "当前账号会话已被吊销，请重新登录",
+          variant: "warning",
+        });
+      },
+      onUpdate: (data) => {
+        if (disposed) return;
         if (data.actorType === "AGENT") {
           pushToastRef.current({
             title: `MCP Agent 实时更新（${data.actorName ?? "Agent"}）`,
@@ -319,30 +308,28 @@ export function OrbitWorkspace() {
             variant: "default",
           });
         }
-      } catch {
-        // ignore parse errors
-      }
-      if (sseDebounceTimer.current) clearTimeout(sseDebounceTimer.current);
-      sseDebounceTimer.current = setTimeout(() => {
-        if (!disposed) {
-          void refreshAllRef.current();
-        }
-      }, 220);
+        if (sseDebounceTimer.current) clearTimeout(sseDebounceTimer.current);
+        sseDebounceTimer.current = setTimeout(() => {
+          if (!disposed) {
+            void refreshAllRef.current();
+          }
+        }, 220);
+      },
+      onError: () => {
+        if (!disposed) setSseConnected(false);
+      },
     });
-    es.onerror = () => {
-      if (!disposed) setSseConnected(false);
-    };
 
     return () => {
       disposed = true;
       if (sseDebounceTimer.current) clearTimeout(sseDebounceTimer.current);
-      es.close();
+      unsubscribe();
       setSseConnected(false);
     };
   }, [userId]);
 
   async function handleLogout() {
-    await apiFetch("/api/auth/logout", { method: "POST" });
+    await authApi.logout();
     setCurrentUser(null);
     setWorkspace(null);
     setSelectedTaskId(null);
@@ -357,19 +344,16 @@ export function OrbitWorkspace() {
       return;
     }
     try {
-      await apiFetch("/api/tasks", {
-        method: "POST",
-        body: JSON.stringify({
-          projectId: workspace.project.id,
-          moduleId: ntModuleId || null,
-          assigneeId: ntAssigneeId || null,
-          title: ntTitle,
-          priority: ntPriority,
-          roleTag: ntRoleTag || null,
-          startDate: ntStart || null,
-          dueDate: ntDue || null,
-          estimatedHours: parsedHours,
-        }),
+      await tasksApi.create({
+        projectId: workspace.project.id,
+        moduleId: ntModuleId || null,
+        assigneeId: ntAssigneeId || null,
+        title: ntTitle,
+        priority: ntPriority,
+        roleTag: ntRoleTag || null,
+        startDate: ntStart || null,
+        dueDate: ntDue || null,
+        estimatedHours: parsedHours,
       });
       setNtTitle("");
       setNtRoleTag("");
@@ -389,14 +373,11 @@ export function OrbitWorkspace() {
   async function handleCreateProject(e: React.FormEvent) {
     e.preventDefault();
     try {
-      const res = await apiFetch<{ project: { id: string; name: string } }>("/api/projects", {
-        method: "POST",
-        body: JSON.stringify({
-          key: npKey,
-          name: npName,
-          description: npDesc,
-          color: npColor,
-        }),
+      const res = await projectsApi.create({
+        key: npKey,
+        name: npName,
+        description: npDesc,
+        color: npColor,
       });
       setNpKey("");
       setNpName("");
@@ -1075,7 +1056,7 @@ export function OrbitWorkspace() {
               <label className="mb-1.5 block font-medium text-[var(--text-primary)]">优先级</label>
               <select
                 value={ntPriority}
-                onChange={(e) => setNtPriority(e.target.value)}
+                onChange={(e) => setNtPriority(e.target.value as Priority)}
                 className="orbit-input h-9 w-full rounded-lg px-2.5 text-xs"
               >
                 <option value="URGENT">紧急</option>

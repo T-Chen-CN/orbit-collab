@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { getPublicOrigin } from "@/lib/services/oauth.service";
+import { getPublicOrigin } from "@/server/services/oauth.service";
 
 export const dynamic = "force-dynamic";
 

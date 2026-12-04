@@ -9,8 +9,8 @@ import {
   RoleTagBadge,
   StatusPill,
 } from "@/components/ui/primitives";
-import { apiFetch } from "@/lib/api-client";
-import { ProjectWorkspaceData, TaskItem, UserSummary } from "@/types/orbit";
+import { tasksApi } from "@/client/api";
+import { ProjectWorkspaceData, TaskItem, UserSummary } from "@/shared/types/orbit";
 
 export function BlockersView({
   workspace,
@@ -31,10 +31,7 @@ export function BlockersView({
   async function resolveBlocker(e: React.MouseEvent, task: TaskItem) {
     e.stopPropagation();
     try {
-      await apiFetch(`/api/tasks/${task.id}`, {
-        method: "PATCH",
-        body: JSON.stringify({ isBlocked: false, blockReason: "" }),
-      });
+      await tasksApi.update(task.id, { isBlocked: false, blockReason: "" });
       onToast({ title: `已解除 ${task.key} 的阻塞标记`, variant: "success" });
       await onRefresh();
     } catch (err) {

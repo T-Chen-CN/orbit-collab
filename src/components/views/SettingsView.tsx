@@ -22,38 +22,18 @@ import {
   X,
 } from "lucide-react";
 import { Avatar, Modal } from "@/components/ui/primitives";
-import { apiFetch } from "@/lib/api-client";
-import { cn } from "@/lib/utils";
+import { authApi, projectsApi, systemApi, usersApi } from "@/client/api";
+import { cn } from "@/shared/utils";
 import {
   ProjectWorkspaceData,
+  SystemVersionPayload,
   ToastItem,
   UserRole,
   UserSummary,
   WorkflowStatusItem,
-} from "@/types/orbit";
+} from "@/shared/types/orbit";
 
 type StatusCategory = WorkflowStatusItem["category"];
-
-interface SystemVersionPayload {
-  current: {
-    version: string;
-    commitSha: string;
-    buildTime: string | null;
-    repo: string;
-    repoUrl: string;
-  };
-  release: {
-    status: "update_available" | "up_to_date" | "no_release" | "rate_limited" | "unreachable";
-    checkedAt: string;
-    cached: boolean;
-    latestVersion: string | null;
-    releaseName: string | null;
-    releaseNotes: string | null;
-    releaseUrl: string | null;
-    publishedAt: string | null;
-    message: string;
-  };
-}
 
 export function SettingsView({
   workspace,
@@ -119,9 +99,7 @@ export function SettingsView({
       if (!isAdmin) return;
       setCheckingUpdate(true);
       try {
-        const res = await apiFetch<SystemVersionPayload>(
-          `/api/system/version${forceRefresh ? "?refresh=true" : ""}`
-        );
+        const res = await systemApi.getVersion({ forceRefresh });
         setVersionInfo(res);
         if (forceRefresh) {
           onToast({
@@ -168,10 +146,7 @@ export function SettingsView({
     }
     setPwdSaving(true);
     try {
-      await apiFetch("/api/auth/change-password", {
-        method: "POST",
-        body: JSON.stringify({ currentPassword: curPwd, newPassword: newPwd }),
-      });
+      await authApi.changePassword({ currentPassword: curPwd, newPassword: newPwd });
       setCurPwd("");
       setNewPwd("");
       setConfirmPwd("");
@@ -190,16 +165,13 @@ export function SettingsView({
   async function handleAddMember(e: React.FormEvent) {
     e.preventDefault();
     try {
-      await apiFetch("/api/users", {
-        method: "POST",
-        body: JSON.stringify({
-          email,
-          name,
-          title,
-          role,
-          password,
-          dailyCapacityHours: Number(capacity) || 8,
-        }),
+      await usersApi.create({
+        email,
+        name,
+        title,
+        role,
+        password,
+        dailyCapacityHours: Number(capacity) || 8,
       });
       setEmail("");
       setName("");
@@ -218,10 +190,7 @@ export function SettingsView({
     patch: { role?: string; dailyCapacityHours?: number; disabled?: boolean }
   ) {
     try {
-      await apiFetch(`/api/users/${userId}`, {
-        method: "PATCH",
-        body: JSON.stringify(patch),
-      });
+      await usersApi.update(userId, patch);
       onToast({
         title:
           patch.disabled === true
@@ -241,10 +210,7 @@ export function SettingsView({
     e.preventDefault();
     if (!resetTarget) return;
     try {
-      await apiFetch(`/api/users/${resetTarget.id}/reset-password`, {
-        method: "POST",
-        body: JSON.stringify({ newPassword: resetNewPwd }),
-      });
+      await usersApi.resetPassword(resetTarget.id, resetNewPwd);
       onToast({
         title: `已重置「${resetTarget.name}」的登录密码`,
         description: "该账号的既有登录会话已自动失效",
@@ -260,7 +226,7 @@ export function SettingsView({
   async function handleConfirmDeleteUser() {
     if (!deleteUserTarget) return;
     try {
-      await apiFetch(`/api/users/${deleteUserTarget.id}`, { method: "DELETE" });
+      await usersApi.delete(deleteUserTarget.id);
       onToast({ title: `已删除账号「${deleteUserTarget.name}」`, variant: "success" });
       setDeleteUserTarget(null);
       await onRefreshAll();
@@ -273,9 +239,10 @@ export function SettingsView({
     e.preventDefault();
     if (!workspace) return;
     try {
-      await apiFetch(`/api/projects/${workspace.project.id}/statuses`, {
-        method: "POST",
-        body: JSON.stringify({ name: stName, category: stCat, color: stColor }),
+      await projectsApi.createStatus(workspace.project.id, {
+        name: stName,
+        category: stCat,
+        color: stColor,
       });
       setStName("");
       onToast({ title: "工作流状态已添加", variant: "success" });
@@ -288,13 +255,10 @@ export function SettingsView({
   async function handleSaveStatusEdit() {
     if (!workspace || !editingStatus) return;
     try {
-      await apiFetch(`/api/projects/${workspace.project.id}/statuses/${editingStatus.id}`, {
-        method: "PATCH",
-        body: JSON.stringify({
-          name: editingStatus.name,
-          category: editingStatus.category,
-          color: editingStatus.color,
-        }),
+      await projectsApi.updateStatus(workspace.project.id, editingStatus.id, {
+        name: editingStatus.name,
+        category: editingStatus.category,
+        color: editingStatus.color,
       });
       setEditingStatus(null);
       onToast({ title: "状态列已更新", variant: "success" });
@@ -312,14 +276,8 @@ export function SettingsView({
     const swap = workspace.statuses[targetIdx];
     try {
       await Promise.all([
-        apiFetch(`/api/projects/${workspace.project.id}/statuses/${current.id}`, {
-          method: "PATCH",
-          body: JSON.stringify({ position: swap.position }),
-        }),
-        apiFetch(`/api/projects/${workspace.project.id}/statuses/${swap.id}`, {
-          method: "PATCH",
-          body: JSON.stringify({ position: current.position }),
-        }),
+        projectsApi.updateStatus(workspace.project.id, current.id, { position: swap.position }),
+        projectsApi.updateStatus(workspace.project.id, swap.id, { position: current.position }),
       ]);
       await onRefreshAll();
     } catch (err) {
@@ -330,9 +288,7 @@ export function SettingsView({
   async function handleConfirmDeleteStatus() {
     if (!workspace || !deleteStatusTarget) return;
     try {
-      await apiFetch(`/api/projects/${workspace.project.id}/statuses/${deleteStatusTarget.id}`, {
-        method: "DELETE",
-      });
+      await projectsApi.deleteStatus(workspace.project.id, deleteStatusTarget.id);
       setDeleteStatusTarget(null);
       onToast({ title: "状态列已删除", variant: "success" });
       await onRefreshAll();

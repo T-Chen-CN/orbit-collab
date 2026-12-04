@@ -11,8 +11,8 @@ import {
   RotateCcw,
   X,
 } from "lucide-react";
-import { cn } from "@/lib/utils";
-import { Priority, ToastItem } from "@/types/orbit";
+import { cn } from "@/shared/utils";
+import { Priority, ToastItem } from "@/shared/types/orbit";
 
 /**
  * Geometric Orbit emblem — clean concentric orbital mark instead of generic stacked layers.

@@ -1,14 +1,14 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
-import { requireActor } from "@/lib/auth/session";
-import { handleApiError, ok } from "@/lib/http";
-import { enforceRateLimit } from "@/lib/security/rate-limit";
+import { requireActor } from "@/server/auth/session";
+import { handleApiError, ok } from "@/server/http";
+import { enforceRateLimit } from "@/server/security/rate-limit";
 import {
   createDeviceAuthorization,
   decideDeviceAuthorization,
   getPublicOrigin,
   lookupDeviceCode,
-} from "@/lib/services/oauth.service";
+} from "@/server/services/oauth.service";
 
 export const dynamic = "force-dynamic";
 

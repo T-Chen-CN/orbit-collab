@@ -1,9 +1,9 @@
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import { NextResponse } from "next/server";
-import { resolveActorFromBearerToken } from "@/lib/auth/session";
-import { AppError } from "@/lib/auth/types";
-import { createOrbitMcpServer } from "@/lib/mcp/server";
-import { getPublicOrigin } from "@/lib/services/oauth.service";
+import { resolveActorFromBearerToken } from "@/server/auth/session";
+import { AppError } from "@/server/auth/types";
+import { createOrbitMcpServer } from "@/server/mcp/server";
+import { getPublicOrigin } from "@/server/services/oauth.service";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";

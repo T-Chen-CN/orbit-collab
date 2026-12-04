@@ -1,7 +1,7 @@
-import { canAccessProject } from "@/lib/auth/permissions";
-import { requireActor } from "@/lib/auth/session";
-import { handleApiError } from "@/lib/http";
-import { subscribeEvents } from "@/lib/realtime/bus";
+import { canAccessProject } from "@/server/auth/permissions";
+import { requireActor } from "@/server/auth/session";
+import { handleApiError } from "@/server/http";
+import { subscribeEvents } from "@/server/realtime/bus";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";

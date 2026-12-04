@@ -18,15 +18,14 @@ import {
   ZoomOut,
 } from "lucide-react";
 import { Avatar } from "@/components/ui/primitives";
-import { apiFetch } from "@/lib/api-client";
-import { addDays, cn, diffDays, formatIsoDate, startOfUtcDay } from "@/lib/utils";
+import { reportsApi, tasksApi } from "@/client/api";
+import { addDays, cn, diffDays, formatIsoDate, startOfUtcDay } from "@/shared/utils";
 import {
   ProjectWorkspaceData,
   TaskItem,
   ToastItem,
   UserSummary,
-  WorkloadResponse,
-} from "@/types/orbit";
+} from "@/shared/types/orbit";
 
 type ZoomMode = "day" | "week" | "month";
 export type GanttGroupMode = "module" | "assignee";
@@ -168,11 +167,11 @@ export function GanttView({
   useEffect(() => {
     if (groupBy !== "assignee") return;
     let cancelled = false;
-    const qs = new URLSearchParams({
-      startDate: formatIsoDate(addDays(new Date(), -2)),
-      days: "21",
-    });
-    apiFetch<WorkloadResponse>(`/api/workload?${qs.toString()}`)
+    reportsApi
+      .getWorkload({
+        startDate: formatIsoDate(addDays(new Date(), -2)),
+        days: 21,
+      })
       .then((res) => {
         if (cancelled) return;
         const map: Record<string, number> = {};
@@ -925,13 +924,7 @@ export function GanttView({
       }));
 
       try {
-        const res = await apiFetch<{
-          cascaded: { key: string; newDueDate: string }[];
-          undoSnapshot: { taskId: string; startDate: string | null; dueDate: string | null }[];
-        }>(`/api/tasks/${task.id}`, {
-          method: "PATCH",
-          body: JSON.stringify(patchBody),
-        });
+        const res = await tasksApi.update(task.id, patchBody);
 
         await onRefresh();
 
@@ -943,10 +936,7 @@ export function GanttView({
             variant: "warning",
             actionLabel: "撤销本次顺延",
             onAction: async () => {
-              await apiFetch("/api/tasks/restore-schedule", {
-                method: "POST",
-                body: JSON.stringify({ projectId: project.id, items: snapshot }),
-              });
+              await tasksApi.restoreSchedule({ projectId: project.id, items: snapshot });
               await onRefresh();
             },
           });

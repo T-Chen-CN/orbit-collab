@@ -1,7 +1,7 @@
 import { z } from "zod";
-import { requireActor } from "@/lib/auth/session";
-import { handleApiError, ok } from "@/lib/http";
-import * as projectService from "@/lib/services/project.service";
+import { requireActor } from "@/server/auth/session";
+import { handleApiError, ok } from "@/server/http";
+import * as projectService from "@/server/services/project.service";
 
 const createProjectSchema = z.object({
   key: z.string().min(2).max(10),

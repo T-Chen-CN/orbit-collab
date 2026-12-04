@@ -12,9 +12,9 @@ import {
   XCircle,
 } from "lucide-react";
 import { Avatar, OrbitLogoMark } from "@/components/ui/primitives";
-import { apiFetch } from "@/lib/api-client";
-import { cn } from "@/lib/utils";
-import { ProjectSummary, UserSummary } from "@/types/orbit";
+import { authApi, oauthApi, projectsApi } from "@/client/api";
+import { cn } from "@/shared/utils";
+import { ProjectSummary, UserSummary } from "@/shared/types/orbit";
 
 interface DemoUser {
   id: string;
@@ -77,11 +77,7 @@ export function OAuthConsentCard({
 
   const loadSessionAndProjects = useCallback(async () => {
     try {
-      const me = await apiFetch<{
-        user: UserSummary | null;
-        demoUsers: DemoUser[];
-        needsSetup?: boolean;
-      }>("/api/auth/me");
+      const me = await authApi.getSession();
       setNeedsSetup(Boolean(me.needsSetup));
       setUser(me.user);
       setDemoUsers(me.demoUsers);
@@ -89,7 +85,7 @@ export function OAuthConsentCard({
         setAllowWrite(me.user.role !== "VIEWER");
         setAllowAdmin(false);
         setOnlyAssignedToSelf(me.user.role === "MEMBER");
-        const proj = await apiFetch<{ projects: ProjectSummary[] }>("/api/projects");
+        const proj = await projectsApi.list();
         setProjects(proj.projects);
       }
     } finally {
@@ -101,14 +97,7 @@ export function OAuthConsentCard({
     if (!code.trim()) return;
     setError("");
     try {
-      const res = await apiFetch<{
-        device: {
-          userCode: string;
-          clientName: string;
-          status: string;
-          requestedScopes: string[];
-        };
-      }>(`/api/oauth/device?code=${encodeURIComponent(code.trim().toUpperCase())}`);
+      const res = await oauthApi.lookupDevice(code);
       setDeviceInfo(res.device);
       setClientName(res.device.clientName);
     } catch (err) {
@@ -132,16 +121,11 @@ export function OAuthConsentCard({
       return;
     }
 
-    const qs = new URLSearchParams({
-      client_id: pkceParams.clientId,
-      redirect_uri: pkceParams.redirectUri,
-    });
-
-    apiFetch<{
-      client: { clientId: string; clientName: string } | null;
-      redirectUriValid: boolean;
-      reason: string | null;
-    }>(`/api/oauth/authorize?${qs.toString()}`)
+    oauthApi
+      .verifyAuthorizeRequest({
+        clientId: pkceParams.clientId,
+        redirectUri: pkceParams.redirectUri,
+      })
       .then((res) => {
         if (res.client && res.redirectUriValid) {
           setClientName(res.client.clientName);
@@ -173,10 +157,7 @@ export function OAuthConsentCard({
     setLoginLoading(true);
     setError("");
     try {
-      await apiFetch("/api/auth/login", {
-        method: "POST",
-        body: JSON.stringify({ email: targetEmail, password: targetPassword }),
-      });
+      await authApi.login({ email: targetEmail, password: targetPassword });
       await loadSessionAndProjects();
     } catch (err) {
       setError(err instanceof Error ? err.message : "登录失败");
@@ -186,7 +167,7 @@ export function OAuthConsentCard({
   }
 
   async function handleSwitchAccount() {
-    await apiFetch("/api/auth/logout", { method: "POST" });
+    await authApi.logout();
     setUser(null);
   }
 
@@ -201,33 +182,27 @@ export function OAuthConsentCard({
 
     try {
       if (mode === "pkce" && pkceParams && verifiedRedirectUri) {
-        const res = await apiFetch<{ redirectUrl: string }>("/api/oauth/authorize", {
-          method: "POST",
-          body: JSON.stringify({
-            clientId: pkceParams.clientId,
-            redirectUri: verifiedRedirectUri,
-            codeChallenge: pkceParams.codeChallenge,
-            codeChallengeMethod: pkceParams.codeChallengeMethod || "S256",
-            state: pkceParams.state || null,
-            scopes,
-            onlyAssignedToSelf,
-            allowedProjectIds: selectedProjectIds.length > 0 ? selectedProjectIds : null,
-          }),
+        const res = await oauthApi.approveAuthorize({
+          clientId: pkceParams.clientId,
+          redirectUri: verifiedRedirectUri,
+          codeChallenge: pkceParams.codeChallenge,
+          codeChallengeMethod: pkceParams.codeChallengeMethod || "S256",
+          state: pkceParams.state || null,
+          scopes,
+          onlyAssignedToSelf,
+          allowedProjectIds: selectedProjectIds.length > 0 ? selectedProjectIds : null,
         });
         window.location.href = res.redirectUrl;
         return;
       }
 
       if (mode === "device" && deviceInfo) {
-        await apiFetch("/api/oauth/device", {
-          method: "PATCH",
-          body: JSON.stringify({
-            userCode: deviceInfo.userCode,
-            approve: true,
-            scopes,
-            onlyAssignedToSelf,
-            allowedProjectIds: selectedProjectIds.length > 0 ? selectedProjectIds : null,
-          }),
+        await oauthApi.decideDevice({
+          userCode: deviceInfo.userCode,
+          approve: true,
+          scopes,
+          onlyAssignedToSelf,
+          allowedProjectIds: selectedProjectIds.length > 0 ? selectedProjectIds : null,
         });
         setDoneState("approved");
       }
@@ -260,10 +235,7 @@ export function OAuthConsentCard({
         return;
       }
       if (mode === "device" && deviceInfo) {
-        await apiFetch("/api/oauth/device", {
-          method: "PATCH",
-          body: JSON.stringify({ userCode: deviceInfo.userCode, approve: false }),
-        });
+        await oauthApi.decideDevice({ userCode: deviceInfo.userCode, approve: false });
         setDoneState("denied");
       }
     } catch (err) {

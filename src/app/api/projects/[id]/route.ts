@@ -1,6 +1,6 @@
-import { requireActor } from "@/lib/auth/session";
-import { handleApiError, ok } from "@/lib/http";
-import * as projectService from "@/lib/services/project.service";
+import { requireActor } from "@/server/auth/session";
+import { handleApiError, ok } from "@/server/http";
+import * as projectService from "@/server/services/project.service";
 
 export async function GET(
   request: Request,

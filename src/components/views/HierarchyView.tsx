@@ -19,8 +19,8 @@ import {
   RoleTagBadge,
   StatusPill,
 } from "@/components/ui/primitives";
-import { apiFetch } from "@/lib/api-client";
-import { ProjectWorkspaceData, TaskItem, UserSummary } from "@/types/orbit";
+import { projectsApi, tasksApi } from "@/client/api";
+import { ProjectWorkspaceData, TaskItem, UserSummary } from "@/shared/types/orbit";
 
 export function HierarchyView({
   workspace,
@@ -78,13 +78,10 @@ export function HierarchyView({
   async function handleCreateMilestone(e: React.FormEvent) {
     e.preventDefault();
     try {
-      await apiFetch(`/api/projects/${project.id}/milestones`, {
-        method: "POST",
-        body: JSON.stringify({
-          name: msName,
-          startDate: msStart || null,
-          dueDate: msDue || null,
-        }),
+      await projectsApi.createMilestone(project.id, {
+        name: msName,
+        startDate: msStart || null,
+        dueDate: msDue || null,
       });
       setMsName("");
       setMsStart("");
@@ -100,13 +97,10 @@ export function HierarchyView({
   async function handleCreateModule(e: React.FormEvent) {
     e.preventDefault();
     try {
-      await apiFetch(`/api/projects/${project.id}/modules`, {
-        method: "POST",
-        body: JSON.stringify({
-          name: modName,
-          milestoneId: modMilestoneId || null,
-          color: modColor,
-        }),
+      await projectsApi.createModule(project.id, {
+        name: modName,
+        milestoneId: modMilestoneId || null,
+        color: modColor,
       });
       setModName("");
       setNewModuleOpen(false);
@@ -126,17 +120,14 @@ export function HierarchyView({
       return;
     }
     try {
-      await apiFetch("/api/tasks", {
-        method: "POST",
-        body: JSON.stringify({
-          projectId: project.id,
-          moduleId: quickTaskTarget.moduleId,
-          parentId: quickTaskTarget.parentId,
-          title: taskTitle,
-          assigneeId: taskAssigneeId || null,
-          roleTag: taskRoleTag || null,
-          estimatedHours: hoursNum,
-        }),
+      await tasksApi.create({
+        projectId: project.id,
+        moduleId: quickTaskTarget.moduleId,
+        parentId: quickTaskTarget.parentId,
+        title: taskTitle,
+        assigneeId: taskAssigneeId || null,
+        roleTag: taskRoleTag || null,
+        estimatedHours: hoursNum,
       });
       setTaskTitle("");
       setTaskRoleTag("");
@@ -162,17 +153,14 @@ export function HierarchyView({
       return;
     }
     try {
-      await apiFetch(`/api/tasks/${splitTarget.id}/split`, {
-        method: "POST",
-        body: JSON.stringify({
-          chainDependencies: true,
-          subtasks: validRows.map((r) => ({
-            title: `${splitTarget.title} · ${r.title.trim()}`,
-            roleTag: r.roleTag,
-            assigneeId: r.assigneeId || null,
-            estimatedHours: r.estimatedHours,
-          })),
-        }),
+      await tasksApi.split(splitTarget.id, {
+        chainDependencies: true,
+        subtasks: validRows.map((r) => ({
+          title: `${splitTarget.title} · ${r.title.trim()}`,
+          roleTag: r.roleTag,
+          assigneeId: r.assigneeId || null,
+          estimatedHours: r.estimatedHours,
+        })),
       });
       setSplitTarget(null);
       onToast({

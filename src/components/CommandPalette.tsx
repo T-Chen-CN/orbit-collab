@@ -21,12 +21,12 @@ import {
   X,
 } from "lucide-react";
 import { PriorityBadge, StatusPill } from "@/components/ui/primitives";
-import { cn } from "@/lib/utils";
+import { cn } from "@/shared/utils";
 import {
   ActiveTab,
   ProjectSummary,
   ProjectWorkspaceData,
-} from "@/types/orbit";
+} from "@/shared/types/orbit";
 
 interface PaletteItem {
   id: string;

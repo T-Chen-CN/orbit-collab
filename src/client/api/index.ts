@@ -1,0 +1,14 @@
+export { ApiClientError, buildApiUrl } from "@/client/api/http";
+export { authApi } from "@/client/api/auth";
+export { projectsApi } from "@/client/api/projects";
+export { tasksApi } from "@/client/api/tasks";
+export type { CreateTaskInput, UpdateTaskResponse } from "@/client/api/tasks";
+export { usersApi } from "@/client/api/users";
+export { reportsApi } from "@/client/api/reports";
+export type { TimeReportQuery } from "@/client/api/reports";
+export { mcpApi } from "@/client/api/mcp";
+export { oauthApi } from "@/client/api/oauth";
+export type { DeviceTokenPollResult, OAuthDeviceInfo } from "@/client/api/oauth";
+export { systemApi } from "@/client/api/system";
+export { subscribeRealtimeEvents } from "@/client/api/realtime";
+export type { RealtimeSubscriptionHandlers } from "@/client/api/realtime";
