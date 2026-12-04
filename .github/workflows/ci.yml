@@ -71,6 +71,15 @@ jobs:
           pnpm exec prisma migrate deploy
           DATABASE_URL="$TEST_DATABASE_URL" pnpm exec prisma migrate deploy
 
+      - name: Verify updater PostgreSQL Alpine backup command
+        run: |
+          PG_CID="$(docker ps -q --filter 'ancestor=postgres:16-alpine' | head -n 1)"
+          test -n "$PG_CID"
+          BACKUP_CMD="$(node --input-type=module -e 'import { POSTGRES_BACKUP_SHELL_CMD } from "./deploy/updater/updater-core.mjs"; process.stdout.write(POSTGRES_BACKUP_SHELL_CMD);')"
+          docker exec "$PG_CID" sh -ec "$BACKUP_CMD" -- orbit orbit > /tmp/ci-updater-backup.dump
+          node -e 'const fs=require("fs"); const b=fs.readFileSync("/tmp/ci-updater-backup.dump"); if(b.length<16 || b.subarray(0,5).toString("ascii")!=="PGDMP"){ console.error("Invalid backup header"); process.exit(1); } console.log("Verified Alpine PGDMP backup:", b.length, "bytes");'
+          rm -f /tmp/ci-updater-backup.dump
+
       - name: TypeScript typecheck
         run: pnpm typecheck
 
@@ -93,6 +102,7 @@ jobs:
           bash -n deploy/upgrade.sh
           node --check deploy/updater/docker-client.mjs
           node --check deploy/updater/updater-core.mjs
+          node --check deploy/updater/self-replace.mjs
           node --check deploy/updater/server.mjs
           docker compose -f docker-compose.prod.yml config -q
 

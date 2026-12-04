@@ -140,9 +140,14 @@ services:
       retries: 3
 
   updater:
+    image: ${ORBIT_UPDATER_IMAGE:-orbit-updater:latest}
     build:
       context: ./deploy/updater
       dockerfile: Dockerfile
+      args:
+        APP_VERSION: ${APP_VERSION:-}
+        APP_COMMIT_SHA: ${APP_COMMIT_SHA:-unknown}
+        APP_BUILD_TIME: ${APP_BUILD_TIME:-}
     restart: unless-stopped
     init: true
     security_opt:
@@ -159,11 +164,13 @@ services:
       ORBIT_COMPOSE_PROJECT: orbit
       ORBIT_SERVICE_NAME: orbit
       ORBIT_DB_SERVICE_NAME: postgres
+      ORBIT_UPDATER_SERVICE_NAME: updater
       ORBIT_INTERNAL_PORT: "3000"
       POSTGRES_USER: orbit
       POSTGRES_DB: orbit
       ORBIT_GITHUB_REPO: ${ORBIT_GITHUB_REPO:-T-Chen-CN/orbit-collab}
       ORBIT_IMAGE_REPO: ${ORBIT_IMAGE_REPO:-}
+      ORBIT_UPDATER_IMAGE_REPO: ${ORBIT_UPDATER_IMAGE_REPO:-}
       ORBIT_UPDATER_TOKEN: ${ORBIT_UPDATER_TOKEN:-}
       ORBIT_UPDATER_TOKEN_FILE: /run/orbit-updater-auth/token
       ORBIT_UPDATER_DATA_DIR: /data

@@ -2,11 +2,18 @@ FROM node:22.15-alpine
 
 WORKDIR /app
 
-COPY docker-client.mjs updater-core.mjs server.mjs ./
+ARG APP_VERSION=
+ARG APP_COMMIT_SHA=unknown
+ARG APP_BUILD_TIME=
 
 ENV NODE_ENV=production
 ENV UPDATER_HOST=0.0.0.0
 ENV UPDATER_PORT=9090
+ENV ORBIT_UPDATER_VERSION=${APP_VERSION}
+ENV ORBIT_UPDATER_COMMIT_SHA=${APP_COMMIT_SHA}
+ENV ORBIT_UPDATER_BUILD_TIME=${APP_BUILD_TIME}
+
+COPY docker-client.mjs updater-core.mjs self-replace.mjs server.mjs ./
 
 EXPOSE 9090
 

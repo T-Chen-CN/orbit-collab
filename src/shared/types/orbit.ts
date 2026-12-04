@@ -602,6 +602,8 @@ export interface UpdaterStatusPayload {
   configured: boolean;
   reason?: string | null;
   imageRepo: string | null;
+  updaterVersion?: string | null;
+  updaterCommitSha?: string | null;
   job: UpdaterJobInfo | null;
   rollback: UpdaterRollbackInfo;
 }

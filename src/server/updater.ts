@@ -50,6 +50,8 @@ function unavailableStatus(configured: boolean, reason: string): UpdaterStatusPa
     configured,
     reason,
     imageRepo: null,
+    updaterVersion: null,
+    updaterCommitSha: null,
     job: null,
     rollback: { ...EMPTY_ROLLBACK },
   };
@@ -106,6 +108,8 @@ export async function getUpdaterStatus(options?: {
       configured: true,
       reason: null,
       imageRepo: typeof data.imageRepo === "string" ? data.imageRepo : null,
+      updaterVersion: typeof data.updaterVersion === "string" ? data.updaterVersion : null,
+      updaterCommitSha: typeof data.updaterCommitSha === "string" ? data.updaterCommitSha : null,
       job: data.job ?? null,
       rollback: data.rollback ?? { ...EMPTY_ROLLBACK },
     };

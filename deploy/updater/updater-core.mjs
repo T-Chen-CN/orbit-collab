@@ -8,14 +8,29 @@ const DEFAULT_GITHUB_REPO = "T-Chen-CN/orbit-collab";
 const ROLLBACK_IMAGE_REPO = "orbit-rollback";
 const MAX_LOG_ENTRIES = 200;
 const MAX_BODY_BYTES = 8 * 1024;
+export const POSTGRES_BACKUP_SHELL_CMD =
+  'f=$(mktemp /tmp/orbit-backup.XXXXXX); trap \'rm -f "$f"\' EXIT; pg_dump -U "$1" -d "$2" -Fc -f "$f" && pg_restore -l "$f" | grep -Eq "TABLE DATA|TABLE public" && cat "$f"';
+
 const IMAGE_BAKED_ENV_KEYS = new Set([
   "ORBIT_APP_VERSION",
   "ORBIT_COMMIT_SHA",
   "ORBIT_BUILD_TIME",
+  "ORBIT_UPDATER_VERSION",
+  "ORBIT_UPDATER_COMMIT_SHA",
+  "ORBIT_UPDATER_BUILD_TIME",
   "PATH",
   "NODE_VERSION",
   "YARN_VERSION",
 ]);
+
+export function getUpdaterVersionInfo() {
+  const rawVersion = (process.env.ORBIT_UPDATER_VERSION || "").trim().replace(/^v/i, "");
+  const rawSha = (process.env.ORBIT_UPDATER_COMMIT_SHA || "").trim();
+  return {
+    version: rawVersion || null,
+    commitSha: rawSha && rawSha !== "unknown" ? rawSha.slice(0, 12) : null,
+  };
+}
 
 export function normalizeSemverTag(input) {
   if (typeof input !== "string") return null;
@@ -146,7 +161,8 @@ export function buildClonedContainerConfig(
   if (oldConfig.Hostname && oldConfig.Hostname !== oldShortId && oldConfig.Hostname !== oldId) {
     createConfig.Hostname = oldConfig.Hostname;
   }
-  if (oldConfig.Healthcheck) {
+  // Prefer the new image's Dockerfile HEALTHCHECK when present so updated probes take effect
+  if (!newImageInspect?.Config?.Healthcheck && oldConfig.Healthcheck) {
     createConfig.Healthcheck = oldConfig.Healthcheck;
   }
   if (oldConfig.StopSignal) {
@@ -269,10 +285,18 @@ export class OrbitUpdaterEngine {
     this.composeProject = (options.composeProject || "orbit").trim();
     this.serviceName = (options.serviceName || "orbit").trim();
     this.dbServiceName = (options.dbServiceName || "postgres").trim();
+    this.updaterServiceName = (options.updaterServiceName || "updater").trim();
     this.orbitPort = Number(options.orbitPort || 3000);
+    this.updaterPort = Number(options.updaterPort || 9090);
     this.pgUser = (options.pgUser || "orbit").trim();
     this.pgDb = (options.pgDb || "orbit").trim();
     this.imageRepo = resolveImageRepo(options.imageRepo, options.githubRepo);
+    const explicitUpdaterRepo = (options.updaterImageRepo || "").trim();
+    this.updaterImageRepo = explicitUpdaterRepo
+      ? resolveImageRepo(explicitUpdaterRepo, options.githubRepo)
+      : this.imageRepo;
+    this.updaterTagPrefix = explicitUpdaterRepo ? "" : "updater-";
+    this.enableSelfUpdate = options.enableSelfUpdate !== false;
     this.dataDir = options.dataDir || "/data";
     this.stateFile = path.join(this.dataDir, "state.json");
     this.backupsDir = path.join(this.dataDir, "backups");
@@ -497,7 +521,7 @@ export class OrbitUpdaterEngine {
     const backupCmd = [
       "sh",
       "-ec",
-      'f=$(mktemp /tmp/orbit-backup.XXXXXX); trap \'rm -f "$f"\' EXIT; pg_dump -U "$1" -d "$2" -Fc -f "$f" && pg_restore -l "$f" | grep -Eq "TABLE DATA|TABLE public" && cat "$f"',
+      POSTGRES_BACKUP_SHELL_CMD,
       "--",
       this.pgUser,
       this.pgDb,
@@ -661,6 +685,107 @@ export class OrbitUpdaterEngine {
     return healthCheck.health;
   }
 
+  async _prepareUpdaterSelfUpdate(targetVersion) {
+    if (!this.enableSelfUpdate || !this.updaterServiceName) {
+      return null;
+    }
+
+    let currentUpdater;
+    try {
+      currentUpdater = await this._findServiceContainer(this.updaterServiceName);
+    } catch {
+      this._appendLog("未检测到独立 updater 容器，跳过更新器自身同步。");
+      return null;
+    }
+
+    const updaterTag = `${this.updaterTagPrefix}${targetVersion}`;
+    const updaterImageRef = `${this.updaterImageRepo}:${updaterTag}`;
+    this._appendLog(`检查新版更新服务镜像 ${updaterImageRef}...`);
+
+    try {
+      await this.docker.pullImage(this.updaterImageRepo, updaterTag, {
+        registryAuth: this.registryAuth,
+        timeoutMs: 180_000,
+      });
+    } catch (err) {
+      const reason = err instanceof Error ? err.message : "pull failed";
+      this._appendLog(
+        `未获取到更新服务镜像 ${updaterImageRef}（${reason}），保留当前更新服务继续运行。`,
+        "warning"
+      );
+      return null;
+    }
+
+    let newUpdaterImage;
+    try {
+      newUpdaterImage = await this.docker.inspectImage(updaterImageRef);
+    } catch {
+      this._appendLog(`无法校验更新服务镜像 ${updaterImageRef}，跳过更新器自身替换。`, "warning");
+      return null;
+    }
+
+    if (currentUpdater.Image && newUpdaterImage?.Id && currentUpdater.Image === newUpdaterImage.Id) {
+      this._appendLog(`内置更新服务已是 v${targetVersion} 最新镜像，无需重复替换。`);
+      return null;
+    }
+
+    const rawBinds = Array.isArray(currentUpdater?.HostConfig?.Binds)
+      ? currentUpdater.HostConfig.Binds
+      : [];
+    const sockBind =
+      rawBinds.find((b) => typeof b === "string" && b.includes("docker.sock")) ||
+      `${this.docker.socketPath}:${this.docker.socketPath}`;
+    const networks = Object.keys(currentUpdater?.NetworkSettings?.Networks ?? {});
+    const updaterNetwork =
+      networks.find((n) => n === "updater" || n.endsWith("_updater")) || networks[0] || null;
+    const canonicalName = String(
+      currentUpdater?.Name || `${this.composeProject}-${this.updaterServiceName}-1`
+    ).replace(/^\/+/, "");
+
+    return {
+      targetContainerId: currentUpdater.Id,
+      canonicalName,
+      updaterImageRef,
+      targetVersion,
+      sockBind,
+      updaterNetwork,
+    };
+  }
+
+  async _spawnUpdaterSelfReplace(plan) {
+    const helperName = `${plan.canonicalName}-self-replace-${formatUtcTimestampCompact()}`;
+    const hostConfig = {
+      AutoRemove: true,
+      Binds: [plan.sockBind],
+      SecurityOpt: ["no-new-privileges:true"],
+      Memory: 128 * 1024 * 1024,
+      PidsLimit: 64,
+    };
+    if (plan.updaterNetwork) {
+      hostConfig.NetworkMode = plan.updaterNetwork;
+    }
+
+    const created = await this.docker.createContainer(helperName, {
+      Image: plan.updaterImageRef,
+      Cmd: ["node", "/app/self-replace.mjs"],
+      Env: [
+        `ORBIT_SELF_REPLACE_TARGET_ID=${plan.targetContainerId}`,
+        `ORBIT_SELF_REPLACE_IMAGE=${plan.updaterImageRef}`,
+        `ORBIT_SELF_REPLACE_VERSION=${plan.targetVersion}`,
+        `ORBIT_SELF_REPLACE_SERVICE=${this.updaterServiceName}`,
+        `ORBIT_SELF_REPLACE_PORT=${this.updaterPort}`,
+        "ORBIT_SELF_REPLACE_DELAY_MS=1500",
+        `DOCKER_SOCKET_PATH=${this.docker.socketPath}`,
+      ],
+      HostConfig: hostConfig,
+    });
+    if (!created?.Id) {
+      throw new Error("未能创建更新器自替换辅助容器。");
+    }
+    await this.docker.startContainer(created.Id);
+    return created.Id;
+  }
+
   async getStatus() {
     let rollbackAvailable = false;
     const prevRef = this.state.rollback.previousImageRef || `${ROLLBACK_IMAGE_REPO}:previous`;
@@ -674,9 +799,13 @@ export class OrbitUpdaterEngine {
     }
     this.state.rollback.available = rollbackAvailable;
 
+    const updaterInfo = getUpdaterVersionInfo();
+
     return {
       available: true,
       imageRepo: this.imageRepo,
+      updaterVersion: updaterInfo.version,
+      updaterCommitSha: updaterInfo.commitSha,
       job: this.state.job,
       rollback: {
         available: rollbackAvailable,
@@ -713,13 +842,14 @@ export class OrbitUpdaterEngine {
       startedAt: new Date().toISOString(),
       finishedAt: null,
       currentStep: 1,
-      totalSteps: 5,
+      totalSteps: 6,
       steps: [
         { key: "preflight", label: "运行环境与服务状态预检", status: "running" },
         { key: "pull", label: "拉取 GHCR 正式发布镜像", status: "pending" },
         { key: "backup", label: "切换前备份数据库并保存回滚快照", status: "pending" },
         { key: "swap", label: "平滑替换并启动新版本容器", status: "pending" },
         { key: "health", label: "验证新版本容器健康状态", status: "pending" },
+        { key: "sync_updater", label: "同步更新内置更新服务", status: "pending" },
       ],
       logs: [],
       error: null,
@@ -822,9 +952,38 @@ export class OrbitUpdaterEngine {
       this._setStepStatus("swap", "running");
       await this._replaceOrbitContainer(orbitContainer, imageRef, targetVersion);
 
+      // Step 6: Best-effort self-update of the updater sidecar container to match targetVersion
+      this._setStepStatus("sync_updater", "running");
+      let selfUpdatePlan = null;
+      try {
+        selfUpdatePlan = await this._prepareUpdaterSelfUpdate(targetVersion);
+      } catch (selfErr) {
+        const msg = selfErr instanceof Error ? selfErr.message : "unknown error";
+        this._appendLog(`检查更新服务自更新时发生非致命异常（${msg}），保留当前更新服务。`, "warning");
+      }
+      this._setStepStatus("sync_updater", "done");
+
       this.state.job.status = "succeeded";
       this.state.job.finishedAt = new Date().toISOString();
-      this._appendLog(`升级成功！Orbit 已切换至 v${targetVersion}。`, "success");
+      this._appendLog(
+        selfUpdatePlan
+          ? `升级成功！Orbit 已切换至 v${targetVersion}，内置更新服务将在后台自动平滑同步至 v${targetVersion}。`
+          : `升级成功！Orbit 已切换至 v${targetVersion}。`,
+        "success"
+      );
+
+      // Launch ephemeral self-replace helper ONLY AFTER final succeeded state is persisted to disk
+      if (selfUpdatePlan) {
+        try {
+          await this._spawnUpdaterSelfReplace(selfUpdatePlan);
+        } catch (spawnErr) {
+          const msg = spawnErr instanceof Error ? spawnErr.message : "unknown error";
+          this._appendLog(
+            `启动更新服务自替换辅助容器失败（${msg}），Orbit 已成功运行在 v${targetVersion}，不影响主服务。`,
+            "warning"
+          );
+        }
+      }
     } catch (err) {
       const message = err instanceof Error ? err.message : "系统升级执行失败";
       for (const step of this.state.job.steps) {
@@ -967,7 +1126,13 @@ export function createUpdaterServer({ engine, token }) {
       const method = (req.method || "GET").toUpperCase();
 
       if (method === "GET" && pathname === "/health") {
-        sendJson(res, 200, { status: "ok", service: "orbit-updater" });
+        const updaterInfo = getUpdaterVersionInfo();
+        sendJson(res, 200, {
+          status: "ok",
+          service: "orbit-updater",
+          version: updaterInfo.version,
+          commitSha: updaterInfo.commitSha,
+        });
         return;
       }
 

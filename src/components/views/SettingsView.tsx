@@ -1268,6 +1268,14 @@ export function SettingsView({
                         未连接
                       </Badge>
                     )}
+                    {versionInfo.updater.updaterVersion && (
+                      <Badge tone="neutral" size="xs" className="font-mono-code">
+                        updater v{versionInfo.updater.updaterVersion}
+                        {versionInfo.updater.updaterCommitSha
+                          ? ` · ${versionInfo.updater.updaterCommitSha}`
+                          : ""}
+                      </Badge>
+                    )}
                     {versionInfo.updater.imageRepo && (
                       <Text as="span" variant="micro" tone="muted" className="font-mono-code">
                         {versionInfo.updater.imageRepo}
@@ -1409,7 +1417,16 @@ export function SettingsView({
                     />
 
                     {upgradeJob.steps.length > 0 && (
-                      <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2 lg:grid-cols-5">
+                      <div
+                        className={cn(
+                          "grid grid-cols-1 gap-1.5 sm:grid-cols-2",
+                          upgradeJob.steps.length === 6
+                            ? "lg:grid-cols-3 xl:grid-cols-6"
+                            : upgradeJob.steps.length === 3
+                              ? "lg:grid-cols-3"
+                              : "lg:grid-cols-5"
+                        )}
+                      >
                         {upgradeJob.steps.map((step, idx) => (
                           <div
                             key={step.key}

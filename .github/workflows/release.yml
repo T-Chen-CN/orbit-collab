@@ -74,8 +74,34 @@ jobs:
             APP_VERSION=${{ steps.meta.outputs.version }}
             APP_COMMIT_SHA=${{ steps.meta.outputs.commit_sha }}
             APP_BUILD_TIME=${{ steps.meta.outputs.build_time }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          cache-from: type=gha,scope=orbit
+          cache-to: type=gha,mode=max,scope=orbit
+
+      - name: Generate Updater Docker metadata
+        id: updater_docker_meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/${{ github.repository }}
+          tags: |
+            type=raw,value=updater-${{ steps.meta.outputs.version }}
+            type=raw,value=updater-latest,enable=${{ !contains(steps.meta.outputs.tag, '-') }}
+
+      - name: Build and push Updater Docker image to GHCR
+        uses: docker/build-push-action@v6
+        with:
+          context: ./deploy/updater
+          dockerfile: ./deploy/updater/Dockerfile
+          push: true
+          tags: ${{ steps.updater_docker_meta.outputs.tags }}
+          labels: ${{ steps.updater_docker_meta.outputs.labels }}
+          provenance: mode=max
+          sbom: true
+          build-args: |
+            APP_VERSION=${{ steps.meta.outputs.version }}
+            APP_COMMIT_SHA=${{ steps.meta.outputs.commit_sha }}
+            APP_BUILD_TIME=${{ steps.meta.outputs.build_time }}
+          cache-from: type=gha,scope=updater
+          cache-to: type=gha,mode=max,scope=updater
 
       - name: Create GitHub Release
         env:

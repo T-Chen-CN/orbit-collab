@@ -14,12 +14,15 @@ import {
   verifyReleaseTagExists,
 } from "@/server/version";
 import { createDockerStreamDemuxer, DockerClient } from "../../../../deploy/updater/docker-client.mjs";
+import { runSelfReplace } from "../../../../deploy/updater/self-replace.mjs";
 import {
   buildClonedContainerConfig,
   createUpdaterServer,
   ensureUpdaterToken,
+  getUpdaterVersionInfo,
   normalizeSemverTag,
   OrbitUpdaterEngine,
+  POSTGRES_BACKUP_SHELL_CMD,
   resolveImageRepo,
   verifyBearerToken,
 } from "../../../../deploy/updater/updater-core.mjs";
@@ -94,6 +97,8 @@ afterEach(() => {
   delete process.env.ORBIT_UPDATER_URL;
   delete process.env.ORBIT_UPDATER_TOKEN;
   delete process.env.ORBIT_UPDATER_TOKEN_FILE;
+  delete process.env.ORBIT_UPDATER_VERSION;
+  delete process.env.ORBIT_UPDATER_COMMIT_SHA;
   mockRequireActor.mockReset();
   mockActivityCreate.mockClear();
   clearRateLimitStoreForTests();
@@ -230,6 +235,40 @@ describe("Updater Core Helpers: Demuxer, Validation, Token Auth & Container Clon
       "orbit_updater",
     ]);
     expect(extraNetworks[1].endpointConfig.Aliases).toEqual(["orbit"]);
+
+    // New image HEALTHCHECK takes precedence over old container's frozen Healthcheck;
+    // ORBIT_UPDATER_* metadata env vars are stripped so self-replaced updater reports new version
+    const oldUpdater = {
+      ...oldContainer,
+      Config: {
+        ...oldContainer.Config,
+        Env: ["NODE_ENV=production", "ORBIT_UPDATER_VERSION=1.4.1", "ORBIT_UPDATER_COMMIT_SHA=oldsha"],
+        Healthcheck: { Test: ["CMD-SHELL", "old-check"] },
+      },
+    };
+    const newUpdaterImg = {
+      Config: {
+        Env: ["ORBIT_UPDATER_VERSION=1.4.2"],
+        Healthcheck: { Test: ["CMD-SHELL", "new-check"] },
+      },
+    };
+    const clonedUpdater = buildClonedContainerConfig(
+      oldUpdater,
+      "ghcr.io/t-chen-cn/orbit-collab:updater-1.4.2",
+      newUpdaterImg,
+      "updater",
+      "1.4.2"
+    );
+    expect(clonedUpdater.createConfig.Healthcheck).toBeUndefined();
+    expect(clonedUpdater.createConfig.Env).toEqual(["NODE_ENV=production", "ORBIT_APP_VERSION=1.4.2"]);
+
+    // Verify exported Alpine backup command uses BusyBox-safe mktemp template ending in XXXXXX
+    expect(POSTGRES_BACKUP_SHELL_CMD).toContain("mktemp /tmp/orbit-backup.XXXXXX");
+    expect(POSTGRES_BACKUP_SHELL_CMD).not.toMatch(/mktemp\s+\S*XXXXXX\.[^\s)'"]+/);
+
+    process.env.ORBIT_UPDATER_VERSION = "v1.4.2";
+    process.env.ORBIT_UPDATER_COMMIT_SHA = "abcdef1234567890";
+    expect(getUpdaterVersionInfo()).toEqual({ version: "1.4.2", commitSha: "abcdef123456" });
   });
 });
 
@@ -247,10 +286,15 @@ describe("End-to-End Isolated Updater Engine (Mock Docker Daemon): Upgrade, Auto
     Networks: Record<string, { IPAddress: string; Aliases: string[] }>;
   }
 
-  function startMockDockerDaemon(options?: { failNewContainerStartHealth?: boolean }) {
+  function startMockDockerDaemon(options?: {
+    failNewContainerStartHealth?: boolean;
+    includeUpdaterContainer?: boolean;
+    failNewUpdaterStart?: boolean;
+  }) {
     const containers = new Map<string, MockContainer>();
     const images = new Map<string, { Id: string; RepoTags: string[]; Env: string[] }>();
     const calls: string[] = [];
+    const createdContainerPayloads: { name: string; body: Record<string, unknown> }[] = [];
     let containerSeq = 1;
 
     images.set("sha256:old-img-130", {
@@ -258,6 +302,31 @@ describe("End-to-End Isolated Updater Engine (Mock Docker Daemon): Upgrade, Auto
       RepoTags: ["orbit-orbit:latest"],
       Env: ["ORBIT_APP_VERSION=1.3.0"],
     });
+
+    if (options?.includeUpdaterContainer) {
+      images.set("sha256:old-updater-141", {
+        Id: "sha256:old-updater-141",
+        RepoTags: ["orbit-updater:latest"],
+        Env: ["ORBIT_UPDATER_VERSION=1.4.1"],
+      });
+      containers.set("cid-updater-1", {
+        Id: "cid-updater-1",
+        Name: "/orbit-updater-1",
+        Image: "sha256:old-updater-141",
+        Running: true,
+        Status: "running",
+        ExitCode: 0,
+        Version: "1.4.1",
+        Labels: {
+          "com.docker.compose.project": "orbit",
+          "com.docker.compose.service": "updater",
+        },
+        Env: ["NODE_ENV=production", "ORBIT_UPDATER_VERSION=1.4.1"],
+        Networks: {
+          orbit_updater: { IPAddress: "10.0.2.9", Aliases: ["updater"] },
+        },
+      });
+    }
 
     containers.set("cid-orbit-1", {
       Id: "cid-orbit-1",
@@ -459,7 +528,12 @@ describe("End-to-End Isolated Updater Engine (Mock Docker Daemon): Upgrade, Auto
       if (method === "POST" && startMatch) {
         const c = containers.get(decodeURIComponent(startMatch[1]));
         if (!c) return json(404, { message: "No such container" });
-        if (options?.failNewContainerStartHealth && c.Id !== "cid-orbit-1") {
+        if (
+          (options?.failNewContainerStartHealth && c.Id !== "cid-orbit-1") ||
+          (options?.failNewUpdaterStart &&
+            c.Labels["com.docker.compose.service"] === "updater" &&
+            c.Id !== "cid-updater-1")
+        ) {
           c.Running = false;
           c.Status = "exited";
           c.ExitCode = 1;
@@ -475,11 +549,15 @@ describe("End-to-End Isolated Updater Engine (Mock Docker Daemon): Upgrade, Auto
 
       if (method === "POST" && url.pathname === "/containers/create") {
         const name = url.searchParams.get("name") || `container-${++containerSeq}`;
+        createdContainerPayloads.push({ name, body });
         const newId = `cid-orbit-${++containerSeq}`;
         const img = findImage(body.Image);
         const versionEnv = img?.Env?.find((e) => e.startsWith("ORBIT_APP_VERSION="));
         const version = versionEnv ? versionEnv.split("=")[1] : "1.4.0";
-        const firstNet = Object.keys(body.NetworkingConfig?.EndpointsConfig ?? {})[0] || "orbit_frontend";
+        const firstNet =
+          Object.keys(body.NetworkingConfig?.EndpointsConfig ?? {})[0] ||
+          body.HostConfig?.NetworkMode ||
+          "orbit_frontend";
         containers.set(newId, {
           Id: newId,
           Name: name.startsWith("/") ? name : `/${name}`,
@@ -548,6 +626,7 @@ describe("End-to-End Isolated Updater Engine (Mock Docker Daemon): Upgrade, Auto
       containers,
       images,
       calls,
+      createdContainerPayloads,
       healthFetch,
       start: () =>
         new Promise<{ port: number; close: () => Promise<void> }>((resolve) => {
@@ -689,6 +768,106 @@ describe("End-to-End Isolated Updater Engine (Mock Docker Daemon): Upgrade, Auto
       expect(restored?.Name).toBe("/orbit-orbit-1");
     } finally {
       await dockerSrv.close();
+    }
+  });
+
+  it("pulls matching updater image, spawns self-replace helper after persisting succeeded state, and supports safe updater self-replace & rollback", async () => {
+    const mockDocker = startMockDockerDaemon({ includeUpdaterContainer: true });
+    const dockerSrv = await mockDocker.start();
+    const dataDir = createTempDir();
+    const dockerClient = new DockerClient({ host: "127.0.0.1", port: dockerSrv.port });
+
+    const engine = new OrbitUpdaterEngine({
+      docker: dockerClient,
+      dataDir,
+      healthFetch: mockDocker.healthFetch,
+      healthPollIntervalMs: 50,
+      stabilityDelayMs: 0,
+      sleep: () => Promise.resolve(),
+    });
+
+    try {
+      engine.startUpgrade({ targetVersion: "1.4.2", initiatedBy: "管理员" });
+      await engine.activePromise;
+
+      const status = await engine.getStatus();
+      expect(status.job.status).toBe("succeeded");
+      expect(status.job.steps.every((s: { status: string }) => s.status === "done")).toBe(true);
+
+      // Verify updater image tag `:updater-1.4.2` was pulled and AutoRemove self-replace helper spawned
+      expect(
+        mockDocker.calls.some((c) => c.includes("/images/create") && c.includes("tag=updater-1.4.2"))
+      ).toBe(true);
+      const helperPayload = mockDocker.createdContainerPayloads.find((p) =>
+        p.name.includes("-self-replace-")
+      );
+      expect(helperPayload).toBeDefined();
+      expect(helperPayload?.body.Image).toBe("ghcr.io/t-chen-cn/orbit-collab:updater-1.4.2");
+      expect(helperPayload?.body.Cmd).toEqual(["node", "/app/self-replace.mjs"]);
+      expect((helperPayload?.body.HostConfig as { AutoRemove?: boolean })?.AutoRemove).toBe(true);
+
+      // Now execute runSelfReplace directly against the mock Docker daemon (happy path)
+      const updaterHealthFetch: typeof fetch = async () =>
+        new Response(
+          JSON.stringify({ status: "ok", service: "orbit-updater", version: "1.4.2" }),
+          { status: 200, headers: { "content-type": "application/json" } }
+        );
+
+      const selfRes = await runSelfReplace({
+        docker: dockerClient,
+        targetContainerId: "cid-updater-1",
+        targetImageRef: "ghcr.io/t-chen-cn/orbit-collab:updater-1.4.2",
+        targetVersion: "1.4.2",
+        serviceName: "updater",
+        port: 9090,
+        delayMs: 0,
+        healthFetch: updaterHealthFetch,
+        sleep: () => Promise.resolve(),
+        log: () => {},
+      });
+      expect(selfRes.replaced).toBe(true);
+      expect(mockDocker.containers.has("cid-updater-1")).toBe(false);
+      const activeUpdater = [...mockDocker.containers.values()].find(
+        (c) => c.Labels["com.docker.compose.service"] === "updater"
+      );
+      expect(activeUpdater?.Name).toBe("/orbit-updater-1");
+      expect(activeUpdater?.Running).toBe(true);
+    } finally {
+      await dockerSrv.close();
+    }
+
+    // Verify self-replace automatically rolls back to the old updater if the new updater crashes on start
+    const failingDocker = startMockDockerDaemon({
+      includeUpdaterContainer: true,
+      failNewUpdaterStart: true,
+    });
+    const failingSrv = await failingDocker.start();
+    try {
+      const failingClient = new DockerClient({ host: "127.0.0.1", port: failingSrv.port });
+      await failingClient.pullImage("ghcr.io/t-chen-cn/orbit-collab", "updater-1.4.2");
+
+      await expect(
+        runSelfReplace({
+          docker: failingClient,
+          targetContainerId: "cid-updater-1",
+          targetImageRef: "ghcr.io/t-chen-cn/orbit-collab:updater-1.4.2",
+          targetVersion: "1.4.2",
+          serviceName: "updater",
+          port: 9090,
+          delayMs: 0,
+          healthTimeoutMs: 5_000,
+          pollIntervalMs: 50,
+          sleep: () => Promise.resolve(),
+          log: () => {},
+        })
+      ).rejects.toThrow(/healthcheck failed/i);
+
+      // Original updater must be restored under its canonical name and running again
+      const restoredOld = failingDocker.containers.get("cid-updater-1");
+      expect(restoredOld?.Name).toBe("/orbit-updater-1");
+      expect(restoredOld?.Running).toBe(true);
+    } finally {
+      await failingSrv.close();
     }
   });
 });
