@@ -2,7 +2,7 @@
 # Orbit safe single-server upgrade & rollback helper.
 # Usage:
 #   ./deploy/upgrade.sh                                  # Upgrade to latest origin/main
-#   ./deploy/upgrade.sh v1.4.1                           # Upgrade to a specific release tag
+#   ./deploy/upgrade.sh v1.4.2                           # Upgrade to a specific release tag
 #   ./deploy/upgrade.sh --rollback                       # Roll back to previous Docker image snapshot
 #   ./deploy/upgrade.sh --rollback --restore-db [dump]   # Roll back image AND restore PostgreSQL dump
 set -euo pipefail
@@ -23,6 +23,7 @@ ENV_FILE="${ORBIT_ENV_FILE:-${ROOT_DIR}/.env}"
 SERVICE_NAME="${ORBIT_SERVICE_NAME:-orbit}"
 DB_SERVICE_NAME="${ORBIT_DB_SERVICE_NAME:-postgres}"
 CADDY_SERVICE_NAME="${ORBIT_CADDY_SERVICE_NAME:-caddy}"
+UPDATER_SERVICE_NAME="${ORBIT_UPDATER_SERVICE_NAME:-updater}"
 ORBIT_BACKUP_HOOK="${ORBIT_BACKUP_HOOK:-}"
 ORBIT_BACKUP_DIR="${ORBIT_BACKUP_DIR:-${HOME}/orbit-backups}"
 STATE_FILE="${ORBIT_BACKUP_DIR}/.last-upgrade.state"
@@ -61,6 +62,33 @@ file_sha256() {
     sha256sum "$f" | awk '{print $1}'
   elif command -v shasum >/dev/null 2>&1; then
     shasum -a 256 "$f" | awk '{print $1}'
+  fi
+}
+
+dir_sha256() {
+  local d="$1"
+  [ -d "$d" ] || return 0
+  if command -v sha256sum >/dev/null 2>&1; then
+    (cd "$d" && find . -type f | LC_ALL=C sort | xargs -r sha256sum) | sha256sum | awk '{print $1}'
+  elif command -v shasum >/dev/null 2>&1; then
+    (cd "$d" && find . -type f | LC_ALL=C sort | xargs shasum -a 256) | shasum -a 256 | awk '{print $1}'
+  fi
+}
+
+compose_has_service() {
+  local svc="$1"
+  dc config --services 2>/dev/null | grep -qx "$svc"
+}
+
+get_compose_orbit_image_ref() {
+  local configured="${ORBIT_IMAGE:-}"
+  if [ -z "$configured" ] && [ -f "$ENV_FILE" ]; then
+    configured="$(sed -n 's/^[[:space:]]*ORBIT_IMAGE[[:space:]]*=[[:space:]]*//p' "$ENV_FILE" | tail -n 1 | tr -d '"' | tr -d "'" | tr -d '\r')"
+  fi
+  if [ -n "$configured" ]; then
+    printf '%s\n' "$configured"
+  else
+    printf 'orbit-orbit:latest\n'
   fi
 }
 
@@ -106,14 +134,11 @@ get_orbit_container_id() {
 }
 
 get_orbit_image_repo() {
-  local cid img saved_repo
-  cid="$(get_orbit_container_id)"
-  if [ -n "$cid" ]; then
-    img="$(docker inspect -f '{{.Config.Image}}' "$cid" 2>/dev/null || true)"
-    if [ -n "$img" ]; then
-      strip_image_tag "$img"
-      return 0
-    fi
+  local saved_repo compose_ref
+  compose_ref="$(get_compose_orbit_image_ref)"
+  if [ -n "$compose_ref" ]; then
+    strip_image_tag "$compose_ref"
+    return 0
   fi
   saved_repo="$(read_state_var PREV_IMAGE_REPO)"
   if [ -n "$saved_repo" ]; then
@@ -259,8 +284,10 @@ run_rollback() {
     fi
   fi
 
-  log "Restoring '${image_repo}:latest' from '${prev_tag}'..."
-  docker tag "$prev_tag" "${image_repo}:latest"
+  local compose_image_ref
+  compose_image_ref="$(get_compose_orbit_image_ref)"
+  log "Restoring '${compose_image_ref}' from '${prev_tag}'..."
+  docker tag "$prev_tag" "$compose_image_ref"
 
   if [ "$restore_db" -eq 1 ]; then
     log "Stopping '${SERVICE_NAME}' before restoring PostgreSQL database..."
@@ -301,11 +328,12 @@ run_upgrade() {
     die "Tracked files in ${ROOT_DIR} have uncommitted changes. Please clean or stash before upgrading."
   fi
 
-  local prev_git_sha prev_git_branch old_caddy_hash new_caddy_hash old_compose_hash new_compose_hash
+  local prev_git_sha prev_git_branch old_caddy_hash new_caddy_hash old_compose_hash new_compose_hash old_updater_hash new_updater_hash
   prev_git_sha="$(git rev-parse HEAD)"
   prev_git_branch="$(git symbolic-ref --short -q HEAD || true)"
   old_caddy_hash="$(file_sha256 "${ROOT_DIR}/deploy/Caddyfile")"
   old_compose_hash="$(file_sha256 "$COMPOSE_FILE")"
+  old_updater_hash="$(dir_sha256 "${ROOT_DIR}/deploy/updater")"
 
   local before_health before_is_healthy=0
   before_health="$(read_container_health)"
@@ -371,11 +399,22 @@ run_upgrade() {
   app_commit_sha="$(git rev-parse --short HEAD)"
   app_build_time="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
   new_compose_hash="$(file_sha256 "$COMPOSE_FILE")"
+  new_updater_hash="$(dir_sha256 "${ROOT_DIR}/deploy/updater")"
+  local updater_changed=0
+  if [ -n "$old_updater_hash" ] && [ -n "$new_updater_hash" ] && [ "$old_updater_hash" != "$new_updater_hash" ] && compose_has_service "$UPDATER_SERVICE_NAME"; then
+    updater_changed=1
+  fi
 
   if [ -n "$old_compose_hash" ] && [ -n "$new_compose_hash" ] && [ "$old_compose_hash" != "$new_compose_hash" ]; then
     log "Step 3/6: Compose file changed; building all services for Orbit v${app_version} (${app_commit_sha}) while current service keeps running..."
     if ! APP_VERSION="$app_version" APP_COMMIT_SHA="$app_commit_sha" APP_BUILD_TIME="$app_build_time" \
       dc build; then
+      die "Docker build failed (running service and database were not touched). Fix the issue or revert Git checkout with: git checkout ${prev_git_branch:-$prev_git_sha}"
+    fi
+  elif [ "$updater_changed" -eq 1 ]; then
+    log "Step 3/6: Updater sources changed; building '${SERVICE_NAME}' and '${UPDATER_SERVICE_NAME}' for Orbit v${app_version} (${app_commit_sha})..."
+    if ! APP_VERSION="$app_version" APP_COMMIT_SHA="$app_commit_sha" APP_BUILD_TIME="$app_build_time" \
+      dc build "$SERVICE_NAME" "$UPDATER_SERVICE_NAME"; then
       die "Docker build failed (running service and database were not touched). Fix the issue or revert Git checkout with: git checkout ${prev_git_branch:-$prev_git_sha}"
     fi
   else
@@ -395,12 +434,17 @@ run_upgrade() {
     write_state_file "$prev_git_sha" "$prev_git_branch" "$LATEST_DUMP_PATH" "$image_repo"
   fi
 
-  # 5. Recreate orbit container (or full compose stack when compose topology/limits changed)
-  new_compose_hash="$(file_sha256 "$COMPOSE_FILE")"
+  # 5. Recreate orbit container (and updater / full stack when compose or updater sources changed)
   if [ -n "$old_compose_hash" ] && [ -n "$new_compose_hash" ] && [ "$old_compose_hash" != "$new_compose_hash" ]; then
     log "Step 5/6: Compose file changed; reconciling full stack for Orbit v${app_version} (${app_commit_sha}) (volumes preserved)..."
     if ! APP_VERSION="$app_version" APP_COMMIT_SHA="$app_commit_sha" APP_BUILD_TIME="$app_build_time" \
       dc up -d --no-build --wait; then
+      die "Upgrade startup or healthcheck failed! Run './deploy/upgrade.sh --rollback' (or '--rollback --restore-db ${LATEST_DUMP_PATH:-<dump>}') to restore."
+    fi
+  elif [ "$updater_changed" -eq 1 ]; then
+    log "Step 5/6: Recreating '${SERVICE_NAME}' and '${UPDATER_SERVICE_NAME}' containers for Orbit v${app_version} (${app_commit_sha})..."
+    if ! APP_VERSION="$app_version" APP_COMMIT_SHA="$app_commit_sha" APP_BUILD_TIME="$app_build_time" \
+      dc up -d --no-build --no-deps --wait "$SERVICE_NAME" "$UPDATER_SERVICE_NAME"; then
       die "Upgrade startup or healthcheck failed! Run './deploy/upgrade.sh --rollback' (or '--rollback --restore-db ${LATEST_DUMP_PATH:-<dump>}') to restore."
     fi
   else

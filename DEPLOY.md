@@ -148,12 +148,12 @@ docker compose -f docker-compose.prod.yml start orbit
 # docker-compose.prod.yml 已内置隔离的 updater 容器（位于 internal-only 网络，不向 Web 容器暴露 docker.sock）：
 # 1. Orbit 后台默认每 6 小时自动轮询 GitHub Releases（可通过 ORBIT_UPDATE_CHECK_INTERVAL_MINUTES 调整），发现新正式版本后在侧边栏向管理员弹出提醒。
 # 2. 管理员进入「团队与工作流 → 系统版本与安全升级」，点击「一键升级至 vX.Y.Z」，即可自动完成：
-#    预检 -> 拉取 GHCR 预构建正式镜像 -> 备份并校验 PostgreSQL（存入 orbit_updater_data 卷）-> 保留回滚镜像快照 -> 平滑切换容器并执行迁移 -> 健康检查（失败自动回滚）。
+#    预检 -> 拉取 GHCR 正式镜像 -> 备份并校验 PostgreSQL（存入 orbit_updater_data 卷）-> 保留回滚镜像快照 -> 平滑切换 orbit 容器并执行迁移 -> 健康检查（失败自动回滚）-> 自动同步更新 updater 自身至对应版本镜像。
 # 3. 升级后如需回退，可直接在面板点击「一键回滚至上一版本」。
 
 # 方式二（CLI 备选 / 源码级更新）：宿主机安全升级脚本（同步变更 Caddyfile / compose 时使用）
 ./deploy/upgrade.sh                                                     # 升级至最新 main
-./deploy/upgrade.sh v1.4.1                                              # 或升级至指定 GitHub Release 版本
+./deploy/upgrade.sh v1.4.2                                              # 或升级至指定 GitHub Release 版本
 ./deploy/upgrade.sh --rollback                                          # 仅回滚至上一健康版本镜像与 Git 引用
 ./deploy/upgrade.sh --rollback --restore-db ~/orbit-backups/pre-upgrade-.../orbit.dump  # 同时回滚数据库
 ```
