@@ -2,7 +2,7 @@
 # Orbit safe single-server upgrade & rollback helper.
 # Usage:
 #   ./deploy/upgrade.sh                                  # Upgrade to latest origin/main
-#   ./deploy/upgrade.sh v1.4.0                           # Upgrade to a specific release tag
+#   ./deploy/upgrade.sh v1.4.1                           # Upgrade to a specific release tag
 #   ./deploy/upgrade.sh --rollback                       # Roll back to previous Docker image snapshot
 #   ./deploy/upgrade.sh --rollback --restore-db [dump]   # Roll back image AND restore PostgreSQL dump
 set -euo pipefail

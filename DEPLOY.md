@@ -74,15 +74,16 @@ Agent 即可通过 OAuth 2.1（PKCE）或 Device Flow 完成登录授权。常�
 
 ---
 
-## 四、配置 Git 代码仓 Webhook（GitHub / GitLab / Gitee）
+## 四、配置 GitHub 代码仓一键联动
 
-1. 使用管理员账号登录 Orbit，进入左侧 **「Git 代码联动」** 页面。
-2. 复制当前项目的 **Webhook Payload URL**（形如 `https://orbit.your-company.com/api/webhooks/git/CORE`）与 **Webhook Secret**（仅管理员可见，支持一键轮换）。
-3. 在对应代码托管平台的仓库 Webhook 设置中粘贴 URL 与密钥，勾选 `Push` 与 `Pull Request / Merge Request` 事件：
-   - **GitHub**：使用 `X-Hub-Signature-256`（HMAC-SHA256）验签。
-   - **GitLab**：使用 `X-Gitlab-Token` 常量时间比对验签。
-   - **Gitee**：同时兼容传统 `X-Gitee-Token` 明文密钥校验与新版 **签名密钥模式**（`X-Gitee-Timestamp` + HMAC-SHA256）。
-4. 研发人员在 Commit 信息、PR 标题或分支名中包含任务编号（如 `feat(CORE-8): 实现分布式锁`），系统将自动验签、记录关联并在真实开启/合并 PR 时按规则推进状态（仅标签/描述编辑不会误改任务状态，且已完成任务不会被回退）。
+1. 使用管理员账号登录 Orbit，进入左侧 **「GitHub 代码联动」** 页面。
+2. 点击 **「一键连接 GitHub」**，在弹窗中复制 8 位设备授权码并打开 GitHub 设备授权页完成确认（基于 RFC 8628 Device Flow，无需配置回调域名与 Client Secret，授权令牌在数据库中使用 AES-256-GCM 加密存储）。
+   - 若使用自建 GitHub OAuth App，在 GitHub Developer Settings 中勾选 **Enable Device Flow** 并将 `Client ID` 填入 `.env` 的 `ORBIT_GITHUB_OAUTH_CLIENT_ID`。
+3. 授权完成后，在任意项目中点击 **「绑定仓库」** 勾选一个或多个 GitHub 仓库：
+   - **公网 HTTPS 实例**：Orbit 自动调用 GitHub API 在目标仓库安装 Webhook（`X-Hub-Signature-256` HMAC-SHA256 验签，`push` 与 `pull_request` 事件），轮换密钥或解绑仓库时自动同步远端。
+   - **本地 / 内网实例**：可随时点击已绑定仓库右侧的 **「立即同步」** 主动拉取最近 Commit 与 PR。
+4. 研发人员在 Commit 信息、PR 标题或分支名中包含任务编号（如 `feat(CORE-8): 实现分布式锁`），系统将自动记录关联并在真实开启/合并 PR 时按规则推进状态（仅标签/描述编辑或 Draft PR 不会误改任务状态，且已完成任务不会被回退）。
+5. 如需绕过自动安装，也可展开页面中的 **「高级 · 手动 GitHub Webhook 凭据」** 复制 Payload URL 与 Secret 手动配置。
 
 ---
 
@@ -152,7 +153,7 @@ docker compose -f docker-compose.prod.yml start orbit
 
 # 方式二（CLI 备选 / 源码级更新）：宿主机安全升级脚本（同步变更 Caddyfile / compose 时使用）
 ./deploy/upgrade.sh                                                     # 升级至最新 main
-./deploy/upgrade.sh v1.4.0                                              # 或升级至指定 GitHub Release 版本
+./deploy/upgrade.sh v1.4.1                                              # 或升级至指定 GitHub Release 版本
 ./deploy/upgrade.sh --rollback                                          # 仅回滚至上一健康版本镜像与 Git 引用
 ./deploy/upgrade.sh --rollback --restore-db ~/orbit-backups/pre-upgrade-.../orbit.dump  # 同时回滚数据库
 ```

@@ -9,7 +9,7 @@
 - **远程 MCP Server（AI Agent 原生协作，30 个分层工具）**：
   - 内置 Streamable HTTP MCP 服务端（`/api/mcp`），支持 **OAuth 2.1 + PKCE（S256）+ 原子轮换 Refresh Token**、**RFC 8628 Device Flow** 与 **个人访问令牌（PAT）**。
   - 按 `read`（12 工具：大盘、甘特、负载、阻塞、工时复盘、Git 联动等）/ `write`（+9 工具：任务增删改拆、排期撤销、依赖建边、录工时等）/ `admin`（+9 工具：项目/里程碑/模块、成员账号与角色管理、自定义工作流状态列、Git 自动流转规则等）动态暴露工具；同时保留密码重置、Token 签发与明文密钥读取仅限网页端人工操作的安全红线。
-- **真实 Git 代码联动**：支持 GitHub（HMAC-SHA256）、GitLab（Token）、Gitee（明文 Token 与 `X-Gitee-Timestamp` HMAC-SHA256 签名模式）Webhook 自动验签、关联 Commit/PR 并按规则流转任务状态。
+- **GitHub 一键代码仓联动**：支持 GitHub OAuth Device Flow 一键设备码授权（无需回调域名与 Client Secret，Access Token AES-256-GCM 加密存库）、项目多仓库勾选绑定与自动安装/同步 Webhook（HMAC-SHA256 验签）、本地/内网环境一键主动同步 Commit/PR，并按规则自动流转任务状态。
 - **实时同步与生产级安全**：基于 SSE 的多标签页实时推送（按角色/项目/用户隔离并支持吊销即时断流）、`tokenVersion` 强制会话失效、账号软停用、有界滑动窗口限流与单机 Docker Compose 自动 HTTPS 部署。
 
 ## 技术栈
@@ -66,7 +66,7 @@ docker compose -f docker-compose.prod.yml up -d --build
 # 方式一（推荐）：Orbit 后台默认每 6 小时自动轮询 GitHub Releases，发现新版本后管理员可在「团队与工作流 → 系统版本与安全升级」直接点击「一键升级」（由内置隔离 updater 容器拉取 GHCR 正式镜像、备份数据库、平滑替换并支持失败自动回滚）。
 # 方式二（宿主机 CLI 备选）：
 ./deploy/upgrade.sh            # 升至最新 main
-./deploy/upgrade.sh v1.4.0     # 或升至指定 Release Tag
+./deploy/upgrade.sh v1.4.1     # 或升至指定 Release Tag
 ./deploy/upgrade.sh --rollback # 一键回滚上一版本镜像
 ```
 
