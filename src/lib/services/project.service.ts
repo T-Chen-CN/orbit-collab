@@ -530,6 +530,10 @@ export async function updateWorkflowStatus(
   if (input.name !== undefined && !input.name.trim()) {
     throw new AppError("状态名称不能为空。", 400);
   }
+  const validCategories = ["BACKLOG", "TODO", "IN_PROGRESS", "REVIEW", "DONE"];
+  if (input.category !== undefined && !validCategories.includes(input.category)) {
+    throw new AppError("无效的状态类别。", 400);
+  }
   const color =
     input.color !== undefined ? normalizeHexColor(input.color, existing.color) : existing.color;
 

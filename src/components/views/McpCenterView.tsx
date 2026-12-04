@@ -745,12 +745,21 @@ export function McpCenterView({
                   if (
                     v === "whoami" ||
                     v === "list_projects" ||
+                    v === "list_team_members" ||
                     v === "tools/list" ||
                     v === "get_my_tasks" ||
                     v === "list_blockers"
                   ) {
                     setTestArgsJson("{}");
-                  } else if (v === "get_project_overview" || v === "get_gantt_schedule") {
+                  } else if (
+                    v === "get_project_overview" ||
+                    v === "get_gantt_schedule" ||
+                    v === "get_git_integration"
+                  ) {
+                    setTestArgsJson(
+                      JSON.stringify({ project: projects[0]?.key ?? "CORE" }, null, 2)
+                    );
+                  } else if (v === "get_time_report") {
                     setTestArgsJson(
                       JSON.stringify({ project: projects[0]?.key ?? "CORE" }, null, 2)
                     );
@@ -762,6 +771,34 @@ export function McpCenterView({
                     setTestArgsJson(
                       JSON.stringify({ task: "CORE-8", hours: 2, note: "Agent 协助排查日志" }, null, 2)
                     );
+                  } else if (v === "create_team_member") {
+                    setTestArgsJson(
+                      JSON.stringify(
+                        {
+                          email: "dev@company.com",
+                          name: "新研发成员",
+                          title: "后端工程师",
+                          role: "MEMBER",
+                          password: "ChangeMe!2026",
+                          dailyCapacityHours: 8,
+                        },
+                        null,
+                        2
+                      )
+                    );
+                  } else if (v === "create_workflow_status") {
+                    setTestArgsJson(
+                      JSON.stringify(
+                        {
+                          project: projects[0]?.key ?? "CORE",
+                          name: "灰度验证",
+                          category: "REVIEW",
+                          color: "#8b5cf6",
+                        },
+                        null,
+                        2
+                      )
+                    );
                   }
                 }}
                 className="flex-1 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-2.5 py-2 font-mono-code text-xs outline-none"
@@ -769,12 +806,17 @@ export function McpCenterView({
                 <option value="tools/list">tools/list（查看该 Token 实际可见工具列表）</option>
                 <option value="whoami">whoami（查看身份与权限约束）</option>
                 <option value="list_projects">list_projects（查可见项目与进度）</option>
+                <option value="list_team_members">list_team_members（查团队成员与产能）</option>
                 <option value="get_project_overview">get_project_overview（查项目大盘）</option>
                 <option value="get_my_tasks">get_my_tasks（查指派给我的任务）</option>
                 <option value="list_blockers">list_blockers（查全部阻塞与超期）</option>
                 <option value="get_gantt_schedule">get_gantt_schedule（查甘特排期与依赖）</option>
+                <option value="get_time_report">get_time_report（查工时复盘分析）</option>
+                <option value="get_git_integration">get_git_integration（查 Git 联动规则与记录）</option>
                 <option value="transition_task_status">transition_task_status（写测试：推进状态）</option>
                 <option value="log_time">log_time（写测试：记录耗时）</option>
+                <option value="create_team_member">create_team_member（管理员：创建团队成员）</option>
+                <option value="create_workflow_status">create_workflow_status（管理员：新增工作流状态列）</option>
               </select>
 
               <button

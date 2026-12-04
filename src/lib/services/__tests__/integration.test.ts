@@ -828,20 +828,25 @@ describe("PostgreSQL Integration: MCP Server Protocol & Role-Scoped Tools", () =
     ]);
     const viewerTools = await viewerClient.listTools();
     const viewerToolNames = viewerTools.tools.map((t) => t.name);
+    expect(viewerToolNames).toHaveLength(12);
     expect(viewerToolNames).toContain("list_projects");
+    expect(viewerToolNames).toContain("get_time_report");
+    expect(viewerToolNames).toContain("get_git_integration");
     expect(viewerToolNames).not.toContain("create_task");
     expect(viewerToolNames).not.toContain("delete_task");
+    expect(viewerToolNames).not.toContain("create_team_member");
     await viewerClient.close();
     await viewerServer.close();
 
-    // 2. MEMBER MCP session enforces mandatory positive estimatedHours on create_task
+    // 2. MEMBER MCP session exposes 21 tools (read + write), hides admin tools, enforces estimatedHours, supports moduleId move & delete_task
+    const mod1 = await createModule(adminActor, proj.id, { name: "MCP 模块" });
     const memberPat = await createMcpToken(memberAActor, {
       name: "Member MCP",
-      scopes: ["read", "write"],
+      scopes: ["read", "write", "admin"], // clamped to MEMBER ceiling ["read", "write"]
     });
     const memberAgent = await resolveActorFromBearerToken(memberPat.rawToken);
     const [memberClientTransport, memberServerTransport] = InMemoryTransport.createLinkedPair();
-    const memberServer = createOrbitMcpServer(memberAgent);
+    const memberServer = createOrbitMcpServer(memberAgent, { origin: "https://orbit.test" });
     const memberClient = new Client({ name: "test-member-client", version: "1.0.0" });
     await Promise.all([
       memberServer.connect(memberServerTransport),
@@ -849,7 +854,14 @@ describe("PostgreSQL Integration: MCP Server Protocol & Role-Scoped Tools", () =
     ]);
 
     const memberTools = await memberClient.listTools();
-    expect(memberTools.tools.map((t) => t.name)).toContain("create_task");
+    const memberToolNames = memberTools.tools.map((t) => t.name);
+    expect(memberToolNames).toHaveLength(21);
+    expect(memberToolNames).toContain("create_task");
+    expect(memberToolNames).toContain("delete_task");
+    expect(memberToolNames).toContain("restore_schedule_batch");
+    expect(memberToolNames).not.toContain("create_team_member");
+    expect(memberToolNames).not.toContain("create_workflow_status");
+    expect(memberToolNames).not.toContain("update_git_config");
 
     // Calling create_task without estimatedHours returns an MCP input validation error
     const missingEstCall = await memberClient.callTool({
@@ -873,8 +885,122 @@ describe("PostgreSQL Integration: MCP Server Protocol & Role-Scoped Tools", () =
     expect(tasksInDb).toHaveLength(1);
     expect(tasksInDb[0].estimatedHours).toBe(6);
 
+    // Move task to mod1 via update_task(moduleId), fetch time report, then delete via delete_task
+    const moveCall = await memberClient.callTool({
+      name: "update_task",
+      arguments: { task: tasksInDb[0].key, moduleId: mod1.id },
+    });
+    expect(moveCall.isError).not.toBe(true);
+    expect(
+      (await prisma.task.findUniqueOrThrow({ where: { id: tasksInDb[0].id } })).moduleId
+    ).toBe(mod1.id);
+
+    const reportCall = await memberClient.callTool({
+      name: "get_time_report",
+      arguments: { project: proj.key },
+    });
+    expect(reportCall.isError).not.toBe(true);
+    const reportJson = JSON.parse(
+      (reportCall.content as Array<{ type: string; text: string }>)[0].text
+    );
+    expect(reportJson.summary.totalEstimatedHours).toBe(6);
+
+    const deleteCall = await memberClient.callTool({
+      name: "delete_task",
+      arguments: { task: tasksInDb[0].key },
+    });
+    expect(deleteCall.isError).not.toBe(true);
+    expect(await prisma.task.count({ where: { projectId: proj.id } })).toBe(0);
+
     await memberClient.close();
     await memberServer.close();
+
+    // 3. ADMIN MCP session exposes all 30 tools: member management, workflow CRUD, masked Git config
+    const adminPat = await createMcpToken(adminActor, {
+      name: "Admin MCP",
+      scopes: ["read", "write", "admin"],
+    });
+    const adminAgent = await resolveActorFromBearerToken(adminPat.rawToken);
+    const [adminClientTransport, adminServerTransport] = InMemoryTransport.createLinkedPair();
+    const adminServer = createOrbitMcpServer(adminAgent, { origin: "https://orbit.test" });
+    const adminClient = new Client({ name: "test-admin-client", version: "1.0.0" });
+    await Promise.all([
+      adminServer.connect(adminServerTransport),
+      adminClient.connect(adminClientTransport),
+    ]);
+
+    const adminTools = await adminClient.listTools();
+    expect(adminTools.tools).toHaveLength(30);
+
+    // Create & soft-disable a team member via MCP
+    const createUserCall = await adminClient.callTool({
+      name: "create_team_member",
+      arguments: {
+        email: "mcp-newdev@test.dev",
+        name: "MCP新研发",
+        title: "全栈工程师",
+        role: "MEMBER",
+        password: "StrongDevPassword!2026",
+        dailyCapacityHours: 8,
+      },
+    });
+    expect(createUserCall.isError).not.toBe(true);
+    const createdUser = await prisma.user.findUniqueOrThrow({
+      where: { email: "mcp-newdev@test.dev" },
+    });
+    expect(createdUser.role).toBe("MEMBER");
+
+    const disableUserCall = await adminClient.callTool({
+      name: "update_team_member",
+      arguments: { userId: createdUser.id, role: "VIEWER", disabled: true },
+    });
+    expect(disableUserCall.isError).not.toBe(true);
+    const updatedUser = await prisma.user.findUniqueOrThrow({ where: { id: createdUser.id } });
+    expect(updatedUser.role).toBe("VIEWER");
+    expect(updatedUser.disabledAt).not.toBeNull();
+
+    // Workflow status create -> update -> delete via MCP
+    const addStatusCall = await adminClient.callTool({
+      name: "create_workflow_status",
+      arguments: { project: proj.key, name: "灰度验收", category: "REVIEW", color: "#8b5cf6" },
+    });
+    expect(addStatusCall.isError).not.toBe(true);
+    const addedStatus = await prisma.workflowStatus.findFirstOrThrow({
+      where: { projectId: proj.id, name: "灰度验收" },
+    });
+
+    const editStatusCall = await adminClient.callTool({
+      name: "update_workflow_status",
+      arguments: { project: proj.key, statusId: addedStatus.id, name: "预发验收" },
+    });
+    expect(editStatusCall.isError).not.toBe(true);
+
+    // Git integration read MUST mask secret even for ADMIN Agent, and update_git_config never returns secret
+    const gitReadCall = await adminClient.callTool({
+      name: "get_git_integration",
+      arguments: { project: proj.key },
+    });
+    expect(gitReadCall.isError).not.toBe(true);
+    const gitReadText = JSON.stringify(gitReadCall.content);
+    expect(gitReadText).toContain("https://orbit.test/api/webhooks/git/MCP");
+    expect(gitReadText).not.toContain("orb_wh_");
+
+    const gitUpdateCall = await adminClient.callTool({
+      name: "update_git_config",
+      arguments: { project: proj.key, enabled: true, onPrOpenStatusId: addedStatus.id },
+    });
+    expect(gitUpdateCall.isError).not.toBe(true);
+    expect(JSON.stringify(gitUpdateCall.content)).not.toContain("orb_wh_");
+
+    const delStatusCall = await adminClient.callTool({
+      name: "delete_workflow_status",
+      arguments: { project: proj.key, statusId: addedStatus.id },
+    });
+    expect(delStatusCall.isError).not.toBe(true);
+    expect(await prisma.workflowStatus.findUnique({ where: { id: addedStatus.id } })).toBeNull();
+
+    await adminClient.close();
+    await adminServer.close();
   });
 });
 

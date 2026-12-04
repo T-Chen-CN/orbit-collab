@@ -6,9 +6,9 @@
 
 - **多视图项目协同**：项目概览、WBS 里程碑/模块/子任务层级树、拖拽排序看板（规范分数索引）、甘特排期图（$O(V+E)$ Kahn 拓扑排序自动级联顺延 + 一键撤销）、阻塞风险雷达与全局命令面板（`Cmd/Ctrl + K`）。
 - **工时产能与复盘报表**：成员×日期工时负载热力图（支持拖拽调配负责人与排期、自动高亮超载日）；支持按日期区间筛选与防公式注入的安全 CSV 导出。
-- **远程 MCP Server（AI Agent 原生协作）**：
+- **远程 MCP Server（AI Agent 原生协作，30 个分层工具）**：
   - 内置 Streamable HTTP MCP 服务端（`/api/mcp`），支持 **OAuth 2.1 + PKCE（S256）+ 原子轮换 Refresh Token**、**RFC 8628 Device Flow** 与 **个人访问令牌（PAT）**。
-  - 细粒度权限隔离：角色上限裁剪（`ADMIN` / `MEMBER` / `VIEWER`）、项目白名单、`onlyAssignedToSelf` 本人任务范围锁，以及管理员团队令牌审计与一键吊销。
+  - 按 `read`（12 工具：大盘、甘特、负载、阻塞、工时复盘、Git 联动等）/ `write`（+9 工具：任务增删改拆、排期撤销、依赖建边、录工时等）/ `admin`（+9 工具：项目/里程碑/模块、成员账号与角色管理、自定义工作流状态列、Git 自动流转规则等）动态暴露工具；同时保留密码重置、Token 签发与明文密钥读取仅限网页端人工操作的安全红线。
 - **真实 Git 代码联动**：支持 GitHub（HMAC-SHA256）、GitLab（Token）、Gitee（明文 Token 与 `X-Gitee-Timestamp` HMAC-SHA256 签名模式）Webhook 自动验签、关联 Commit/PR 并按规则流转任务状态。
 - **实时同步与生产级安全**：基于 SSE 的多标签页实时推送（按角色/项目/用户隔离并支持吊销即时断流）、`tokenVersion` 强制会话失效、账号软停用、有界滑动窗口限流与单机 Docker Compose 自动 HTTPS 部署。
 

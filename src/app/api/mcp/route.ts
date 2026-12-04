@@ -64,7 +64,7 @@ async function handleMcpRequest(request: Request): Promise<Response> {
 
   try {
     const actor = await resolveActorFromBearerToken(authHeader.slice(7).trim());
-    const server = createOrbitMcpServer(actor);
+    const server = createOrbitMcpServer(actor, { origin: getPublicOrigin(request) });
     const transport = new WebStandardStreamableHTTPServerTransport({
       sessionIdGenerator: undefined,
       enableJsonResponse: true,
