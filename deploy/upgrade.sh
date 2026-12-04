@@ -136,7 +136,7 @@ fi
 log "Step 3/5: Fetching updates from origin..."
 FETCH_OK=0
 for attempt in 1 2 3; do
-  if git -c http.version=HTTP/1.1 fetch --tags --prune origin; then
+  if git -c http.version=HTTP/1.1 fetch --tags --force --prune origin; then
     FETCH_OK=1
     break
   fi
