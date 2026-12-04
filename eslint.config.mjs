@@ -45,15 +45,33 @@ const DESIGN_SYSTEM_SYNTAX_RULES = [
   },
   {
     selector:
-      "Literal[value=/\\b(?:bg|text|border)-(?:rose|emerald|amber|sky|blue|indigo|violet|purple|slate|zinc|red|green|yellow)-\\d+\\b/]",
+      "Literal[value=/\\b(?:bg|text|border|ring|from|to|fill|stroke)-(?:rose|emerald|amber|sky|blue|indigo|violet|purple|slate|zinc|gray|neutral|stone|red|green|yellow|orange|teal|cyan|pink|fuchsia|lime)-\\d+\\b/]",
     message:
       "禁止在业务视图散写原始 Tailwind 色板，请使用设计系统语义色（success / warning / danger / info / accent / fg / surface）。",
   },
   {
     selector:
-      "TemplateElement[value.raw=/\\b(?:bg|text|border)-(?:rose|emerald|amber|sky|blue|indigo|violet|purple|slate|zinc|red|green|yellow)-\\d+\\b/]",
+      "TemplateElement[value.raw=/\\b(?:bg|text|border|ring|from|to|fill|stroke)-(?:rose|emerald|amber|sky|blue|indigo|violet|purple|slate|zinc|gray|neutral|stone|red|green|yellow|orange|teal|cyan|pink|fuchsia|lime)-\\d+\\b/]",
     message:
       "禁止在业务视图散写原始 Tailwind 色板，请使用设计系统语义色（success / warning / danger / info / accent / fg / surface）。",
+  },
+  {
+    selector: "Literal[value=/\\b(?:bg|text|border|ring)-\\[#[0-9a-fA-F]{3,8}\\]/]",
+    message: "禁止在工具类中硬编码十六进制色值，请使用设计系统语义色 Token。",
+  },
+  {
+    selector: "TemplateElement[value.raw=/\\b(?:bg|text|border|ring)-\\[#[0-9a-fA-F]{3,8}\\]/]",
+    message: "禁止在工具类中硬编码十六进制色值，请使用设计系统语义色 Token。",
+  },
+  {
+    selector: "Literal[value=/\\bz-\\[(?:[2-9]\\d|\\d{3,})\\]/]",
+    message:
+      "禁止手写高层级任意 z-index（>=20），请使用设计系统层级阶梯（z-sticky / z-dropdown / z-drawer / z-modal / z-command / z-toast）。",
+  },
+  {
+    selector: "TemplateElement[value.raw=/\\bz-\\[(?:[2-9]\\d|\\d{3,})\\]/]",
+    message:
+      "禁止手写高层级任意 z-index（>=20），请使用设计系统层级阶梯（z-sticky / z-dropdown / z-drawer / z-modal / z-command / z-toast）。",
   },
 ];
 
@@ -81,6 +99,17 @@ const eslintConfig = [
               message: "设计系统层 (src/design-system) 必须保持纯净，禁止反向导入 client API 或业务组件。",
             },
           ],
+        },
+      ],
+      "no-restricted-globals": [
+        "error",
+        {
+          name: "fetch",
+          message: "设计系统层禁止直接发起网络请求。",
+        },
+        {
+          name: "EventSource",
+          message: "设计系统层禁止直接实例化 EventSource。",
         },
       ],
     },

@@ -247,26 +247,26 @@ export function ToastMotionList({
   );
 }
 
-export function ToastMotionItem({
-  id,
-  className,
-  children,
-}: {
-  id: string;
+export interface ToastMotionItemProps {
   className?: string;
   children: React.ReactNode;
-}) {
-  return (
-    <motion.div
-      key={id}
-      layout
-      initial={{ opacity: 0, y: 16, scale: 0.96 }}
-      animate={{ opacity: 1, y: 0, scale: 1 }}
-      exit={{ opacity: 0, y: 10, scale: 0.95 }}
-      transition={MOTION_SPRING.toast}
-      className={className}
-    >
-      {children}
-    </motion.div>
-  );
 }
+
+export const ToastMotionItem = React.forwardRef<HTMLDivElement, ToastMotionItemProps>(
+  ({ className, children }, ref) => {
+    return (
+      <motion.div
+        ref={ref}
+        layout
+        initial={{ opacity: 0, y: 16, scale: 0.96 }}
+        animate={{ opacity: 1, y: 0, scale: 1 }}
+        exit={{ opacity: 0, y: 10, scale: 0.95 }}
+        transition={MOTION_SPRING.toast}
+        className={className}
+      >
+        {children}
+      </motion.div>
+    );
+  }
+);
+ToastMotionItem.displayName = "ToastMotionItem";

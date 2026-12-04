@@ -29,7 +29,6 @@ export function ToastStack({
         return (
           <ToastMotionItem
             key={t.id}
-            id={t.id}
             className="pointer-events-auto relative flex items-start gap-3 overflow-hidden rounded-card bg-elevated py-2.5 pl-4 pr-3 shadow-ds-popover"
           >
             <span className={cn("absolute inset-y-0 left-0 w-[3px]", accentBar)} />

@@ -91,6 +91,7 @@ export function SettingsView({
   const [resetTarget, setResetTarget] = useState<UserSummary | null>(null);
   const [resetNewPwd, setResetNewPwd] = useState("");
   const [deleteUserTarget, setDeleteUserTarget] = useState<UserSummary | null>(null);
+  const [deletingUser, setDeletingUser] = useState(false);
 
   // Workflow status management state
   const [stName, setStName] = useState("");
@@ -103,6 +104,7 @@ export function SettingsView({
     color: string;
   } | null>(null);
   const [deleteStatusTarget, setDeleteStatusTarget] = useState<WorkflowStatusItem | null>(null);
+  const [deletingStatus, setDeletingStatus] = useState(false);
 
   // Admin system version & update checker state
   const [versionInfo, setVersionInfo] = useState<SystemVersionPayload | null>(null);
@@ -239,7 +241,8 @@ export function SettingsView({
   }
 
   async function handleConfirmDeleteUser() {
-    if (!deleteUserTarget) return;
+    if (!deleteUserTarget || deletingUser) return;
+    setDeletingUser(true);
     try {
       await usersApi.delete(deleteUserTarget.id);
       onToast({ title: `已删除账号「${deleteUserTarget.name}」`, variant: "success" });
@@ -247,6 +250,8 @@ export function SettingsView({
       await onRefreshAll();
     } catch (err) {
       onToast({ title: err instanceof Error ? err.message : "删除失败", variant: "error" });
+    } finally {
+      setDeletingUser(false);
     }
   }
 
@@ -301,7 +306,8 @@ export function SettingsView({
   }
 
   async function handleConfirmDeleteStatus() {
-    if (!workspace || !deleteStatusTarget) return;
+    if (!workspace || !deleteStatusTarget || deletingStatus) return;
+    setDeletingStatus(true);
     try {
       await projectsApi.deleteStatus(workspace.project.id, deleteStatusTarget.id);
       setDeleteStatusTarget(null);
@@ -309,6 +315,8 @@ export function SettingsView({
       await onRefreshAll();
     } catch (err) {
       onToast({ title: err instanceof Error ? err.message : "删除失败", variant: "error" });
+    } finally {
+      setDeletingStatus(false);
     }
   }
 
@@ -979,6 +987,7 @@ export function SettingsView({
         open={Boolean(deleteUserTarget)}
         onClose={() => setDeleteUserTarget(null)}
         onConfirm={handleConfirmDeleteUser}
+        loading={deletingUser}
         title={`确认删除账号「${deleteUserTarget?.name ?? ""}」`}
         description="该账号暂无任何历史任务、工时或操作日志，可安全物理删除。"
         confirmLabel="确认物理删除"
@@ -990,6 +999,7 @@ export function SettingsView({
         open={Boolean(deleteStatusTarget)}
         onClose={() => setDeleteStatusTarget(null)}
         onConfirm={handleConfirmDeleteStatus}
+        loading={deletingStatus}
         title={`确认删除状态列「${deleteStatusTarget?.name ?? ""}」`}
         description="若该状态列下无任务，删除后会自动清理关联的 Git 流转规则引用。"
         confirmLabel="确认删除"

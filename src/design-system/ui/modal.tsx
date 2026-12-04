@@ -15,6 +15,7 @@ export interface ModalProps {
   children: React.ReactNode;
   maxWidth?: string;
   zIndexClass?: string;
+  closable?: boolean;
 }
 
 export function Modal({
@@ -25,24 +26,28 @@ export function Modal({
   children,
   maxWidth = "max-w-lg",
   zIndexClass = "z-modal",
+  closable = true,
 }: ModalProps) {
   useEffect(() => {
-    if (!open) return;
+    if (!open || !closable) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") onClose();
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [open, onClose]);
+  }, [open, closable, onClose]);
 
   return (
     <ScaleDialog
       open={open}
-      onBackdropClick={onClose}
+      onBackdropClick={closable ? onClose : undefined}
       zIndexClass={zIndexClass}
-      panelClassName={cn("w-full rounded-modal bg-elevated shadow-ds-modal", maxWidth)}
+      panelClassName={cn(
+        "flex max-h-[90vh] w-full flex-col overflow-hidden rounded-modal bg-elevated shadow-ds-modal",
+        maxWidth
+      )}
     >
-      <div className="flex items-start justify-between gap-3 border-b border-hairline px-5 py-4">
+      <div className="flex shrink-0 items-start justify-between gap-3 border-b border-hairline px-5 py-4">
         <div className="min-w-0">
           <Heading level="section" as="h3">
             {title}
@@ -53,11 +58,11 @@ export function Modal({
             </Text>
           )}
         </div>
-        <IconButton onClick={onClose} size="sm" title="关闭弹窗">
+        <IconButton onClick={onClose} disabled={!closable} size="sm" title="关闭弹窗">
           <X className="h-4 w-4" />
         </IconButton>
       </div>
-      <div className="p-5">{children}</div>
+      <div className="min-h-0 flex-1 overflow-y-auto p-5">{children}</div>
     </ScaleDialog>
   );
 }
@@ -86,7 +91,7 @@ export function ConfirmDialog({
   loading = false,
 }: ConfirmDialogProps) {
   return (
-    <Modal open={open} onClose={onClose} title={title} maxWidth="max-w-sm">
+    <Modal open={open} onClose={onClose} closable={!loading} title={title} maxWidth="max-w-sm">
       <div className="space-y-4">
         {description && (
           <Text variant="caption" tone="secondary" className="leading-relaxed">

@@ -33,6 +33,7 @@ import {
   Avatar,
   Badge,
   Button,
+  buttonVariants,
   Card,
   CardBody,
   CardFooter,
@@ -116,11 +117,9 @@ export function DesignSystemShowcase() {
           </div>
 
           <div className="flex items-center gap-2">
-            <Link href="/">
-              <Button variant="ghost" size="sm">
-                <ArrowLeft className="h-3.5 w-3.5" />
-                <span>返回工作台</span>
-              </Button>
+            <Link href="/" className={buttonVariants({ variant: "ghost", size: "sm" })}>
+              <ArrowLeft className="h-3.5 w-3.5" />
+              <span>返回工作台</span>
             </Link>
             <Button
               variant="secondary"

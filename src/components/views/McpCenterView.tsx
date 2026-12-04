@@ -70,6 +70,7 @@ export function McpCenterView({
   const [agentLogs, setAgentLogs] = useState<ActivityItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [revokeTarget, setRevokeTarget] = useState<McpTokenItem | null>(null);
+  const [revoking, setRevoking] = useState(false);
 
   // Manual PAT form
   const [tokenName, setTokenName] = useState(`${currentUser.name}-AI研发助手`);
@@ -226,8 +227,9 @@ export function McpCenterView({
   }
 
   async function confirmRevoke() {
-    if (!revokeTarget) return;
+    if (!revokeTarget || revoking) return;
     const target = revokeTarget;
+    setRevoking(true);
     try {
       await mcpApi.revokeToken(target.id);
       if (mintedSecret?.id === target.id) {
@@ -241,6 +243,8 @@ export function McpCenterView({
       await loadData(true);
     } catch (err) {
       onToast({ title: err instanceof Error ? err.message : "吊销失败", variant: "error" });
+    } finally {
+      setRevoking(false);
     }
   }
 
@@ -551,7 +555,7 @@ export function McpCenterView({
                 权限范围（上限：{currentUser.role}）
               </Text>
               <label className="flex items-center gap-2 text-fg">
-                <input type="checkbox" checked readOnly className="accent-[var(--accent)]" />
+                <input type="checkbox" checked readOnly className="accent-accent" />
                 <span>
                   只读查询（<code className="font-mono-code text-accent">read</code>）—
                   查项目/看板/甘特/负载/阻塞
@@ -570,7 +574,7 @@ export function McpCenterView({
                   disabled={currentUser.role === "VIEWER"}
                   checked={allowWrite && currentUser.role !== "VIEWER"}
                   onChange={(e) => setAllowWrite(e.target.checked)}
-                  className="accent-[var(--accent)]"
+                  className="accent-accent"
                 />
                 <span>
                   研发写操作（<code className="font-mono-code text-accent">write</code>）—
@@ -590,7 +594,7 @@ export function McpCenterView({
                   disabled={currentUser.role !== "ADMIN"}
                   checked={allowAdmin && currentUser.role === "ADMIN"}
                   onChange={(e) => setAllowAdmin(e.target.checked)}
-                  className="accent-[var(--accent)]"
+                  className="accent-accent"
                 />
                 <span>
                   项目管理（<code className="font-mono-code text-accent">admin</code>）—
@@ -609,7 +613,7 @@ export function McpCenterView({
                   type="checkbox"
                   checked={onlyAssignedToSelf}
                   onChange={(e) => setOnlyAssignedToSelf(e.target.checked)}
-                  className="mt-0.5 accent-[var(--accent)]"
+                  className="mt-0.5 accent-accent"
                 />
                 <span>
                   <strong>仅限操作本人任务</strong>（禁止 Agent 修改或改派同事的任务）
@@ -960,6 +964,7 @@ export function McpCenterView({
         open={Boolean(revokeTarget)}
         onClose={() => setRevokeTarget(null)}
         onConfirm={confirmRevoke}
+        loading={revoking}
         title={`确认吊销令牌「${revokeTarget?.name ?? ""}」`}
         description="吊销后对应 Agent 的访问令牌、刷新令牌及已建立的 SSE 推送连接都将立即失效。"
         confirmLabel="确认立即吊销"

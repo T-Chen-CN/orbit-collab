@@ -18,6 +18,7 @@ import {
   Avatar,
   Badge,
   Button,
+  buttonVariants,
   Card,
   FadeIn,
   Field,
@@ -292,11 +293,9 @@ export function OAuthConsentCard({
                     请先前往首页创建首位系统管理员账号，再返回完成 MCP 客户端授权。
                   </Text>
                 </div>
-                <Link href="/">
-                  <Button variant="primary" size="md">
-                    <span>前往首次初始化</span>
-                    <ArrowRight className="h-3.5 w-3.5" />
-                  </Button>
+                <Link href="/" className={buttonVariants({ variant: "primary", size: "md" })}>
+                  <span>前往首次初始化</span>
+                  <ArrowRight className="h-3.5 w-3.5" />
                 </Link>
               </div>
             ) : pkceInvalid ? (
@@ -486,7 +485,7 @@ export function OAuthConsentCard({
                     授予该 Agent 的权限范围（上限：{user.role}）
                   </Text>
                   <label className="flex items-center gap-2 text-fg">
-                    <input type="checkbox" checked readOnly className="accent-[var(--accent)]" />
+                    <input type="checkbox" checked readOnly className="accent-accent" />
                     <span>
                       只读查询（<code className="font-mono-code text-accent">read</code>）—
                       查项目、看板、甘特、负载与阻塞
@@ -505,7 +504,7 @@ export function OAuthConsentCard({
                       disabled={user.role === "VIEWER"}
                       checked={allowWrite && user.role !== "VIEWER"}
                       onChange={(e) => setAllowWrite(e.target.checked)}
-                      className="accent-[var(--accent)]"
+                      className="accent-accent"
                     />
                     <span>
                       研发写操作（<code className="font-mono-code text-accent">write</code>）—
@@ -518,7 +517,7 @@ export function OAuthConsentCard({
                         type="checkbox"
                         checked={allowAdmin}
                         onChange={(e) => setAllowAdmin(e.target.checked)}
-                        className="accent-[var(--accent)]"
+                        className="accent-accent"
                       />
                       <span>
                         项目管理（<code className="font-mono-code text-accent">admin</code>）—
@@ -539,7 +538,7 @@ export function OAuthConsentCard({
                       type="checkbox"
                       checked={onlyAssignedToSelf}
                       onChange={(e) => setOnlyAssignedToSelf(e.target.checked)}
-                      className="mt-0.5 accent-[var(--accent)]"
+                      className="mt-0.5 accent-accent"
                     />
                     <span>
                       <strong>仅限操作本人任务</strong>（禁止 Agent 修改或改派同事的任务）

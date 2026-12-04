@@ -248,6 +248,20 @@ export function CommandPalette({
 
   useEffect(() => {
     if (!open) return;
+    const onWindowKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        e.stopImmediatePropagation();
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", onWindowKeyDown, { capture: true });
+    return () => window.removeEventListener("keydown", onWindowKeyDown, { capture: true });
+  }, [open, onClose]);
+
+  useEffect(() => {
+    if (!open) return;
     const el = itemRefs.current[activeIndex];
     if (el) {
       el.scrollIntoView({ block: "nearest" });

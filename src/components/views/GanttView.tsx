@@ -1110,17 +1110,17 @@ export function GanttView({
       </div>
 
       {/* SINGLE UNIFIED SCROLL CONTAINER */}
-      <div ref={scrollRef} className="relative min-h-0 flex-1 overflow-auto bg-canvas">
+      <div ref={scrollRef} className="relative isolate min-h-0 flex-1 overflow-auto bg-canvas">
         <div style={{ width: LEFT_COL_W + totalWidth }} className="relative">
           {/* Sticky Top Header Row */}
           <div
             style={{ height: HEADER_HEIGHT, width: LEFT_COL_W + totalWidth }}
-            className="sticky top-0 z-dropdown flex border-b border-hairline bg-sidebar"
+            className="sticky top-0 z-30 flex border-b border-hairline bg-sidebar"
           >
             {/* Top-left frozen corner */}
             <div
               style={{ width: LEFT_COL_W }}
-              className="sticky left-0 z-drawer flex shrink-0 items-center justify-between border-r border-hairline bg-sidebar px-3.5 text-caption font-semibold text-fg-secondary"
+              className="sticky left-0 z-40 flex shrink-0 items-center justify-between border-r border-hairline bg-sidebar px-3.5 text-caption font-semibold text-fg-secondary"
             >
               <span>{groupBy === "module" ? "模块 / 任务层级" : "成员 / 执行任务"}</span>
               <span className="text-fg-muted">{groupBy === "module" ? "负责人" : "工时"}</span>
@@ -1159,7 +1159,7 @@ export function GanttView({
                       style={{ width: dayWidth }}
                       className={cn(
                         "relative flex shrink-0 items-center justify-center border-r border-hairline/60 font-mono-code text-micro tabular-nums",
-                        d.isWeekend && "bg-[var(--weekend-bg)]",
+                        d.isWeekend && "bg-weekend",
                         i === todayIndex
                           ? "bg-accent-soft font-semibold text-accent"
                           : "text-fg-muted"
@@ -1178,7 +1178,7 @@ export function GanttView({
             {/* Sticky Left Column */}
             <div
               style={{ width: LEFT_COL_W }}
-              className="sticky left-0 z-sticky shrink-0 border-r border-hairline bg-sidebar"
+              className="sticky left-0 z-20 shrink-0 border-r border-hairline bg-sidebar"
             >
               {rows.map((row) => {
                 const isRowHighlighted = highlightedRowKey === row.rowKey;
@@ -1432,7 +1432,7 @@ export function GanttView({
                     style={{ width: dayWidth }}
                     className={cn(
                       "h-full shrink-0 border-r border-hairline/50",
-                      d.isWeekend && "bg-[var(--weekend-bg)]",
+                      d.isWeekend && "bg-weekend",
                       i === todayIndex && "bg-accent-soft/50"
                     )}
                   />

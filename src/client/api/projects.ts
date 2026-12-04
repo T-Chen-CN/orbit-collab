@@ -1,10 +1,19 @@
 import { apiFetch } from "@/client/api/http";
 import type {
   GitIntegrationPayload,
+  MilestoneItem,
+  ModuleItem,
   ProjectSummary,
   ProjectWorkspaceData,
   WorkflowStatusItem,
 } from "@/shared/types/orbit";
+
+export type CreatedMilestoneDto = Omit<MilestoneItem, "progress">;
+export type CreatedModuleDto = Omit<ModuleItem, "progress">;
+export type UpdatedGitConfigDto = Omit<GitIntegrationPayload["config"], "secretVisible"> & {
+  id: string;
+  projectId: string;
+};
 
 export const projectsApi = {
   list() {
@@ -26,7 +35,7 @@ export const projectsApi = {
     projectId: string,
     input: { name: string; startDate?: string | null; dueDate?: string | null }
   ) {
-    return apiFetch<{ milestone: unknown }>(`/api/projects/${projectId}/milestones`, {
+    return apiFetch<{ milestone: CreatedMilestoneDto }>(`/api/projects/${projectId}/milestones`, {
       method: "POST",
       body: JSON.stringify(input),
     });
@@ -36,7 +45,7 @@ export const projectsApi = {
     projectId: string,
     input: { name: string; milestoneId?: string | null; color?: string }
   ) {
-    return apiFetch<{ module: unknown }>(`/api/projects/${projectId}/modules`, {
+    return apiFetch<{ module: CreatedModuleDto }>(`/api/projects/${projectId}/modules`, {
       method: "POST",
       body: JSON.stringify(input),
     });
@@ -91,7 +100,7 @@ export const projectsApi = {
       rotateSecret?: boolean;
     }
   ) {
-    return apiFetch<{ config: unknown }>(`/api/projects/${projectId}/git-config`, {
+    return apiFetch<{ config: UpdatedGitConfigDto }>(`/api/projects/${projectId}/git-config`, {
       method: "PATCH",
       body: JSON.stringify(input),
     });

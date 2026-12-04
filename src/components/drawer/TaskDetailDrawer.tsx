@@ -40,6 +40,7 @@ export function TaskDetailDrawer({
   currentUser,
   users,
   refreshSignal = 0,
+  disableEscape = false,
   onClose,
   onSelectTask,
   onRefresh,
@@ -49,6 +50,7 @@ export function TaskDetailDrawer({
   currentUser: UserSummary;
   users: UserSummary[];
   refreshSignal?: number;
+  disableEscape?: boolean;
   onClose: () => void;
   onSelectTask: (id: string) => void;
   onRefresh: () => Promise<void>;
@@ -262,43 +264,47 @@ export function TaskDetailDrawer({
         ]
       : users;
 
+  // Keep previous detail only during close exit transition; avoid flashing stale task when switching/reopening
+  const visibleDetail = taskId ? (detail && detail.id === taskId ? detail : null) : detail;
+  const showLoading = Boolean(taskId) && (loading || !visibleDetail);
+
   return (
     <>
       <Drawer
         open={Boolean(taskId)}
         onClose={onClose}
-        disableEscape={deleteConfirmOpen}
+        disableEscape={deleteConfirmOpen || disableEscape}
         widthClass="w-full max-w-[560px]"
         className="bg-elevated"
       >
         {/* Top Bar */}
         <div className="flex h-12 shrink-0 items-center justify-between border-b border-hairline px-5">
           <div className="flex items-center gap-2">
-            {detail && (
+            {visibleDetail && (
               <Badge tone="neutral" size="xs" className="font-mono-code">
-                {detail.projectKey}
+                {visibleDetail.projectKey}
               </Badge>
             )}
-            {detail?.parent && (
+            {visibleDetail?.parent && (
               <>
                 <button
                   type="button"
-                  onClick={() => onSelectTask(detail.parent!.id)}
+                  onClick={() => onSelectTask(visibleDetail.parent!.id)}
                   className="font-mono-code text-caption text-accent hover:underline"
                 >
-                  {detail.parent.key}
+                  {visibleDetail.parent.key}
                 </button>
                 <span className="text-caption text-strong">/</span>
               </>
             )}
             <Text as="span" variant="mono" className="font-semibold">
-              {detail?.key ?? "..."}
+              {visibleDetail?.key ?? "..."}
             </Text>
-            {detail?.isBlocked && <BlockerBadge reason={detail.blockReason} />}
+            {visibleDetail?.isBlocked && <BlockerBadge reason={visibleDetail.blockReason} />}
           </div>
 
           <div className="flex items-center gap-1">
-            {canWrite && detail && (
+            {canWrite && visibleDetail && !showLoading && (
               <IconButton
                 variant="danger"
                 size="sm"
@@ -316,7 +322,7 @@ export function TaskDetailDrawer({
 
         {/* Body */}
         <div className="flex-1 space-y-5 overflow-y-auto px-5 py-5">
-          {loading || !detail ? (
+          {showLoading || !detail || !visibleDetail ? (
             <div className="flex items-center justify-center gap-2 py-12 text-caption text-fg-muted">
               <Spinner size="sm" />
               <span>加载任务详情...</span>

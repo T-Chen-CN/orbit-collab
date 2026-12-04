@@ -325,7 +325,7 @@ export function TimeReportView({
                   type="checkbox"
                   checked={onlyOverBudget}
                   onChange={(e) => setOnlyOverBudget(e.target.checked)}
-                  className="rounded border-strong accent-[var(--status-danger-solid)]"
+                  className="rounded border-strong accent-danger-solid"
                 />
                 仅看超支任务
               </label>

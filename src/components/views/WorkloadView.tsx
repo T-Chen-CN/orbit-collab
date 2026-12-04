@@ -408,10 +408,10 @@ export function WorkloadView({
         ) : data ? (
           <div style={{ width: LEFT_MEMBER_W + timelineW }} className="relative">
             {/* Sticky Header Row */}
-            <div className="sticky top-0 z-dropdown flex border-b border-hairline bg-sidebar">
+            <div className="sticky top-0 z-30 flex border-b border-hairline bg-sidebar">
               <div
                 style={{ width: LEFT_MEMBER_W }}
-                className="sticky left-0 z-drawer flex shrink-0 items-center justify-between border-r border-hairline bg-sidebar px-4 py-2 text-caption font-semibold text-fg-secondary"
+                className="sticky left-0 z-40 flex shrink-0 items-center justify-between border-r border-hairline bg-sidebar px-4 py-2 text-caption font-semibold text-fg-secondary"
               >
                 <span>研发成员</span>
                 <span className="text-micro font-normal text-fg-muted">拖至成员卡改派</span>
@@ -428,7 +428,7 @@ export function WorkloadView({
                       style={{ width: DAY_COL_W }}
                       className={cn(
                         "shrink-0 border-r border-hairline/60 py-1.5 text-center font-mono-code tabular-nums",
-                        isWeekend && "bg-[var(--weekend-bg)]",
+                        isWeekend && "bg-weekend",
                         d === todayIso && "bg-accent-soft text-accent"
                       )}
                     >
@@ -487,7 +487,7 @@ export function WorkloadView({
                     data-workload-user-id={row.user.id}
                     data-workload-member-card="true"
                     className={cn(
-                      "sticky left-0 z-sticky flex shrink-0 flex-col justify-between border-r border-hairline p-3 transition-colors duration-[var(--duration-fast)]",
+                      "sticky left-0 z-20 flex shrink-0 flex-col justify-between border-r border-hairline p-3 transition-colors duration-[var(--duration-fast)]",
                       isDropHighlight || isFocusedHighlight ? "bg-accent-soft" : "bg-surface"
                     )}
                   >
@@ -554,7 +554,7 @@ export function WorkloadView({
                               : cell.level === "normal"
                                 ? "bg-success-soft text-success"
                                 : isWeekend
-                                  ? "bg-[var(--weekend-bg)] text-fg-muted/35"
+                                  ? "bg-weekend text-fg-muted/35"
                                   : "text-fg-muted/35";
                         return (
                           <div
@@ -589,7 +589,7 @@ export function WorkloadView({
                               style={{ width: DAY_COL_W }}
                               className={cn(
                                 "h-full shrink-0 border-r border-hairline/40",
-                                isWeekend && "bg-[var(--weekend-bg)]",
+                                isWeekend && "bg-weekend",
                                 d === todayIso && "bg-accent-soft/45"
                               )}
                             />

@@ -64,12 +64,6 @@
   --shadow-popover: 0 10px 30px -6px rgba(9, 9, 11, 0.12), 0 0 0 1px rgba(9, 9, 11, 0.07);
   --shadow-modal: 0 24px 60px -12px rgba(9, 9, 11, 0.22), 0 0 0 1px rgba(9, 9, 11, 0.08);
 
-  /* Radii */
-  --radius-control: 0.5rem;
-  --radius-card: 0.75rem;
-  --radius-modal: 1rem;
-  --radius-pill: 9999px;
-
   /* Z-Index Ladder */
   --z-sticky: 20;
   --z-dropdown: 30;
@@ -171,6 +165,7 @@
   --color-hover: var(--bg-hover);
   --color-active: var(--bg-active);
   --color-overlay: var(--bg-overlay);
+  --color-weekend: var(--weekend-bg);
 
   /* Border Colors */
   --color-hairline: var(--border-hairline);
@@ -244,17 +239,19 @@
   --font-mono:
     "JetBrains Mono", "Cascadia Code", "SF Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
 
-  /* Radii */
-  --radius-control: var(--radius-control);
-  --radius-card: var(--radius-card);
-  --radius-modal: var(--radius-modal);
-  --radius-pill: var(--radius-pill);
-
   /* Elevation Shadows */
   --shadow-ds-xs: var(--shadow-xs);
   --shadow-ds-sm: var(--shadow-sm);
   --shadow-ds-popover: var(--shadow-popover);
   --shadow-ds-modal: var(--shadow-modal);
+}
+
+/* Theme-invariant Radii (non-inline @theme exposes both --radius-* CSS vars and rounded-* utilities without self-reference) */
+@theme {
+  --radius-control: 0.5rem;
+  --radius-card: 0.75rem;
+  --radius-modal: 1rem;
+  --radius-pill: 9999px;
 }
 
 /* ============================================================================

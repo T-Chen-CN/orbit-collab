@@ -856,7 +856,7 @@ export function OrbitWorkspace() {
               size="sm"
               onClick={() => setCommandPaletteOpen(true)}
               title="打开全局命令面板 (Ctrl+K)"
-              className="gap-2 border-hairline px-2.5 text-fg-muted hover:border-strong hover:bg-surface hover:text-fg"
+              className="gap-2 border-hairline px-2.5 text-fg-muted hover:not-disabled:border-strong hover:not-disabled:bg-surface hover:not-disabled:text-fg"
             >
               <Search className="h-3.5 w-3.5" />
               <span className="hidden md:inline">搜索任务或指令...</span>
@@ -1002,6 +1002,7 @@ export function OrbitWorkspace() {
         currentUser={currentUser}
         users={activeUsers}
         refreshSignal={refreshSignal}
+        disableEscape={commandPaletteOpen}
         onClose={() => setSelectedTaskId(null)}
         onSelectTask={setSelectedTaskId}
         onRefresh={refreshAll}

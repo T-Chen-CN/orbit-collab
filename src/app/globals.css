@@ -1,4 +1,7 @@
 @import "tailwindcss";
+@source not "../../DESIGN_SYSTEM.md";
+@source not "../../README.md";
+@source not "../../DEPLOY.md";
 @import "../design-system/tokens/tokens.css";
 
 @custom-variant dark (&:where(.dark, .dark *));
@@ -12,9 +15,12 @@
   body {
     height: 100%;
     background-color: var(--bg-canvas);
+  }
+
+  body {
     color: var(--text-primary);
     font-family: var(--font-sans);
-    font-size: 13.5px;
+    font-size: 0.84375rem; /* 13.5px at standard 1rem = 16px, matches --text-body */
     line-height: 1.5;
     font-feature-settings: "cv02", "cv03", "cv04", "cv11";
     -webkit-font-smoothing: antialiased;

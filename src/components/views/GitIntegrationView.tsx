@@ -336,7 +336,7 @@ export function GitIntegrationView({
                     setEnabled(e.target.checked);
                     setFormDirty(true);
                   }}
-                  className="h-3.5 w-3.5 rounded accent-[var(--accent)]"
+                  className="h-3.5 w-3.5 rounded accent-accent"
                 />
                 <span>启用联动</span>
               </label>
@@ -496,7 +496,7 @@ export function GitIntegrationView({
                     <Button
                       variant="subtle"
                       size="xs"
-                      className="h-6 px-2 font-mono-code text-accent hover:border-accent-border hover:text-accent"
+                      className="h-6 px-2 font-mono-code text-accent hover:not-disabled:border-accent-border hover:not-disabled:text-accent"
                       onClick={() => onSelectTask(link.task.id)}
                     >
                       {link.task.key}
@@ -518,7 +518,7 @@ export function GitIntegrationView({
         title="确认轮换 Webhook 密钥"
         description="旧密钥将立即失效，请同步更新代码仓库中的 Webhook Secret。"
         confirmLabel="确认重置密钥"
-        variant="primary"
+        variant="danger"
       />
     </FadeIn>
   );
