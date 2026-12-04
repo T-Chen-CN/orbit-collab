@@ -497,7 +497,7 @@ export class OrbitUpdaterEngine {
     const backupCmd = [
       "sh",
       "-ec",
-      'f=$(mktemp /tmp/orbit-backup.XXXXXX.dump); trap \'rm -f "$f"\' EXIT; pg_dump -U "$1" -d "$2" -Fc -f "$f" && pg_restore -l "$f" | grep -Eq "TABLE DATA|TABLE public" && cat "$f"',
+      'f=$(mktemp /tmp/orbit-backup.XXXXXX); trap \'rm -f "$f"\' EXIT; pg_dump -U "$1" -d "$2" -Fc -f "$f" && pg_restore -l "$f" | grep -Eq "TABLE DATA|TABLE public" && cat "$f"',
       "--",
       this.pgUser,
       this.pgDb,

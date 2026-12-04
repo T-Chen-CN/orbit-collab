@@ -419,6 +419,9 @@ describe("End-to-End Isolated Updater Engine (Mock Docker Daemon): Upgrade, Auto
 
       const execCreateMatch = url.pathname.match(/^\/containers\/([^/]+)\/exec$/);
       if (method === "POST" && execCreateMatch) {
+        // BusyBox mktemp in postgres:16-alpine rejects suffixes after XXXXXX (e.g. XXXXXX.dump)
+        const cmdStr = Array.isArray(body?.Cmd) ? body.Cmd.join(" ") : "";
+        expect(cmdStr).not.toMatch(/mktemp\s+\S*XXXXXX\.[^\s)'"]+/);
         return json(201, { Id: "exec-backup-1" });
       }
       if (method === "POST" && url.pathname === "/exec/exec-backup-1/start") {
