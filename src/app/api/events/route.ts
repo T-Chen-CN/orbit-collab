@@ -40,10 +40,13 @@ export async function GET(request: Request) {
         send(`event: connected\ndata: ${JSON.stringify({ ok: true })}\n\n`);
 
         const unsubscribe = subscribeEvents((evt) => {
-          // Immediately sever SSE connection if the current token was revoked or account disabled
+          // Immediately sever SSE connection if the current token was revoked, account disabled, or human password reset
           if (
             (evt.revokedTokenId && actor.tokenId && evt.revokedTokenId === actor.tokenId) ||
-            (evt.disabledUserId && evt.disabledUserId === actor.userId)
+            (evt.disabledUserId && evt.disabledUserId === actor.userId) ||
+            (evt.revokedUserId &&
+              evt.revokedUserId === actor.userId &&
+              actor.actorType === "HUMAN")
           ) {
             send(
               `event: revoked\ndata: ${JSON.stringify({ reason: "Token or account revoked" })}\n\n`

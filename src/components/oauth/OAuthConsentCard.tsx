@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useCallback, useEffect, useState } from "react";
+import Link from "next/link";
 import {
   ArrowRight,
   Bot,
@@ -42,6 +43,7 @@ export function OAuthConsentCard({
   initialDeviceCode?: string;
 }) {
   const [loading, setLoading] = useState(true);
+  const [needsSetup, setNeedsSetup] = useState(false);
   const [user, setUser] = useState<UserSummary | null>(null);
   const [demoUsers, setDemoUsers] = useState<DemoUser[]>([]);
   const [projects, setProjects] = useState<ProjectSummary[]>([]);
@@ -76,7 +78,12 @@ export function OAuthConsentCard({
 
   const loadSessionAndProjects = useCallback(async () => {
     try {
-      const me = await apiFetch<{ user: UserSummary | null; demoUsers: DemoUser[] }>("/api/auth/me");
+      const me = await apiFetch<{
+        user: UserSummary | null;
+        demoUsers: DemoUser[];
+        needsSetup?: boolean;
+      }>("/api/auth/me");
+      setNeedsSetup(Boolean(me.needsSetup));
       setUser(me.user);
       setDemoUsers(me.demoUsers);
       if (me.user) {
@@ -297,6 +304,25 @@ export function OAuthConsentCard({
           {loading || !pkceValidationChecked ? (
             <div className="py-10 text-center text-xs text-[var(--text-muted)]">
               正在检查登录状态与客户端授权参数...
+            </div>
+          ) : needsSetup ? (
+            <div className="space-y-4 py-4 text-center">
+              <ShieldAlert className="mx-auto h-10 w-10 text-amber-500" />
+              <div className="space-y-1.5">
+                <h2 className="text-base font-semibold text-[var(--text-primary)]">
+                  Orbit 工作台尚未完成首次初始化
+                </h2>
+                <p className="text-xs leading-relaxed text-[var(--text-secondary)]">
+                  请先前往首页创建首位系统管理员账号，再返回完成 MCP 客户端授权。
+                </p>
+              </div>
+              <Link
+                href="/"
+                className="inline-flex h-9 items-center justify-center gap-1.5 rounded-lg bg-indigo-600 px-4 text-xs font-medium text-white hover:bg-indigo-500"
+              >
+                前往首次初始化
+                <ArrowRight className="h-3.5 w-3.5" />
+              </Link>
             </div>
           ) : pkceInvalid ? (
             <div className="rounded-xl border border-rose-500/40 bg-rose-500/10 p-4 text-xs text-rose-700 dark:text-rose-300">

@@ -10,6 +10,12 @@ if [ "${NODE_ENV:-production}" = "production" ]; then
     echo "ERROR: JWT_SECRET cannot use the example placeholder value in production." >&2
     exit 1
   fi
+  if [ -n "${ORBIT_SETUP_TOKEN:-}" ]; then
+    if [ "${ORBIT_SETUP_TOKEN}" = "replace_with_random_setup_token" ] || [ "${#ORBIT_SETUP_TOKEN}" -lt 16 ]; then
+      echo "ERROR: ORBIT_SETUP_TOKEN must be at least 16 random characters and cannot use the example placeholder in production." >&2
+      exit 1
+    fi
+  fi
 fi
 
 PRISMA_BIN="/opt/prisma/node_modules/.bin/prisma"

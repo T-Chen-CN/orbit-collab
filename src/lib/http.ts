@@ -23,6 +23,12 @@ export function handleApiError(err: unknown) {
       { status: 400 }
     );
   }
+  if (err instanceof SyntaxError) {
+    return NextResponse.json(
+      { error: "请求体不是有效的 JSON 格式。", code: "INVALID_JSON" },
+      { status: 400 }
+    );
+  }
   console.error("[API Error]", err);
   return NextResponse.json(
     { error: "服务器内部错误，请查看服务端日志。", code: "INTERNAL_ERROR" },

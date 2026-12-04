@@ -758,7 +758,7 @@ export function OrbitWorkspace() {
               </div>
               <p className="max-w-md text-xs text-[var(--text-secondary)]">
                 {isAdmin
-                  ? "点击下方按钮创建你的第一个研发项目，或前往「团队与工作流」邀请团队成员并修改初始密码。"
+                  ? "点击下方按钮创建你的第一个研发项目，或前往「团队与工作流」添加团队成员、配置自定义工作流。"
                   : "请联系管理员先创建研发项目，再开始协作。"}
               </p>
               {isAdmin && (

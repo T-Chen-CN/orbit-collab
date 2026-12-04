@@ -88,8 +88,8 @@ export async function createTeamUser(
   if (!["ADMIN", "MEMBER", "VIEWER"].includes(input.role)) {
     throw new AppError("无效的角色类型。", 400);
   }
-  if (!input.password || input.password.length < 8) {
-    throw new AppError("初始密码至少需要 8 位。", 400);
+  if (!input.password || input.password.length < 8 || input.password.length > 128) {
+    throw new AppError("初始密码长度需在 8 ~ 128 位之间。", 400);
   }
   const capacity = input.dailyCapacityHours ?? 8;
   if (!Number.isFinite(capacity) || capacity <= 0 || capacity > 24) {
@@ -261,8 +261,8 @@ export async function changeMyPassword(
   if (!input.currentPassword) {
     throw new AppError("请输入当前密码。", 400);
   }
-  if (!input.newPassword || input.newPassword.length < 8) {
-    throw new AppError("新密码至少需要 8 位字符。", 400);
+  if (!input.newPassword || input.newPassword.length < 8 || input.newPassword.length > 128) {
+    throw new AppError("新密码长度需在 8 ~ 128 位字符之间。", 400);
   }
   if (input.newPassword === input.currentPassword) {
     throw new AppError("新密码不能与当前密码相同。", 400);
@@ -307,8 +307,8 @@ export async function adminResetUserPassword(
   }
   assertScope(actor, "admin", "重置成员密码");
 
-  if (!newPassword || newPassword.length < 8) {
-    throw new AppError("新密码至少需要 8 位字符。", 400);
+  if (!newPassword || newPassword.length < 8 || newPassword.length > 128) {
+    throw new AppError("新密码长度需在 8 ~ 128 位字符之间。", 400);
   }
 
   const existing = await prisma.user.findUnique({ where: { id: userId } });
@@ -323,6 +323,14 @@ export async function adminResetUserPassword(
     },
     select: { id: true, name: true, tokenVersion: true },
   });
+
+  if (userId !== actor.userId) {
+    emitRealtime(actor, {
+      revokedUserId: userId,
+      summary: `成员「${updated.name}」的密码已被管理员重置`,
+      realtimeType: "SESSION_REVOKED",
+    });
+  }
 
   await recordActivity(prisma, actor, {
     targetUserId: userId,

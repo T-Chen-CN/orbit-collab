@@ -1,8 +1,9 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { setSessionCookie } from "@/lib/auth/session";
-import { handleApiError, ok } from "@/lib/http";
-import { enforceRateLimit } from "@/lib/security/rate-limit";
+import { AppError } from "@/lib/auth/types";
+import { handleApiError } from "@/lib/http";
+import { enforceKeyRateLimit, enforceRateLimit } from "@/lib/security/rate-limit";
 import { getSetupStatus, initializeFirstAdmin } from "@/lib/services/setup.service";
 
 export const dynamic = "force-dynamic";
@@ -15,7 +16,7 @@ const setupSchema = z.object({
     .string()
     .min(8, "密码至少需要 8 位字符")
     .max(128, "密码长度不能超过 128 位字符"),
-  setupToken: z.string().optional(),
+  setupToken: z.string().max(256).optional(),
   dailyCapacityHours: z.coerce.number().min(0.5).max(24).optional(),
 });
 
@@ -30,8 +31,15 @@ export async function GET() {
 
 export async function POST(request: Request) {
   try {
-    // Tight rate limit prevents brute-forcing ORBIT_SETUP_TOKEN on public deployments
+    // Reject non-JSON submissions (prevents simple cross-site text/plain form POSTs)
+    const contentType = (request.headers.get("content-type") ?? "").toLowerCase();
+    if (!contentType.includes("application/json")) {
+      throw new AppError("请求头 Content-Type 必须为 application/json。", 415, "UNSUPPORTED_MEDIA_TYPE");
+    }
+
+    // Both per-IP and global rate limits guard ORBIT_SETUP_TOKEN against brute-force
     enforceRateLimit(request, "auth-setup-ip", 10, 15 * 60_000);
+    enforceKeyRateLimit("auth-setup-global", "setup", 30, 15 * 60_000);
 
     const body = await request.json();
     const parsed = setupSchema.parse(body);
@@ -47,7 +55,7 @@ export async function POST(request: Request) {
 
     await setSessionCookie(admin.id, admin.tokenVersion);
 
-    return ok(
+    return NextResponse.json(
       {
         user: {
           id: admin.id,
@@ -60,7 +68,7 @@ export async function POST(request: Request) {
           scopes: ["read", "write", "admin"],
         },
       },
-      201
+      { status: 201, headers: { "Cache-Control": "no-store" } }
     );
   } catch (err) {
     return handleApiError(err);

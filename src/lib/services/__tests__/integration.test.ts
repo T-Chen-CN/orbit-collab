@@ -79,9 +79,11 @@ import {
   listProjects,
 } from "@/lib/services/project.service";
 import { getTimeReport } from "@/lib/services/report.service";
+import { POST as postSetupRoute } from "@/app/api/auth/setup/route";
 import {
   getSetupStatus,
   initializeFirstAdmin,
+  isInsecureSetupToken,
   verifySetupToken,
 } from "@/lib/services/setup.service";
 import {
@@ -890,7 +892,38 @@ describe("PostgreSQL Integration: Interactive First-Run Setup Wizard", () => {
       });
       expect(verifySetupToken("")).toBe(true);
 
-      // 2. With ORBIT_SETUP_TOKEN configured
+      // 1b. Placeholder ORBIT_SETUP_TOKEN must be rejected to prevent open-source config footgun
+      expect(isInsecureSetupToken("replace_with_random_setup_token")).toBe(true);
+      process.env.ORBIT_SETUP_TOKEN = "replace_with_random_setup_token";
+      await expect(
+        initializeFirstAdmin({
+          email: "founder@orbit.dev",
+          name: "创始人",
+          password: "FounderStrong!2026",
+          setupToken: "replace_with_random_setup_token",
+        })
+      ).rejects.toMatchObject({ status: 500, code: "INSECURE_SETUP_TOKEN" });
+
+      // 1c. Route handler rejects non-JSON Content-Type (415) and malformed JSON (400)
+      const nonJsonRes = await postSetupRoute(
+        new Request("http://localhost:3000/api/auth/setup", {
+          method: "POST",
+          headers: { "content-type": "text/plain" },
+          body: JSON.stringify({ email: "a@b.com", name: "x", password: "StrongPassword!2026" }),
+        })
+      );
+      expect(nonJsonRes.status).toBe(415);
+
+      const badJsonRes = await postSetupRoute(
+        new Request("http://localhost:3000/api/auth/setup", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: "{not-valid-json",
+        })
+      );
+      expect(badJsonRes.status).toBe(400);
+
+      // 2. With strong ORBIT_SETUP_TOKEN configured
       process.env.ORBIT_SETUP_TOKEN = "setup-secret-token-2026";
       expect(await getSetupStatus()).toEqual({
         needsSetup: true,

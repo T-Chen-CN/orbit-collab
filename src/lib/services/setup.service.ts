@@ -19,8 +19,26 @@ const FORBIDDEN_WEAK_PASSWORDS = new Set([
   "replace_with_strong_admin_password",
 ]);
 
+const FORBIDDEN_SETUP_TOKENS = new Set([
+  "replace_with_random_setup_token",
+  "changeme",
+  "orbit-setup",
+  "setup",
+  "test",
+  "12345678",
+  "1234567890123456",
+]);
+
 function getConfiguredSetupToken(): string {
   return process.env.ORBIT_SETUP_TOKEN?.trim() || "";
+}
+
+export function isInsecureSetupToken(token: string): boolean {
+  const trimmed = token.trim();
+  if (!trimmed) return false;
+  if (FORBIDDEN_SETUP_TOKENS.has(trimmed.toLowerCase())) return true;
+  if (process.env.NODE_ENV === "production" && trimmed.length < 16) return true;
+  return false;
 }
 
 function sha256Digest(value: string): Buffer {
@@ -93,6 +111,15 @@ export async function initializeFirstAdmin(input: InitializeAdminInput) {
       "系统已完成初始化，初始化入口已永久锁定，请直接登录。",
       403,
       "SETUP_ALREADY_COMPLETED"
+    );
+  }
+
+  const configuredToken = getConfiguredSetupToken();
+  if (configuredToken && isInsecureSetupToken(configuredToken)) {
+    throw new AppError(
+      "服务端 ORBIT_SETUP_TOKEN 配置不安全（疑似示例占位符或长度不足 16 位），请更换高强度随机口令后重启服务。",
+      500,
+      "INSECURE_SETUP_TOKEN"
     );
   }
 

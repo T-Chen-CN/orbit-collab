@@ -1,14 +1,15 @@
 import bcrypt from "bcryptjs";
+import { NextResponse } from "next/server";
 import { z } from "zod";
 import { setSessionCookie } from "@/lib/auth/session";
 import { AppError } from "@/lib/auth/types";
-import { handleApiError, ok } from "@/lib/http";
+import { handleApiError } from "@/lib/http";
 import { prisma } from "@/lib/prisma";
 import { enforceKeyRateLimit, enforceRateLimit } from "@/lib/security/rate-limit";
 
 const loginSchema = z.object({
   email: z.string().email("请输入有效的邮箱地址"),
-  password: z.string().min(1, "请输入密码"),
+  password: z.string().min(1, "请输入密码").max(128, "密码长度不能超过 128 位字符"),
 });
 
 export async function POST(request: Request) {
@@ -40,17 +41,20 @@ export async function POST(request: Request) {
 
     await setSessionCookie(user.id, user.tokenVersion);
 
-    return ok({
-      user: {
-        id: user.id,
-        email: user.email,
-        name: user.name,
-        title: user.title,
-        avatarColor: user.avatarColor,
-        role: user.role,
-        dailyCapacityHours: user.dailyCapacityHours,
+    return NextResponse.json(
+      {
+        user: {
+          id: user.id,
+          email: user.email,
+          name: user.name,
+          title: user.title,
+          avatarColor: user.avatarColor,
+          role: user.role,
+          dailyCapacityHours: user.dailyCapacityHours,
+        },
       },
-    });
+      { headers: { "Cache-Control": "no-store" } }
+    );
   } catch (err) {
     return handleApiError(err);
   }

@@ -1,14 +1,20 @@
-# syntax=docker/dockerfile:1
-
 FROM node:22-alpine AS base
+ARG NPM_REGISTRY=
 RUN apk add --no-cache libc6-compat openssl
-RUN corepack enable && corepack prepare pnpm@12.26.0 --activate
+RUN if [ -n "$NPM_REGISTRY" ]; then \
+      export npm_config_registry="$NPM_REGISTRY" COREPACK_NPM_REGISTRY="$NPM_REGISTRY"; \
+    fi \
+  && corepack enable && corepack prepare pnpm@12.26.0 --activate
 WORKDIR /app
 
 FROM base AS deps
+ARG NPM_REGISTRY=
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
 COPY prisma ./prisma
-RUN pnpm install --frozen-lockfile
+RUN if [ -n "$NPM_REGISTRY" ]; then \
+      pnpm config set registry "$NPM_REGISTRY"; \
+    fi \
+  && pnpm install --frozen-lockfile
 
 FROM base AS builder
 COPY --from=deps /app/node_modules ./node_modules
@@ -21,9 +27,11 @@ RUN DATABASE_URL="postgresql://build:build@localhost:5432/orbit" pnpm exec prism
 RUN pnpm build
 
 FROM node:22-alpine AS migrator
+ARG NPM_REGISTRY=
 RUN apk add --no-cache libc6-compat openssl
 COPY --from=deps /app/node_modules/prisma/package.json /tmp/prisma-pkg.json
 RUN PRISMA_VER="$(node -p "require('/tmp/prisma-pkg.json').version")" \
+  && if [ -n "$NPM_REGISTRY" ]; then export npm_config_registry="$NPM_REGISTRY"; fi \
   && npm install --prefix /opt/prisma --no-save --no-audit --no-fund "prisma@${PRISMA_VER}" \
   && rm -f /tmp/prisma-pkg.json
 

@@ -11,6 +11,7 @@ export interface ActivityInput {
   targetUserId?: string | null;
   includeAdmins?: boolean;
   revokedTokenId?: string | null;
+  revokedUserId?: string | null;
   disabledUserId?: string | null;
   action: string;
   summary: string;
@@ -53,6 +54,7 @@ export function emitRealtime(
     | "targetUserId"
     | "includeAdmins"
     | "revokedTokenId"
+    | "revokedUserId"
     | "disabledUserId"
     | "summary"
     | "realtimeType"
@@ -66,6 +68,7 @@ export function emitRealtime(
     targetUserId: input.targetUserId ?? null,
     includeAdmins: input.includeAdmins,
     revokedTokenId: input.revokedTokenId ?? null,
+    revokedUserId: input.revokedUserId ?? null,
     disabledUserId: input.disabledUserId ?? null,
     actorName: actor.name,
     actorType: actor.actorType,

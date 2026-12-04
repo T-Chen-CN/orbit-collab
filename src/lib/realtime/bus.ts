@@ -16,6 +16,7 @@ export interface RealtimeEvent {
   targetUserId?: string | null;
   includeAdmins?: boolean;
   revokedTokenId?: string | null;
+  revokedUserId?: string | null;
   disabledUserId?: string | null;
   actorName?: string;
   actorType?: "HUMAN" | "AGENT";
