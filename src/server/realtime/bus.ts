@@ -13,11 +13,13 @@ export interface RealtimeEvent {
     | "PROJECT_UPDATED"
     | "TEAM_UPDATED"
     | "MCP_TOKEN_UPDATED"
-    | "SESSION_REVOKED";
+    | "SESSION_REVOKED"
+    | "SYSTEM_UPDATE_AVAILABLE";
   projectId?: string | null;
   taskId?: string | null;
   targetUserId?: string | null;
   includeAdmins?: boolean;
+  adminOnly?: boolean;
   revokedTokenId?: string | null;
   revokedUserId?: string | null;
   excludeSessionId?: string | null;

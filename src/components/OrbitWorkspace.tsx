@@ -63,6 +63,7 @@ import {
   projectsApi,
   subscribeRealtimeEvents,
   subscribeUnauthorized,
+  systemApi,
   tasksApi,
   usersApi,
 } from "@/client/api";
@@ -72,6 +73,7 @@ import {
   Priority,
   ProjectSummary,
   ProjectWorkspaceData,
+  SystemVersionPayload,
   ToastItem,
   UserSummary,
 } from "@/shared/types/orbit";
@@ -144,6 +146,7 @@ export function OrbitWorkspace() {
   const [authChecked, setAuthChecked] = useState(false);
   const [needsSetup, setNeedsSetup] = useState(false);
   const [appVersion, setAppVersion] = useState<{ version: string; commitSha: string } | null>(null);
+  const [availableUpdateVersion, setAvailableUpdateVersion] = useState<string | null>(null);
   const [currentUser, setCurrentUser] = useState<UserSummary | null>(null);
   const [demoUsers, setDemoUsers] = useState<
     { id: string; email: string; name: string; title: string; avatarColor: string; role: string }[]
@@ -455,6 +458,40 @@ export function OrbitWorkspace() {
     [activeUsers]
   );
 
+  const syncAdminUpdateStatus = useCallback(async () => {
+    if (currentUserRef.current?.role !== "ADMIN") return;
+    try {
+      const info = await systemApi.getVersion({ skipUnauthorizedHook: true });
+      setAppVersion({ version: info.current.version, commitSha: info.current.commitSha });
+      setAvailableUpdateVersion(
+        info.release.status === "update_available" ? info.release.latestVersion : null
+      );
+    } catch {
+      // silent background check for sidebar indicator
+    }
+  }, []);
+
+  const handleSystemVersionChange = useCallback((info: SystemVersionPayload) => {
+    setAppVersion({ version: info.current.version, commitSha: info.current.commitSha });
+    setAvailableUpdateVersion(
+      info.release.status === "update_available" ? info.release.latestVersion : null
+    );
+  }, []);
+
+  // Sync admin release update indicator on login and periodically as a lightweight fallback
+  const currentUserRole = currentUser?.role;
+  useEffect(() => {
+    if (currentUserRole !== "ADMIN") {
+      setAvailableUpdateVersion(null);
+      return;
+    }
+    void syncAdminUpdateStatus();
+    const timer = setInterval(() => {
+      void syncAdminUpdateStatus();
+    }, 30 * 60_000);
+    return () => clearInterval(timer);
+  }, [currentUserRole, syncAdminUpdateStatus]);
+
   // Stable SSE connection per logged-in user
   const userId = currentUser?.id;
   useEffect(() => {
@@ -467,6 +504,7 @@ export function OrbitWorkspace() {
         setSseConnected(true);
         if (reconnected) {
           void refreshAllRef.current();
+          void syncAdminUpdateStatus();
         }
       },
       onRevoked: () => {
@@ -479,6 +517,17 @@ export function OrbitWorkspace() {
       },
       onUpdate: (data) => {
         if (disposed) return;
+        if (data.type === "SYSTEM_UPDATE_AVAILABLE") {
+          void syncAdminUpdateStatus();
+          pushToastRef.current({
+            title: data.summary || "发现 Orbit 新版本可升级",
+            description: "前往「团队与工作流 → 系统版本与安全升级」可一键安全升级。",
+            variant: "success",
+            actionLabel: "前往升级",
+            onAction: () => setActiveTab("settings"),
+          });
+          return;
+        }
         if (data.actorType === "AGENT") {
           pushToastRef.current({
             title: `MCP Agent 实时更新（${data.actorName ?? "Agent"}）`,
@@ -504,7 +553,7 @@ export function OrbitWorkspace() {
       unsubscribe();
       setSseConnected(false);
     };
-  }, [userId, resetWorkspaceState]);
+  }, [userId, resetWorkspaceState, syncAdminUpdateStatus]);
 
   async function handleLogout() {
     try {
@@ -774,7 +823,13 @@ export function OrbitWorkspace() {
           badge: "MCP",
           badgeTone: "bg-subtle text-fg-muted border border-hairline",
         },
-        { id: "settings", label: "团队与工作流", icon: <Settings className="h-[15px] w-[15px]" /> },
+        {
+          id: "settings",
+          label: "团队与工作流",
+          icon: <Settings className="h-[15px] w-[15px]" />,
+          badge: isAdmin && availableUpdateVersion ? `v${availableUpdateVersion}` : undefined,
+          badgeTone: "bg-accent-soft text-accent border border-accent-border",
+        },
       ],
     },
   ];
@@ -792,16 +847,30 @@ export function OrbitWorkspace() {
           <Text as="span" variant="body" className="font-semibold tracking-tight">
             Orbit
           </Text>
-          {appVersion && (
-            <Badge
-              tone="neutral"
-              size="xs"
-              title={`Orbit v${appVersion.version} (${appVersion.commitSha})`}
-              className="font-mono-code"
-            >
-              v{appVersion.version}
-            </Badge>
-          )}
+          {appVersion &&
+            (isAdmin && availableUpdateVersion ? (
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveTab("settings");
+                  if (isMobileDrawer) setMobileNavOpen(false);
+                }}
+                title={`当前 v${appVersion.version}，发现新版本 v${availableUpdateVersion}，点击前往升级`}
+                className="inline-flex items-center gap-1 rounded-pill border border-accent-border bg-accent-soft px-1.5 py-0.5 font-mono-code text-micro font-medium text-accent transition-colors hover:bg-accent/15"
+              >
+                <span className="h-1.5 w-1.5 rounded-pill bg-accent" />
+                <span>v{appVersion.version}</span>
+              </button>
+            ) : (
+              <Badge
+                tone="neutral"
+                size="xs"
+                title={`Orbit v${appVersion.version} (${appVersion.commitSha})`}
+                className="font-mono-code"
+              >
+                v{appVersion.version}
+              </Badge>
+            ))}
         </div>
 
         <IconButton
@@ -1125,6 +1194,7 @@ export function OrbitWorkspace() {
                 users={users}
                 onRefreshAll={refreshAll}
                 onToast={pushToast}
+                onSystemVersionChange={handleSystemVersionChange}
               />
             ) : hasNoProjects ? (
               <div className="flex h-full flex-col items-center justify-center gap-3 p-6 text-center">

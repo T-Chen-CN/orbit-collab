@@ -7,6 +7,9 @@ import {
   ArrowUp,
   Ban,
   Check,
+  CheckCircle2,
+  Circle,
+  Clock,
   Copy,
   Download,
   ExternalLink,
@@ -15,9 +18,11 @@ import {
   Pencil,
   Plus,
   RefreshCw,
+  Rocket,
   RotateCcw,
   Shield,
   Sparkles,
+  Terminal,
   Trash2,
   UserPlus,
   X,
@@ -35,6 +40,7 @@ import {
   Input,
   Modal,
   PageHeader,
+  ProgressBar,
   Select,
   Spinner,
   Text,
@@ -45,6 +51,8 @@ import {
   ProjectWorkspaceData,
   SystemVersionPayload,
   ToastItem,
+  UpdaterJobInfo,
+  UpdaterStatusPayload,
   UserRole,
   UserSummary,
   WorkflowStatusItem,
@@ -52,18 +60,58 @@ import {
 
 type StatusCategory = WorkflowStatusItem["category"];
 
+function formatPollInterval(minutes: number, enabled: boolean): string {
+  if (!enabled || minutes <= 0) return "后台巡检已关闭";
+  if (minutes % 1440 === 0) {
+    const days = minutes / 1440;
+    return days === 1 ? "每天自动巡检" : `每 ${days} 天自动巡检`;
+  }
+  if (minutes % 60 === 0) {
+    return `每 ${minutes / 60} 小时自动巡检`;
+  }
+  return `每 ${minutes} 分钟自动巡检`;
+}
+
+function formatShortTime(iso: string | null | undefined): string | null {
+  if (!iso) return null;
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return null;
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${pad(d.getMonth() + 1)}/${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+function formatLogTime(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "--:--:--";
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+}
+
+function computeJobProgress(job: UpdaterJobInfo): number {
+  if (job.status === "succeeded") return 100;
+  if (!job.steps.length) return job.status === "running" ? 10 : 0;
+  let score = 0;
+  for (const step of job.steps) {
+    if (step.status === "done") score += 1;
+    else if (step.status === "running") score += 0.45;
+  }
+  return Math.min(98, Math.round((score / job.steps.length) * 100));
+}
+
 export function SettingsView({
   workspace,
   currentUser,
   users,
   onRefreshAll,
   onToast,
+  onSystemVersionChange,
 }: {
   workspace: ProjectWorkspaceData | null;
   currentUser: UserSummary;
   users: UserSummary[];
   onRefreshAll: () => Promise<void>;
   onToast: (t: Omit<ToastItem, "id">) => void;
+  onSystemVersionChange?: (info: SystemVersionPayload) => void;
 }) {
   const isAdmin = currentUser.role === "ADMIN";
 
@@ -124,18 +172,32 @@ export function SettingsView({
   const [deleteStatusTarget, setDeleteStatusTarget] = useState<WorkflowStatusItem | null>(null);
   const [deletingStatus, setDeletingStatus] = useState(false);
 
-  // Admin system version & update checker state
+  // Admin system version, polling & one-click upgrade state
   const [versionInfo, setVersionInfo] = useState<SystemVersionPayload | null>(null);
   const [versionError, setVersionError] = useState<string | null>(null);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [copiedCmd, setCopiedCmd] = useState<string | null>(null);
+  const [confirmUpgradeOpen, setConfirmUpgradeOpen] = useState(false);
+  const [confirmRollbackOpen, setConfirmRollbackOpen] = useState(false);
+  const [startingUpgrade, setStartingUpgrade] = useState(false);
+  const [startingRollback, setStartingRollback] = useState(false);
+  const [upgradeJob, setUpgradeJob] = useState<UpdaterJobInfo | null>(null);
+  const [pollingJob, setPollingJob] = useState(false);
+  const [reconnecting, setReconnecting] = useState(false);
+  const [reconnectElapsedSec, setReconnectElapsedSec] = useState(0);
+  const [reconnectTimedOut, setReconnectTimedOut] = useState(false);
+  const [needsPageReload, setNeedsPageReload] = useState(false);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const versionAbortRef = useRef<AbortController | null>(null);
   const versionSeqRef = useRef(0);
+  const logContainerRef = useRef<HTMLDivElement | null>(null);
+  const reconnectStartRef = useRef<number | null>(null);
   const onToastRef = useRef(onToast);
+  const onSystemVersionChangeRef = useRef(onSystemVersionChange);
   useEffect(() => {
     onToastRef.current = onToast;
-  }, [onToast]);
+    onSystemVersionChangeRef.current = onSystemVersionChange;
+  }, [onToast, onSystemVersionChange]);
 
   useEffect(() => {
     return () => {
@@ -163,6 +225,13 @@ export function SettingsView({
         if (seq !== versionSeqRef.current) return;
         setVersionInfo(res);
         setVersionError(null);
+        onSystemVersionChangeRef.current?.(res);
+        if (res.updater.job && res.updater.job.status !== "idle") {
+          setUpgradeJob(res.updater.job);
+          if (res.updater.job.status === "running") {
+            setPollingJob(true);
+          }
+        }
         if (forceRefresh) {
           onToastRef.current({
             title: res.release.message,
@@ -196,6 +265,170 @@ export function SettingsView({
       versionAbortRef.current?.abort();
     };
   }, [isAdmin, loadSystemVersion]);
+
+  // Auto-scroll upgrade log console as new lines arrive
+  const jobLogCount = upgradeJob?.logs.length ?? 0;
+  useEffect(() => {
+    if (jobLogCount > 0 && logContainerRef.current) {
+      logContainerRef.current.scrollTop = logContainerRef.current.scrollHeight;
+    }
+  }, [jobLogCount]);
+
+  // Resilient live progress polling during upgrade/rollback (survives orbit container restart)
+  useEffect(() => {
+    if (!isAdmin || !pollingJob) return;
+    let disposed = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const MAX_RECONNECT_MS = 150_000;
+
+    const scheduleNext = (delayMs: number) => {
+      if (disposed) return;
+      timer = setTimeout(() => {
+        void pollOnce();
+      }, delayMs);
+    };
+
+    const applyUpdaterPayload = (status: UpdaterStatusPayload) => {
+      reconnectStartRef.current = null;
+      setReconnecting(false);
+      setReconnectElapsedSec(0);
+      setReconnectTimedOut(false);
+
+      setVersionInfo((prev) => (prev ? { ...prev, updater: status } : prev));
+      if (status.job) {
+        setUpgradeJob(status.job);
+      }
+
+      const jobStatus = status.job?.status;
+      if (jobStatus === "succeeded") {
+        setPollingJob(false);
+        setNeedsPageReload(true);
+        void loadSystemVersion(false);
+        onToastRef.current({
+          title:
+            status.job?.type === "rollback"
+              ? `回滚完成：已恢复至 ${status.job?.targetVersion ?? "上一版本"}`
+              : `升级成功！Orbit 已运行 v${status.job?.targetVersion ?? ""}`,
+          description: "建议点击「立即刷新界面」加载新版前端资源。",
+          variant: "success",
+        });
+        return;
+      }
+
+      if (jobStatus === "failed") {
+        setPollingJob(false);
+        void loadSystemVersion(false);
+        onToastRef.current({
+          title:
+            status.job?.type === "rollback"
+              ? "系统回滚失败"
+              : status.job?.autoRolledBack
+                ? "升级失败，已自动回滚至原版本"
+                : "系统升级失败",
+          description: status.job?.error ?? undefined,
+          variant: "error",
+        });
+        return;
+      }
+
+      if (jobStatus === "idle") {
+        setPollingJob(false);
+        void loadSystemVersion(false);
+        return;
+      }
+
+      scheduleNext(1800);
+    };
+
+    const pollOnce = async () => {
+      if (disposed) return;
+      try {
+        const status = await systemApi.getUpgradeStatus({
+          timeoutMs: 5_000,
+          skipUnauthorizedHook: true,
+        });
+        if (disposed) return;
+
+        // If updater became transiently unavailable during container cutover, keep waiting
+        if (!status.available) {
+          throw new Error(status.reason || "updater unavailable");
+        }
+        applyUpdaterPayload(status);
+      } catch {
+        if (disposed) return;
+        const now = Date.now();
+        if (reconnectStartRef.current === null) {
+          reconnectStartRef.current = now;
+        }
+        const elapsed = now - reconnectStartRef.current;
+        setReconnecting(true);
+        setReconnectElapsedSec(Math.max(1, Math.round(elapsed / 1000)));
+        if (elapsed >= MAX_RECONNECT_MS) {
+          setReconnectTimedOut(true);
+          setPollingJob(false);
+          return;
+        }
+        scheduleNext(2000);
+      }
+    };
+
+    scheduleNext(1200);
+
+    return () => {
+      disposed = true;
+      if (timer) clearTimeout(timer);
+    };
+  }, [isAdmin, pollingJob, loadSystemVersion]);
+
+  async function handleConfirmOneClickUpgrade() {
+    const targetVersion = versionInfo?.release.latestVersion;
+    if (!targetVersion) return;
+    setStartingUpgrade(true);
+    try {
+      const res = await systemApi.triggerUpgrade(targetVersion);
+      setConfirmUpgradeOpen(false);
+      setNeedsPageReload(false);
+      setReconnectTimedOut(false);
+      setUpgradeJob(res.job);
+      setPollingJob(true);
+      onToast({
+        title: `已开始一键升级至 v${targetVersion}`,
+        description: "系统将自动拉取镜像、备份数据库并平滑切换容器。",
+        variant: "default",
+      });
+    } catch (err) {
+      onToast({
+        title: err instanceof Error ? err.message : "启动一键升级失败",
+        variant: "error",
+      });
+    } finally {
+      setStartingUpgrade(false);
+    }
+  }
+
+  async function handleConfirmOneClickRollback() {
+    setStartingRollback(true);
+    try {
+      const res = await systemApi.triggerRollback();
+      setConfirmRollbackOpen(false);
+      setNeedsPageReload(false);
+      setReconnectTimedOut(false);
+      setUpgradeJob(res.job);
+      setPollingJob(true);
+      onToast({
+        title: "已开始一键回滚至上一版本",
+        description: "容器切换期间服务将短暂中断数秒。",
+        variant: "warning",
+      });
+    } catch (err) {
+      onToast({
+        title: err instanceof Error ? err.message : "启动一键回滚失败",
+        variant: "error",
+      });
+    } finally {
+      setStartingRollback(false);
+    }
+  }
 
   async function copyUpgradeCommand(key: string, text: string) {
     try {
@@ -863,21 +1096,36 @@ export function SettingsView({
             <div>
               <h3 className="flex items-center gap-2 text-label font-semibold text-fg">
                 <Download className="h-4 w-4 text-fg-muted" />
-                系统版本与安全升级
+                系统版本与一键安全升级
               </h3>
               <Text variant="caption" tone="secondary" className="mt-0.5">
-                查看当前运行版本、检测 GitHub Releases 新版本，并通过宿主机脚本完成自动备份与可回滚升级。
+                后台定时轮询 GitHub Releases 正式版本，支持面板一键拉取镜像、自动备份数据库、平滑替换与失败自动回滚。
               </Text>
             </div>
-            <Button
-              variant="secondary"
-              size="sm"
-              disabled={checkingUpdate}
-              onClick={() => void loadSystemVersion(true)}
-            >
-              <RefreshCw className={cn("h-3.5 w-3.5", checkingUpdate && "animate-spin")} />
-              <span>{checkingUpdate ? "正在检查..." : "检查新版本"}</span>
-            </Button>
+            <div className="flex flex-wrap items-center gap-2">
+              <Button
+                variant="secondary"
+                size="sm"
+                disabled={checkingUpdate || pollingJob}
+                onClick={() => void loadSystemVersion(true)}
+              >
+                <RefreshCw className={cn("h-3.5 w-3.5", checkingUpdate && "animate-spin")} />
+                <span>{checkingUpdate ? "正在检查..." : "立即检查新版本"}</span>
+              </Button>
+              {versionInfo?.updater.available &&
+                versionInfo.release.status === "update_available" &&
+                versionInfo.release.latestVersion &&
+                !pollingJob && (
+                  <Button
+                    variant="primary"
+                    size="sm"
+                    onClick={() => setConfirmUpgradeOpen(true)}
+                  >
+                    <Rocket className="h-3.5 w-3.5" />
+                    <span>一键升级至 v{versionInfo.release.latestVersion}</span>
+                  </Button>
+                )}
+            </div>
           </div>
 
           {versionInfo ? (
@@ -893,22 +1141,27 @@ export function SettingsView({
                       {versionInfo.current.commitSha}
                     </Badge>
                   </div>
+                  {versionInfo.current.buildTime && (
+                    <Text variant="micro" tone="muted" className="mt-1 font-mono-code">
+                      构建于 {versionInfo.current.buildTime}
+                    </Text>
+                  )}
                 </div>
 
                 <div className="p-3.5">
                   <Text variant="caption" tone="muted">
-                    版本状态
+                    Release 版本状态
                   </Text>
                   <div className="mt-1 flex items-center gap-1.5 text-caption font-medium">
                     {versionInfo.release.status === "update_available" ? (
                       <span className="inline-flex items-center gap-1 text-accent">
                         <Sparkles className="h-3.5 w-3.5" />
-                        可升级至 v{versionInfo.release.latestVersion}
+                        发现新版本 v{versionInfo.release.latestVersion}
                       </span>
                     ) : versionInfo.release.status === "up_to_date" ? (
                       <span className="inline-flex items-center gap-1 text-success">
                         <Check className="h-3.5 w-3.5" />
-                        已是最新版本
+                        已是最新正式版本
                       </span>
                     ) : (
                       <Text as="span" variant="caption" tone="secondary">
@@ -920,26 +1173,45 @@ export function SettingsView({
                       </Text>
                     )}
                   </div>
-                </div>
-
-                <div className="p-3.5">
-                  <Text variant="caption" tone="muted">
-                    开源仓库
-                  </Text>
-                  <div className="mt-1 flex items-center gap-2">
+                  <div className="mt-1 flex items-center gap-1.5">
                     <a
                       href={versionInfo.release.releaseUrl ?? `${versionInfo.current.repoUrl}/releases`}
                       target="_blank"
                       rel="noopener noreferrer"
-                      className="inline-flex items-center gap-1 font-mono-code text-caption text-accent hover:underline"
+                      className="inline-flex items-center gap-1 font-mono-code text-micro text-accent hover:underline"
                     >
                       {versionInfo.current.repo}
                       <ExternalLink className="h-3 w-3" />
                     </a>
                   </div>
                 </div>
+
+                <div className="p-3.5">
+                  <Text variant="caption" tone="muted">
+                    定时轮询与更新服务
+                  </Text>
+                  <div className="mt-1 flex items-center gap-1.5 font-medium text-fg">
+                    <Clock className="h-3.5 w-3.5 text-fg-muted" />
+                    <span>
+                      {formatPollInterval(
+                        versionInfo.polling.intervalMinutes,
+                        versionInfo.polling.enabled
+                      )}
+                    </span>
+                  </div>
+                  <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-micro text-fg-muted">
+                    {formatShortTime(versionInfo.polling.lastCheckedAt) && (
+                      <span>上次 {formatShortTime(versionInfo.polling.lastCheckedAt)}</span>
+                    )}
+                    {versionInfo.polling.enabled &&
+                      formatShortTime(versionInfo.polling.nextCheckAt) && (
+                        <span>· 下次 {formatShortTime(versionInfo.polling.nextCheckAt)}</span>
+                      )}
+                  </div>
+                </div>
               </div>
 
+              {/* Release summary & changelog */}
               <div
                 className={cn(
                   "relative overflow-hidden rounded-card border px-4 py-2.5 pl-5 text-caption",
@@ -962,9 +1234,9 @@ export function SettingsView({
                 />
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="font-medium">{versionInfo.release.message}</span>
-                  {versionInfo.current.buildTime && (
+                  {versionInfo.release.publishedAt && (
                     <Text as="span" variant="micro" tone="muted" className="font-mono-code">
-                      构建于 {versionInfo.current.buildTime}
+                      发布于 {formatShortTime(versionInfo.release.publishedAt)}
                     </Text>
                   )}
                 </div>
@@ -976,63 +1248,349 @@ export function SettingsView({
                   )}
               </div>
 
-              <div className="rounded-card border border-hairline bg-sidebar p-3.5">
+              {/* Built-in Isolated Updater Control & Live Progress Panel */}
+              <div className="rounded-card border border-hairline bg-sidebar p-3.5 space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <Text as="span" variant="caption" className="font-medium">
-                    服务器一键安全升级命令（自动备份数据库并保留上一版镜像）
-                  </Text>
-                  <div className="flex items-center gap-1.5">
-                    {(() => {
-                      const targetTag =
-                        versionInfo.release.status === "update_available" &&
-                        versionInfo.release.latestVersion
-                          ? ` v${versionInfo.release.latestVersion}`
-                          : "";
-                      const upgradeCmd = `./deploy/upgrade.sh${targetTag}`;
-                      const rollbackCmd = `./deploy/upgrade.sh --rollback`;
-                      return (
-                        <>
-                          <Button
-                            variant="secondary"
-                            size="xs"
-                            className="h-6 border-hairline px-2"
-                            onClick={() => void copyUpgradeCommand("upgrade", upgradeCmd)}
-                          >
-                            {copiedCmd === "upgrade" ? (
-                              <Check className="h-3 w-3 text-success" />
-                            ) : (
-                              <Copy className="h-3 w-3" />
-                            )}
-                            <span>复制升级</span>
-                          </Button>
-                          <Button
-                            variant="secondary"
-                            size="xs"
-                            className="h-6 border-hairline px-2"
-                            onClick={() => void copyUpgradeCommand("rollback", rollbackCmd)}
-                          >
-                            {copiedCmd === "rollback" ? (
-                              <Check className="h-3 w-3 text-success" />
-                            ) : (
-                              <RotateCcw className="h-3 w-3" />
-                            )}
-                            <span>复制回滚</span>
-                          </Button>
-                        </>
-                      );
-                    })()}
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Text as="span" variant="caption" className="font-semibold text-fg">
+                      内置隔离更新服务
+                    </Text>
+                    {pollingJob || upgradeJob?.status === "running" ? (
+                      <Badge tone="accent" size="xs">
+                        {reconnecting ? "容器切换重连中..." : "正在执行更新"}
+                      </Badge>
+                    ) : versionInfo.updater.available ? (
+                      <Badge tone="success" size="xs">
+                        已就绪
+                      </Badge>
+                    ) : (
+                      <Badge tone="neutral" size="xs">
+                        未连接
+                      </Badge>
+                    )}
+                    {versionInfo.updater.imageRepo && (
+                      <Text as="span" variant="micro" tone="muted" className="font-mono-code">
+                        {versionInfo.updater.imageRepo}
+                      </Text>
+                    )}
                   </div>
+
+                  {versionInfo.updater.available && !pollingJob && (
+                    <div className="flex flex-wrap items-center gap-2">
+                      {versionInfo.updater.rollback.available &&
+                        versionInfo.updater.rollback.previousVersion &&
+                        versionInfo.updater.rollback.previousVersion !==
+                          versionInfo.current.version && (
+                          <Button
+                            variant="secondary"
+                            size="xs"
+                            onClick={() => setConfirmRollbackOpen(true)}
+                          >
+                            <RotateCcw className="h-3 w-3" />
+                            <span>
+                              一键回滚至 v{versionInfo.updater.rollback.previousVersion}
+                            </span>
+                          </Button>
+                        )}
+                      {versionInfo.release.status === "update_available" &&
+                        versionInfo.release.latestVersion && (
+                          <Button
+                            variant="primary"
+                            size="xs"
+                            onClick={() => setConfirmUpgradeOpen(true)}
+                          >
+                            <Rocket className="h-3 w-3" />
+                            <span>一键升级至 v{versionInfo.release.latestVersion}</span>
+                          </Button>
+                        )}
+                    </div>
+                  )}
                 </div>
-                <pre className="mt-2 overflow-x-auto rounded-control border border-hairline bg-surface px-3 py-2 font-mono-code text-caption text-fg">
-                  {versionInfo.release.status === "update_available" &&
-                  versionInfo.release.latestVersion
-                    ? `./deploy/upgrade.sh v${versionInfo.release.latestVersion}`
-                    : "./deploy/upgrade.sh"}
-                </pre>
-                <Text variant="caption" tone="muted" className="mt-1.5">
-                  出于容器安全最小权限原则，Web 容器不挂载宿主机 docker.sock；在宿主机部署目录执行脚本即可完成自动备份、滚动更新与健康检查。
-                </Text>
+
+                {!versionInfo.updater.available && !pollingJob && !upgradeJob && (
+                  <Text variant="caption" tone="muted">
+                    {versionInfo.updater.reason ||
+                      "当前未检测到内置 updater 容器（本地开发模式或仅手动部署模式）。生产环境使用 docker-compose.prod.yml 启动后即可在网页端一键升级。"}
+                  </Text>
+                )}
+
+                {versionInfo.updater.available &&
+                  !pollingJob &&
+                  (!upgradeJob || upgradeJob.status === "idle") && (
+                    <Text variant="caption" tone="muted">
+                      安全隔离架构：Web 容器零宿主机 Docker 权限，升级由内网隔离的{" "}
+                      <span className="font-mono-code text-fg-secondary">updater</span>{" "}
+                      容器拉取 GHCR 正式发布镜像并自动完成数据库备份、校验、容器替换与失败自动回滚。
+                    </Text>
+                  )}
+
+                {/* Reconnect Notice during Container Cutover */}
+                {reconnecting && (
+                  <Alert
+                    tone="warning"
+                    icon={<Spinner size="xs" className="text-warning" />}
+                    title={`正在切换新版本容器并执行数据库迁移，等待服务恢复（已等待 ${reconnectElapsedSec} 秒）...`}
+                  >
+                    容器切换期间短时断开属于正常现象，请勿关闭页面，服务就绪后将自动续接进度。
+                  </Alert>
+                )}
+
+                {reconnectTimedOut && (
+                  <Alert
+                    tone="danger"
+                    icon={<AlertCircle className="h-4 w-4" />}
+                    title="等待新容器恢复超时"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span>
+                        服务未在预期时间内重新响应，请点击重试检查状态，或在服务器查看{" "}
+                        <span className="font-mono-code">docker compose logs orbit updater</span>。
+                      </span>
+                      <Button
+                        variant="secondary"
+                        size="xs"
+                        onClick={() => {
+                          setReconnectTimedOut(false);
+                          reconnectStartRef.current = null;
+                          setPollingJob(true);
+                        }}
+                      >
+                        重新连接检查
+                      </Button>
+                    </div>
+                  </Alert>
+                )}
+
+                {/* Active or Latest Job Stepper & Live Logs */}
+                {upgradeJob && upgradeJob.status !== "idle" && (
+                  <div className="space-y-3 rounded-card border border-hairline bg-surface p-3.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <Text as="span" variant="label" className="font-semibold text-fg">
+                          {upgradeJob.type === "rollback" ? "回滚任务" : "升级任务"}：
+                          {upgradeJob.fromVersion ? `v${upgradeJob.fromVersion} → ` : ""}
+                          {upgradeJob.targetVersion ? `v${upgradeJob.targetVersion}` : ""}
+                        </Text>
+                        <Badge
+                          tone={
+                            upgradeJob.status === "succeeded"
+                              ? "success"
+                              : upgradeJob.status === "failed"
+                                ? "danger"
+                                : "accent"
+                          }
+                          size="xs"
+                        >
+                          {upgradeJob.status === "succeeded"
+                            ? "已完成"
+                            : upgradeJob.status === "failed"
+                              ? upgradeJob.autoRolledBack
+                                ? "失败（已自动回滚）"
+                                : "失败"
+                              : `执行中 (${upgradeJob.currentStep}/${upgradeJob.totalSteps})`}
+                        </Badge>
+                      </div>
+                      {upgradeJob.startedAt && (
+                        <Text as="span" variant="micro" tone="muted" className="font-mono-code">
+                          开始于 {formatShortTime(upgradeJob.startedAt)}
+                        </Text>
+                      )}
+                    </div>
+
+                    <ProgressBar
+                      percent={computeJobProgress(upgradeJob)}
+                      color={
+                        upgradeJob.status === "failed"
+                          ? "var(--status-danger-solid)"
+                          : undefined
+                      }
+                      height="h-1.5"
+                      ariaLabel="系统升级进度"
+                    />
+
+                    {upgradeJob.steps.length > 0 && (
+                      <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2 lg:grid-cols-5">
+                        {upgradeJob.steps.map((step, idx) => (
+                          <div
+                            key={step.key}
+                            className={cn(
+                              "flex items-center gap-1.5 rounded-control border px-2.5 py-1.5 text-micro",
+                              step.status === "done"
+                                ? "border-success-border bg-success-soft text-fg"
+                                : step.status === "running"
+                                  ? "border-accent-border bg-accent-soft font-medium text-fg"
+                                  : step.status === "failed"
+                                    ? "border-danger-border bg-danger-soft text-danger"
+                                    : "border-hairline bg-sidebar text-fg-muted"
+                            )}
+                          >
+                            {step.status === "done" ? (
+                              <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-success" />
+                            ) : step.status === "running" ? (
+                              <Spinner size="xs" className="shrink-0 text-accent" />
+                            ) : step.status === "failed" ? (
+                              <AlertCircle className="h-3.5 w-3.5 shrink-0 text-danger" />
+                            ) : (
+                              <Circle className="h-3 w-3 shrink-0 text-fg-muted" />
+                            )}
+                            <span className="truncate" title={`${idx + 1}. ${step.label}`}>
+                              {idx + 1}. {step.label}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+
+                    {upgradeJob.status === "succeeded" && (
+                      <Alert
+                        tone="success"
+                        icon={<CheckCircle2 className="h-4 w-4" />}
+                        title={
+                          upgradeJob.type === "rollback"
+                            ? `回滚完成！当前服务已恢复至 v${upgradeJob.targetVersion ?? versionInfo.current.version}`
+                            : `升级成功！Orbit 已切换至 v${upgradeJob.targetVersion ?? versionInfo.current.version}`
+                        }
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span>
+                            {needsPageReload
+                              ? "请刷新当前页面以加载新版本的前端资源。"
+                              : "服务健康检查已全部通过，升级前数据库备份已保存在更新器持久卷中。"}
+                          </span>
+                          <Button
+                            variant="primary"
+                            size="xs"
+                            onClick={() => window.location.reload()}
+                          >
+                            <RefreshCw className="h-3 w-3" />
+                            <span>立即刷新界面</span>
+                          </Button>
+                        </div>
+                      </Alert>
+                    )}
+
+                    {upgradeJob.status === "failed" && upgradeJob.error && (
+                      <Alert
+                        tone="danger"
+                        icon={<AlertCircle className="h-4 w-4" />}
+                        title={
+                          upgradeJob.autoRolledBack
+                            ? "新版本启动异常，系统已自动回滚至原健康版本"
+                            : "升级任务执行失败"
+                        }
+                      >
+                        <span>{upgradeJob.error}</span>
+                      </Alert>
+                    )}
+
+                    {upgradeJob.logs.length > 0 && (
+                      <div className="space-y-1">
+                        <div className="flex items-center gap-1.5 text-micro font-medium text-fg-muted">
+                          <Terminal className="h-3 w-3" />
+                          <span>执行日志</span>
+                        </div>
+                        <div
+                          ref={logContainerRef}
+                          className="max-h-48 overflow-auto rounded-control border border-hairline bg-sidebar p-2.5 font-mono-code text-micro leading-relaxed"
+                        >
+                          {upgradeJob.logs.map((entry, idx) => (
+                            <div
+                              key={`${entry.at}-${idx}`}
+                              className={cn(
+                                "whitespace-pre-wrap break-words",
+                                entry.level === "error"
+                                  ? "text-danger"
+                                  : entry.level === "warning"
+                                    ? "text-warning"
+                                    : entry.level === "success"
+                                      ? "text-success"
+                                      : "text-fg-secondary"
+                              )}
+                            >
+                              <span className="mr-2 select-none text-fg-muted">
+                                [{formatLogTime(entry.at)}]
+                              </span>
+                              <span>{entry.message}</span>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
               </div>
+
+              {/* CLI Fallback Upgrade Helper (always open when updater unavailable, collapsible when updater ready) */}
+              {(() => {
+                const targetTag =
+                  versionInfo.release.status === "update_available" &&
+                  versionInfo.release.latestVersion
+                    ? ` v${versionInfo.release.latestVersion}`
+                    : "";
+                const upgradeCmd = `./deploy/upgrade.sh${targetTag}`;
+                const rollbackCmd = `./deploy/upgrade.sh --rollback`;
+
+                const cliContent = (
+                  <div className="space-y-2 pt-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <Text as="span" variant="caption" tone="secondary">
+                        如需同步更新宿主机 Caddyfile / docker-compose.prod.yml 或在未启用 updater 的环境升级，可执行宿主机脚本：
+                      </Text>
+                      <div className="flex items-center gap-1.5">
+                        <Button
+                          variant="secondary"
+                          size="xs"
+                          className="h-6 border-hairline px-2"
+                          onClick={() => void copyUpgradeCommand("upgrade", upgradeCmd)}
+                        >
+                          {copiedCmd === "upgrade" ? (
+                            <Check className="h-3 w-3 text-success" />
+                          ) : (
+                            <Copy className="h-3 w-3" />
+                          )}
+                          <span>复制升级</span>
+                        </Button>
+                        <Button
+                          variant="secondary"
+                          size="xs"
+                          className="h-6 border-hairline px-2"
+                          onClick={() => void copyUpgradeCommand("rollback", rollbackCmd)}
+                        >
+                          {copiedCmd === "rollback" ? (
+                            <Check className="h-3 w-3 text-success" />
+                          ) : (
+                            <RotateCcw className="h-3 w-3" />
+                          )}
+                          <span>复制回滚</span>
+                        </Button>
+                      </div>
+                    </div>
+                    <pre className="overflow-x-auto rounded-control border border-hairline bg-surface px-3 py-2 font-mono-code text-caption text-fg">
+                      {upgradeCmd}
+                    </pre>
+                  </div>
+                );
+
+                if (versionInfo.updater.available) {
+                  return (
+                    <details className="rounded-card border border-hairline bg-sidebar px-3.5 py-2.5">
+                      <summary className="cursor-pointer select-none text-caption font-medium text-fg-secondary hover:text-fg">
+                        宿主机命令行备选升级方式（./deploy/upgrade.sh）
+                      </summary>
+                      {cliContent}
+                    </details>
+                  );
+                }
+
+                return (
+                  <div className="rounded-card border border-hairline bg-sidebar p-3.5">
+                    <Text as="span" variant="caption" className="font-medium text-fg">
+                      宿主机命令行安全升级脚本（自动备份数据库并保留上一版镜像）
+                    </Text>
+                    {cliContent}
+                  </div>
+                );
+              })()}
             </div>
           ) : versionError ? (
             <Alert
@@ -1121,6 +1679,82 @@ export function SettingsView({
         title={`确认删除状态列「${deleteStatusTarget?.name ?? ""}」`}
         description="若该状态列下无任务，删除后会自动清理关联的 Git 流转规则引用。"
         confirmLabel="确认删除"
+        variant="danger"
+      />
+
+      {/* One-Click Upgrade Confirmation Modal */}
+      <Modal
+        open={confirmUpgradeOpen}
+        onClose={() => {
+          if (!startingUpgrade) setConfirmUpgradeOpen(false);
+        }}
+        closable={!startingUpgrade}
+        title={`确认一键升级至 v${versionInfo?.release.latestVersion ?? ""}`}
+        subtitle="由内网隔离更新服务自动执行备份、切换与健康校验，失败将自动回滚。"
+        maxWidth="max-w-md"
+      >
+        <div className="space-y-3.5 text-caption">
+          <div className="rounded-card border border-hairline bg-sidebar p-3 space-y-1.5">
+            <div className="flex items-center justify-between">
+              <Text as="span" variant="caption" tone="muted">
+                版本变更
+              </Text>
+              <span className="font-mono-code font-semibold text-fg">
+                v{versionInfo?.current.version} → v{versionInfo?.release.latestVersion}
+              </span>
+            </div>
+            {versionInfo?.updater.imageRepo && versionInfo.release.latestVersion && (
+              <div className="flex items-center justify-between gap-2">
+                <Text as="span" variant="caption" tone="muted" className="shrink-0">
+                  目标镜像
+                </Text>
+                <span className="truncate font-mono-code text-micro text-fg-secondary">
+                  {versionInfo.updater.imageRepo}:{versionInfo.release.latestVersion}
+                </span>
+              </div>
+            )}
+          </div>
+
+          <ul className="space-y-1 text-caption text-fg-secondary">
+            <li>1. 先拉取 GHCR 预构建镜像，期间不影响团队正常访问。</li>
+            <li>2. 容器切换前强制执行 PostgreSQL 逻辑备份与归档校验，并保存回滚镜像快照。</li>
+            <li>3. 容器切换与数据库迁移约中断 5~15 秒，页面将自动等待并重连。</li>
+            <li>4. 若新版本健康检查失败，更新服务会自动恢复原容器运行。</li>
+          </ul>
+
+          <div className="flex justify-end gap-2 border-t border-hairline pt-3.5">
+            <Button
+              variant="secondary"
+              size="sm"
+              disabled={startingUpgrade}
+              onClick={() => setConfirmUpgradeOpen(false)}
+            >
+              取消
+            </Button>
+            <Button
+              variant="primary"
+              size="sm"
+              loading={startingUpgrade}
+              onClick={() => void handleConfirmOneClickUpgrade()}
+            >
+              {!startingUpgrade && <Rocket className="h-3.5 w-3.5" />}
+              <span>{startingUpgrade ? "正在启动..." : "确认立即升级"}</span>
+            </Button>
+          </div>
+        </div>
+      </Modal>
+
+      {/* One-Click Rollback Confirmation Modal */}
+      <ConfirmDialog
+        open={confirmRollbackOpen}
+        onClose={() => {
+          if (!startingRollback) setConfirmRollbackOpen(false);
+        }}
+        onConfirm={handleConfirmOneClickRollback}
+        loading={startingRollback}
+        title={`确认一键回滚至 v${versionInfo?.updater.rollback.previousVersion ?? "上一版本"}`}
+        description="系统将切回上一健康版本的容器镜像并执行健康校验（容器切换约中断数秒）。此操作不会覆盖当前数据库中的新增业务数据；升级前数据库归档仍保留在更新器数据卷中。"
+        confirmLabel="确认立即回滚"
         variant="danger"
       />
     </FadeIn>

@@ -28,6 +28,7 @@ services:
       retries: 5
 
   orbit:
+    image: ${ORBIT_IMAGE:-orbit-orbit:latest}
     build:
       context: .
       dockerfile: Dockerfile
@@ -74,11 +75,20 @@ services:
       ORBIT_OAUTH_EXTRA_SCHEMES: ${ORBIT_OAUTH_EXTRA_SCHEMES:-}
       ORBIT_OAUTH_ALLOWED_REDIRECT_HOSTS: ${ORBIT_OAUTH_ALLOWED_REDIRECT_HOSTS:-}
       ORBIT_MCP_ALLOWED_ORIGINS: ${ORBIT_MCP_ALLOWED_ORIGINS:-}
+      ORBIT_GITHUB_REPO: ${ORBIT_GITHUB_REPO:-T-Chen-CN/orbit-collab}
+      ORBIT_GITHUB_TOKEN: ${ORBIT_GITHUB_TOKEN:-}
+      ORBIT_UPDATE_CHECK_INTERVAL_MINUTES: ${ORBIT_UPDATE_CHECK_INTERVAL_MINUTES:-360}
+      ORBIT_UPDATER_URL: ${ORBIT_UPDATER_URL:-http://updater:9090}
+      ORBIT_UPDATER_TOKEN: ${ORBIT_UPDATER_TOKEN:-}
+      ORBIT_UPDATER_TOKEN_FILE: /run/orbit-updater-auth/token
+    volumes:
+      - orbit_updater_auth:/run/orbit-updater-auth:ro
     expose:
       - "3000"
     networks:
       - frontend
       - backend
+      - updater
       # Kept on default alongside frontend/backend so single-service (--no-deps) upgrades from
       # pre-network-split deployments keep reaching legacy postgres/caddy until stack reconciliation.
       - default
@@ -127,12 +137,63 @@ services:
       start_period: 15s
       retries: 3
 
+  updater:
+    build:
+      context: ./deploy/updater
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    init: true
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 256m
+    pids_limit: 128
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    environment:
+      UPDATER_PORT: "9090"
+      ORBIT_COMPOSE_PROJECT: orbit
+      ORBIT_SERVICE_NAME: orbit
+      ORBIT_DB_SERVICE_NAME: postgres
+      ORBIT_INTERNAL_PORT: "3000"
+      POSTGRES_USER: orbit
+      POSTGRES_DB: orbit
+      ORBIT_GITHUB_REPO: ${ORBIT_GITHUB_REPO:-T-Chen-CN/orbit-collab}
+      ORBIT_IMAGE_REPO: ${ORBIT_IMAGE_REPO:-}
+      ORBIT_UPDATER_TOKEN: ${ORBIT_UPDATER_TOKEN:-}
+      ORBIT_UPDATER_TOKEN_FILE: /run/orbit-updater-auth/token
+      ORBIT_UPDATER_DATA_DIR: /data
+      ORBIT_KEEP_BACKUPS: ${ORBIT_KEEP_BACKUPS:-10}
+      ORBIT_KEEP_ROLLBACK_TAGS: ${ORBIT_KEEP_ROLLBACK_TAGS:-3}
+      ORBIT_HEALTH_TIMEOUT_MS: ${ORBIT_HEALTH_TIMEOUT_MS:-90000}
+      ORBIT_REGISTRY_USERNAME: ${ORBIT_REGISTRY_USERNAME:-}
+      ORBIT_REGISTRY_TOKEN: ${ORBIT_REGISTRY_TOKEN:-}
+      ORBIT_GITHUB_TOKEN: ${ORBIT_GITHUB_TOKEN:-}
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - orbit_updater_data:/data
+      - orbit_updater_auth:/run/orbit-updater-auth
+    networks:
+      - updater
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -T 4 -O /dev/null http://127.0.0.1:9090/health || exit 1"]
+      interval: 30s
+      timeout: 5s
+      start_period: 10s
+      retries: 3
+
 networks:
   frontend:
   backend:
+    internal: true
+  updater:
     internal: true
 
 volumes:
   orbit_pgdata:
   caddy_data:
   caddy_config:
+  orbit_updater_data:
+  orbit_updater_auth:

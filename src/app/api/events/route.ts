@@ -112,6 +112,11 @@ export async function GET(request: Request) {
             return;
           }
 
+          // Admin-only system events (e.g., SYSTEM_UPDATE_AVAILABLE) must ONLY reach HUMAN ADMIN sessions
+          if (evt.adminOnly && (actor.role !== "ADMIN" || actor.actorType !== "HUMAN")) {
+            return;
+          }
+
           // User-scoped events (e.g., MCP_TOKEN_UPDATED) must NEVER leak to other users or to AGENT tokens
           if (evt.targetUserId) {
             const isTargetHuman =

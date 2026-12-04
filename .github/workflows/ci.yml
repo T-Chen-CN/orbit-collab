@@ -91,7 +91,12 @@ jobs:
         run: |
           sh -n deploy/docker-entrypoint.sh
           bash -n deploy/upgrade.sh
+          node --check deploy/updater/docker-client.mjs
+          node --check deploy/updater/updater-core.mjs
+          node --check deploy/updater/server.mjs
           docker compose -f docker-compose.prod.yml config -q
 
-      - name: Smoke-build production Docker image
-        run: docker build --target runner -t orbit-ci:smoke .
+      - name: Smoke-build production Docker images
+        run: |
+          docker build --target runner -t orbit-ci:smoke .
+          docker build -t orbit-updater-ci:smoke ./deploy/updater

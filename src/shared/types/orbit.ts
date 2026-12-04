@@ -476,6 +476,60 @@ export interface GitIntegrationPayload {
   }[];
 }
 
+export interface ReleasePollingInfo {
+  enabled: boolean;
+  intervalMinutes: number;
+  lastCheckedAt: string | null;
+  nextCheckAt: string | null;
+}
+
+export interface UpdaterStepInfo {
+  key: string;
+  label: string;
+  status: "pending" | "running" | "done" | "failed";
+}
+
+export interface UpdaterLogEntry {
+  at: string;
+  level: "info" | "warning" | "error" | "success";
+  message: string;
+}
+
+export interface UpdaterJobInfo {
+  id: string | null;
+  type: "upgrade" | "rollback" | null;
+  status: "idle" | "running" | "succeeded" | "failed";
+  fromVersion: string | null;
+  targetVersion: string | null;
+  imageRef: string | null;
+  initiatedBy: string | null;
+  startedAt: string | null;
+  finishedAt: string | null;
+  currentStep: number;
+  totalSteps: number;
+  steps: UpdaterStepInfo[];
+  logs: UpdaterLogEntry[];
+  error: string | null;
+  autoRolledBack: boolean;
+  backupPath: string | null;
+}
+
+export interface UpdaterRollbackInfo {
+  available: boolean;
+  previousVersion: string | null;
+  savedAt: string | null;
+  lastBackupPath: string | null;
+}
+
+export interface UpdaterStatusPayload {
+  available: boolean;
+  configured: boolean;
+  reason?: string | null;
+  imageRepo: string | null;
+  job: UpdaterJobInfo | null;
+  rollback: UpdaterRollbackInfo;
+}
+
 export interface SystemVersionPayload {
   current: {
     version: string;
@@ -495,6 +549,8 @@ export interface SystemVersionPayload {
     publishedAt: string | null;
     message: string;
   };
+  polling: ReleasePollingInfo;
+  updater: UpdaterStatusPayload;
 }
 
 export interface RealtimeUpdatePayload {

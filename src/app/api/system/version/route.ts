@@ -4,7 +4,13 @@ import { requireActor } from "@/server/auth/session";
 import { PermissionError } from "@/server/auth/types";
 import { handleApiError } from "@/server/http";
 import { enforceRateLimit } from "@/server/security/rate-limit";
-import { checkLatestRelease, getAppVersionInfo } from "@/server/version";
+import { getUpdaterStatus } from "@/server/updater";
+import {
+  checkLatestRelease,
+  getAppVersionInfo,
+  getReleasePollingInfo,
+  startReleasePoller,
+} from "@/server/version";
 
 export const dynamic = "force-dynamic";
 
@@ -22,11 +28,19 @@ export async function GET(request: Request) {
       enforceRateLimit(request, "system-version-refresh", 10, 60_000);
     }
 
+    if (!process.env.VITEST) {
+      startReleasePoller();
+    }
+
     const current = getAppVersionInfo();
-    const release = await checkLatestRelease({ forceRefresh });
+    const [release, updater] = await Promise.all([
+      checkLatestRelease({ forceRefresh }),
+      getUpdaterStatus(),
+    ]);
+    const polling = getReleasePollingInfo();
 
     return NextResponse.json(
-      { current, release },
+      { current, release, polling, updater },
       { headers: { "Cache-Control": "no-store" } }
     );
   } catch (err) {
