@@ -4,10 +4,11 @@ RUN apk add --no-cache libc6-compat openssl
 WORKDIR /app
 COPY package.json ./
 RUN if [ -n "$NPM_REGISTRY" ]; then \
-      export npm_config_registry="$NPM_REGISTRY" COREPACK_NPM_REGISTRY="$NPM_REGISTRY"; \
+      export npm_config_registry="$NPM_REGISTRY"; \
     fi \
   && PM="$(node -p "require('./package.json').packageManager || 'pnpm@12.26.0'")" \
-  && corepack enable && corepack prepare "$PM" --activate
+  && npm install -g "$PM" \
+  && pnpm --version
 
 FROM base AS deps
 ARG NPM_REGISTRY=
