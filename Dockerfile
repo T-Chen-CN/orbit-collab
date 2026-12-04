@@ -23,8 +23,8 @@ COPY . .
 ENV NEXT_TELEMETRY_DISABLED=1
 ENV NEXT_OUTPUT_STANDALONE=true
 # Build-time placeholder only (runtime DATABASE_URL is injected via docker-compose / env)
-RUN DATABASE_URL="postgresql://build:build@localhost:5432/orbit" pnpm exec prisma generate
-RUN pnpm build
+RUN DATABASE_URL="postgresql://build:build@localhost:5432/orbit" ./node_modules/.bin/prisma generate
+RUN ./node_modules/.bin/next build
 
 FROM node:22-alpine AS migrator
 ARG NPM_REGISTRY=
