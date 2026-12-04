@@ -162,6 +162,22 @@ export function buildClonedContainerConfig(
   return { createConfig, extraNetworks };
 }
 
+function applyTokenFilePermissions(filePath) {
+  try {
+    // Own by uid 1001 (orbit) / gid 1001 (nodejs) with read-only mode 0440:
+    // updater (root) can manage it, orbit (uid 1001, mounted :ro) can read it regardless of primary gid.
+    fs.chownSync(filePath, 1001, 1001);
+    fs.chmodSync(filePath, 0o440);
+  } catch {
+    // Non-root test/local environment fallback
+    try {
+      fs.chmodSync(filePath, 0o600);
+    } catch {
+      // ignore on platforms without POSIX chmod
+    }
+  }
+}
+
 export function ensureUpdaterToken({ envToken, tokenFile }) {
   const trimmedEnv = (envToken || "").trim();
   if (trimmedEnv.length >= 16) {
@@ -173,6 +189,7 @@ export function ensureUpdaterToken({ envToken, tokenFile }) {
       if (fs.existsSync(tokenFile)) {
         const existing = fs.readFileSync(tokenFile, "utf8").trim();
         if (existing.length >= 32) {
+          applyTokenFilePermissions(tokenFile);
           return existing;
         }
       }
@@ -184,19 +201,8 @@ export function ensureUpdaterToken({ envToken, tokenFile }) {
     const dir = path.dirname(tokenFile);
     fs.mkdirSync(dir, { recursive: true });
     const tmpFile = `${tokenFile}.tmp.${process.pid}`;
-    fs.writeFileSync(tmpFile, `${generated}\n`, { mode: 0o640 });
-    try {
-      // Allow orbit container (uid 1001, gid 1001 nodejs) read access via group permission
-      fs.chownSync(tmpFile, 0, 1001);
-      fs.chmodSync(tmpFile, 0o640);
-    } catch {
-      // Non-root test/local environment fallback
-      try {
-        fs.chmodSync(tmpFile, 0o600);
-      } catch {
-        // ignore on platforms without POSIX chmod
-      }
-    }
+    fs.writeFileSync(tmpFile, `${generated}\n`, { mode: 0o600 });
+    applyTokenFilePermissions(tmpFile);
     fs.renameSync(tmpFile, tokenFile);
     return generated;
   }

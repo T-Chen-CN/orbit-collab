@@ -365,16 +365,25 @@ run_upgrade() {
     git merge --ff-only origin/main
   fi
 
-  # 3. Build new image FIRST while existing healthy service continues serving traffic
+  # 3. Build new image(s) FIRST while existing healthy service continues serving traffic
   local app_version app_commit_sha app_build_time
   app_version="$(sed -n 's/^[[:space:]]*"version":[[:space:]]*"\([^"]*\)".*/\1/p' package.json | head -n 1)"
   app_commit_sha="$(git rev-parse --short HEAD)"
   app_build_time="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  new_compose_hash="$(file_sha256 "$COMPOSE_FILE")"
 
-  log "Step 3/6: Building Orbit v${app_version} (${app_commit_sha}) while current service keeps running..."
-  if ! APP_VERSION="$app_version" APP_COMMIT_SHA="$app_commit_sha" APP_BUILD_TIME="$app_build_time" \
-    dc build "$SERVICE_NAME"; then
-    die "Docker build failed (running service and database were not touched). Fix the issue or revert Git checkout with: git checkout ${prev_git_branch:-$prev_git_sha}"
+  if [ -n "$old_compose_hash" ] && [ -n "$new_compose_hash" ] && [ "$old_compose_hash" != "$new_compose_hash" ]; then
+    log "Step 3/6: Compose file changed; building all services for Orbit v${app_version} (${app_commit_sha}) while current service keeps running..."
+    if ! APP_VERSION="$app_version" APP_COMMIT_SHA="$app_commit_sha" APP_BUILD_TIME="$app_build_time" \
+      dc build; then
+      die "Docker build failed (running service and database were not touched). Fix the issue or revert Git checkout with: git checkout ${prev_git_branch:-$prev_git_sha}"
+    fi
+  else
+    log "Step 3/6: Building Orbit v${app_version} (${app_commit_sha}) while current service keeps running..."
+    if ! APP_VERSION="$app_version" APP_COMMIT_SHA="$app_commit_sha" APP_BUILD_TIME="$app_build_time" \
+      dc build "$SERVICE_NAME"; then
+      die "Docker build failed (running service and database were not touched). Fix the issue or revert Git checkout with: git checkout ${prev_git_branch:-$prev_git_sha}"
+    fi
   fi
 
   # 4. Mandatory pre-migration PostgreSQL backup immediately before container cutover (minimizes RPO window)
