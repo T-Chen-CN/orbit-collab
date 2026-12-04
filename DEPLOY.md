@@ -145,7 +145,7 @@ docker compose -f docker-compose.prod.yml start orbit
 
 # 推荐：使用内置一键安全升级脚本（先构建新镜像 -> 切换前热备校验 -> 保留健康版回滚镜像 -> 必要时自动重载 Caddy）
 ./deploy/upgrade.sh                                                     # 升级至最新 main
-./deploy/upgrade.sh v1.2.0                                              # 或升级至指定 GitHub Release 版本
+./deploy/upgrade.sh v1.3.0                                              # 或升级至指定 GitHub Release 版本
 ./deploy/upgrade.sh --rollback                                          # 仅回滚至上一健康版本镜像与 Git 引用
 ./deploy/upgrade.sh --rollback --restore-db ~/orbit-backups/pre-upgrade-.../orbit.dump  # 同时回滚数据库
 ```

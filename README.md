@@ -64,7 +64,7 @@ docker compose -f docker-compose.prod.yml up -d --build
 
 # 后续版本安全升级（自动先备份 PostgreSQL + 保留上一版回滚镜像）与回滚：
 ./deploy/upgrade.sh            # 升至最新 main
-./deploy/upgrade.sh v1.2.0     # 或升至指定 Release Tag
+./deploy/upgrade.sh v1.3.0     # 或升至指定 Release Tag
 ./deploy/upgrade.sh --rollback # 一键回滚上一版本镜像
 ```
 
