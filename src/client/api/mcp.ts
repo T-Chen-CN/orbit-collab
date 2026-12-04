@@ -1,13 +1,15 @@
 import { apiFetch, apiFetchRaw } from "@/client/api/http";
 import type { ActivityItem, McpTokenItem } from "@/shared/types/orbit";
 
+const enc = encodeURIComponent;
+
 export const mcpApi = {
-  listTokens() {
+  listTokens(options?: { signal?: AbortSignal }) {
     return apiFetch<{
       tokens: McpTokenItem[];
       teamTokens?: McpTokenItem[];
       agentActivities: ActivityItem[];
-    }>("/api/mcp-tokens");
+    }>("/api/mcp-tokens", { signal: options?.signal });
   },
 
   mintToken(input: {
@@ -26,7 +28,7 @@ export const mcpApi = {
   },
 
   revokeToken(tokenId: string) {
-    return apiFetch<{ ok: boolean }>(`/api/mcp-tokens/${tokenId}`, {
+    return apiFetch<{ ok: boolean }>(`/api/mcp-tokens/${enc(tokenId)}`, {
       method: "DELETE",
     });
   },
@@ -34,6 +36,7 @@ export const mcpApi = {
   invokeRpc(bearerToken: string, payload: Record<string, unknown>) {
     return apiFetchRaw("/api/mcp", {
       method: "POST",
+      skipUnauthorizedHook: true,
       headers: {
         "Content-Type": "application/json",
         Accept: "application/json, text/event-stream",

@@ -4,12 +4,23 @@ services:
   postgres:
     image: postgres:16-alpine
     restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 1g
+    pids_limit: 256
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "5"
     environment:
       POSTGRES_DB: orbit
       POSTGRES_USER: orbit
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
     volumes:
       - orbit_pgdata:/var/lib/postgresql/data
+    networks:
+      - backend
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U orbit -d orbit"]
       interval: 10s
@@ -25,6 +36,18 @@ services:
         APP_COMMIT_SHA: ${APP_COMMIT_SHA:-unknown}
         APP_BUILD_TIME: ${APP_BUILD_TIME:-}
     restart: unless-stopped
+    init: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    mem_limit: 1g
+    pids_limit: 256
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "5"
     depends_on:
       postgres:
         condition: service_healthy
@@ -32,21 +55,35 @@ services:
       NODE_ENV: production
       HOSTNAME: 0.0.0.0
       PORT: 3000
-      DATABASE_URL: postgresql://orbit:${POSTGRES_PASSWORD}@postgres:5432/orbit?schema=public
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: "5432"
+      POSTGRES_DB: orbit
+      POSTGRES_USER: orbit
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+      DATABASE_URL: ${DATABASE_URL:-}
       JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET (>=32 chars) in .env}
       ORBIT_PUBLIC_URL: https://${ORBIT_DOMAIN:?Set ORBIT_DOMAIN in .env}
       ORBIT_HTTPS: "true"
       ORBIT_TRUST_PROXY: ${ORBIT_TRUST_PROXY:-true}
+      ORBIT_PROXY_IP_HEADER: ${ORBIT_PROXY_IP_HEADER:-x-real-ip}
       ORBIT_DEMO_MODE: ${ORBIT_DEMO_MODE:-false}
       ORBIT_BOOTSTRAP_ADMIN: ${ORBIT_BOOTSTRAP_ADMIN:-false}
       ORBIT_ADMIN_EMAIL: ${ORBIT_ADMIN_EMAIL:-}
       ORBIT_ADMIN_NAME: ${ORBIT_ADMIN_NAME:-系统管理员}
       ORBIT_ADMIN_PASSWORD: ${ORBIT_ADMIN_PASSWORD:-}
       ORBIT_OAUTH_EXTRA_SCHEMES: ${ORBIT_OAUTH_EXTRA_SCHEMES:-}
+      ORBIT_OAUTH_ALLOWED_REDIRECT_HOSTS: ${ORBIT_OAUTH_ALLOWED_REDIRECT_HOSTS:-}
+      ORBIT_MCP_ALLOWED_ORIGINS: ${ORBIT_MCP_ALLOWED_ORIGINS:-}
     expose:
       - "3000"
+    networks:
+      - frontend
+      - backend
+      # Kept on default alongside frontend/backend so single-service (--no-deps) upgrades from
+      # pre-network-split deployments keep reaching legacy postgres/caddy until stack reconciliation.
+      - default
     healthcheck:
-      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:3000/api/health || exit 1"]
+      test: ["CMD-SHELL", "wget -q -T 4 -O /dev/null http://127.0.0.1:3000/api/health || exit 1"]
       interval: 20s
       timeout: 5s
       start_period: 25s
@@ -55,6 +92,19 @@ services:
   caddy:
     image: caddy:2-alpine
     restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    cap_add:
+      - NET_BIND_SERVICE
+    mem_limit: 256m
+    pids_limit: 128
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "5"
     depends_on:
       orbit:
         condition: service_healthy
@@ -68,6 +118,19 @@ services:
       - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy_data:/data
       - caddy_config:/config
+    networks:
+      - frontend
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -T 4 -O /dev/null http://127.0.0.1:2019/config/ || caddy validate --config /etc/caddy/Caddyfile"]
+      interval: 30s
+      timeout: 5s
+      start_period: 15s
+      retries: 3
+
+networks:
+  frontend:
+  backend:
+    internal: true
 
 volumes:
   orbit_pgdata:

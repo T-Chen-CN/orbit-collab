@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
-import { AppError } from "@/server/auth/types";
+import { AppError, RateLimitError } from "@/server/auth/types";
+import { readBoundedText } from "@/server/http";
 import { enforceRateLimit } from "@/server/security/rate-limit";
 import {
   exchangeAuthorizationCode,
@@ -14,6 +15,7 @@ const CORS = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Methods": "POST, OPTIONS",
   "Access-Control-Allow-Headers": "Content-Type, Authorization",
+  "Cache-Control": "no-store",
 };
 
 export async function OPTIONS() {
@@ -21,17 +23,20 @@ export async function OPTIONS() {
 }
 
 async function parseTokenBody(request: Request): Promise<Record<string, string>> {
+  const raw = await readBoundedText(request, 64 * 1024);
   const contentType = request.headers.get("content-type") ?? "";
   if (contentType.includes("application/json")) {
-    const json = (await request.json().catch(() => ({}))) as Record<string, unknown>;
+    const parsed = raw.trim() ? JSON.parse(raw) : {};
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      throw new OAuthProtocolError("invalid_request", "令牌请求 JSON 格式无效。");
+    }
     const out: Record<string, string> = {};
-    for (const [k, v] of Object.entries(json)) {
+    for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
       if (typeof v === "string") out[k] = v;
     }
     return out;
   }
-  const text = await request.text();
-  const params = new URLSearchParams(text);
+  const params = new URLSearchParams(raw);
   const out: Record<string, string> = {};
   for (const [k, v] of params.entries()) {
     out[k] = v;
@@ -52,9 +57,7 @@ export async function POST(request: Request) {
         clientId: params.client_id || undefined,
         redirectUri: params.redirect_uri || undefined,
       });
-      return NextResponse.json(result, {
-        headers: { ...CORS, "Cache-Control": "no-store" },
-      });
+      return NextResponse.json(result, { headers: CORS });
     }
 
     if (grantType === "refresh_token") {
@@ -62,16 +65,12 @@ export async function POST(request: Request) {
         params.refresh_token ?? "",
         params.client_id || undefined
       );
-      return NextResponse.json(result, {
-        headers: { ...CORS, "Cache-Control": "no-store" },
-      });
+      return NextResponse.json(result, { headers: CORS });
     }
 
     if (grantType === "urn:ietf:params:oauth:grant-type:device_code") {
       const result = await pollDeviceToken(params.device_code ?? "");
-      return NextResponse.json(result, {
-        headers: { ...CORS, "Cache-Control": "no-store" },
-      });
+      return NextResponse.json(result, { headers: CORS });
     }
 
     return NextResponse.json(
@@ -82,10 +81,22 @@ export async function POST(request: Request) {
       { status: 400, headers: CORS }
     );
   } catch (err) {
+    if (err instanceof RateLimitError) {
+      return NextResponse.json(
+        { error: "rate_limited", error_description: err.message },
+        { status: 429, headers: { ...CORS, "Retry-After": String(err.retryAfterSec) } }
+      );
+    }
     if (err instanceof OAuthProtocolError) {
       return NextResponse.json(
         { error: err.oauthError, error_description: err.message },
         { status: err.status, headers: CORS }
+      );
+    }
+    if (err instanceof SyntaxError) {
+      return NextResponse.json(
+        { error: "invalid_request", error_description: "请求体 JSON 格式无效。" },
+        { status: 400, headers: CORS }
       );
     }
     if (err instanceof AppError) {

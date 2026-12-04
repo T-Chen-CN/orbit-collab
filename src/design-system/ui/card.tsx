@@ -245,9 +245,10 @@ export interface AlertProps
   title?: React.ReactNode;
 }
 
-export function Alert({ tone, icon, title, className, children, ...props }: AlertProps) {
+export function Alert({ tone, icon, title, className, children, role, ...props }: AlertProps) {
+  const effectiveRole = role ?? (tone === "danger" ? "alert" : "status");
   return (
-    <div className={cn(alertVariants({ tone }), className)} {...props}>
+    <div role={effectiveRole} className={cn(alertVariants({ tone }), className)} {...props}>
       {icon && <span className="mt-0.5 shrink-0">{icon}</span>}
       <div className="min-w-0 flex-1 space-y-0.5">
         {title && <div className="font-semibold">{title}</div>}

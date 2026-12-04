@@ -5,6 +5,7 @@ import {
   assertScope,
   assertTaskWriteAccess,
   canAccessProject,
+  isSelfAssignedOnly,
 } from "@/server/auth/permissions";
 import { ActorContext, AppError, PermissionError } from "@/server/auth/types";
 import {
@@ -17,27 +18,54 @@ import { prisma } from "@/server/prisma";
 import {
   addDays,
   formatIsoDate,
+  generateEvenRanks,
   generateRankBetween,
+  isValidSortOrder,
   parseDateInput,
+  RANK_REBALANCE_LENGTH,
   startOfUtcDay,
 } from "@/shared/utils";
 import { emitRealtime, recordActivity, writeActivityLog } from "./activity.service";
+
+const VALID_PRIORITIES = new Set(["URGENT", "HIGH", "MEDIUM", "LOW"]);
+const MAX_SPLIT_SUBTASKS = 50;
+const MAX_RESTORE_ITEMS = 200;
+
+function assertValidPriority(priority: string | undefined, fallback: string): string {
+  if (priority === undefined) return fallback;
+  if (!VALID_PRIORITIES.has(priority)) {
+    throw new AppError("无效的优先级（须为 URGENT / HIGH / MEDIUM / LOW）。", 400, "INVALID_PRIORITY");
+  }
+  return priority;
+}
 
 function assertPositiveEstimatedHours(value: number | null | undefined): number {
   const num = Number(value);
   if (value === null || value === undefined || !Number.isFinite(num) || num <= 0 || num > 10000) {
     throw new AppError(
-      "预估工时为必填项，必须为大于 0 且不超过 10000 的有效数字（小时）。",
+      "预估工时为必填项，必须为 0.1 ~ 10000 之间的有效数字（小时）。",
       400,
       "INVALID_ESTIMATED_HOURS"
     );
   }
-  return Math.round(num * 10) / 10;
+  const rounded = Math.round(num * 10) / 10;
+  if (rounded < 0.1) {
+    throw new AppError(
+      "预估工时至少需要 0.1 小时（四舍五入至 0.1 后不可为 0）。",
+      400,
+      "INVALID_ESTIMATED_HOURS"
+    );
+  }
+  return rounded;
 }
 
-async function assertValidModule(projectId: string, moduleId: string | null | undefined) {
+async function assertValidModule(
+  db: Prisma.TransactionClient | typeof prisma,
+  projectId: string,
+  moduleId: string | null | undefined
+) {
   if (!moduleId) return;
-  const mod = await prisma.module.findFirst({
+  const mod = await db.module.findFirst({
     where: { id: moduleId, projectId },
     select: { id: true },
   });
@@ -46,11 +74,14 @@ async function assertValidModule(projectId: string, moduleId: string | null | un
   }
 }
 
-async function assertValidAssignee(assigneeId: string | null | undefined) {
+async function assertValidAssignee(
+  db: Prisma.TransactionClient | typeof prisma,
+  assigneeId: string | null | undefined
+) {
   if (!assigneeId) return;
-  const user = await prisma.user.findUnique({
+  const user = await db.user.findUnique({
     where: { id: assigneeId },
-    select: { id: true, disabledAt: true },
+    select: { id: true, role: true, disabledAt: true },
   });
   if (!user) {
     throw new AppError("指定的负责人不存在。", 400, "INVALID_ASSIGNEE");
@@ -58,17 +89,41 @@ async function assertValidAssignee(assigneeId: string | null | undefined) {
   if (user.disabledAt) {
     throw new AppError("该成员账号已被停用，无法指派新任务。", 400, "ASSIGNEE_DISABLED");
   }
+  if (user.role === "VIEWER") {
+    throw new AppError("只读观察者（VIEWER）无法作为任务负责人，请指派给研发成员或管理员。", 400, "ASSIGNEE_VIEWER_DENIED");
+  }
+}
+
+async function assertValidAssigneesBatch(assigneeIds: string[]) {
+  const uniqueIds = Array.from(new Set(assigneeIds.filter(Boolean)));
+  if (uniqueIds.length === 0) return;
+  const users = await prisma.user.findMany({
+    where: { id: { in: uniqueIds } },
+    select: { id: true, role: true, disabledAt: true },
+  });
+  const byId = new Map(users.map((u) => [u.id, u]));
+  for (const id of uniqueIds) {
+    const user = byId.get(id);
+    if (!user) throw new AppError("指定的负责人不存在。", 400, "INVALID_ASSIGNEE");
+    if (user.disabledAt) {
+      throw new AppError("该成员账号已被停用，无法指派新任务。", 400, "ASSIGNEE_DISABLED");
+    }
+    if (user.role === "VIEWER") {
+      throw new AppError("只读观察者（VIEWER）无法作为任务负责人，请指派给研发成员或管理员。", 400, "ASSIGNEE_VIEWER_DENIED");
+    }
+  }
 }
 
 async function resolveProjectByIdOrKey(actor: ActorContext, projectIdOrKey: string) {
   const project = await prisma.project.findFirst({
     where: {
       OR: [{ id: projectIdOrKey }, { key: projectIdOrKey.toUpperCase() }],
+      ...(actor.allowedProjectIds ? { id: { in: actor.allowedProjectIds } } : {}),
     },
     include: { statuses: { orderBy: { position: "asc" } } },
   });
   if (!project) {
-    throw new AppError(`项目不存在（${projectIdOrKey}）。`, 404, "PROJECT_NOT_FOUND");
+    throw new AppError(`项目不存在或无权访问（${projectIdOrKey}）。`, 404, "PROJECT_NOT_FOUND");
   }
   assertProjectAccess(actor, project.id);
   return project;
@@ -91,6 +146,25 @@ async function resolveTaskByIdOrKey(actor: ActorContext, taskIdOrKey: string) {
   }
   assertProjectAccess(actor, task.projectId);
   return task;
+}
+
+async function rebalanceColumnSortOrders(
+  tx: Prisma.TransactionClient,
+  projectId: string,
+  statusId: string
+): Promise<void> {
+  const colTasks = await tx.task.findMany({
+    where: { projectId, statusId },
+    orderBy: [{ sortOrder: "asc" }, { createdAt: "asc" }],
+    select: { id: true },
+  });
+  const ranks = generateEvenRanks(colTasks.length);
+  for (let i = 0; i < colTasks.length; i++) {
+    await tx.task.update({
+      where: { id: colTasks[i].id },
+      data: { sortOrder: ranks[i] },
+    });
+  }
 }
 
 /**
@@ -156,6 +230,7 @@ export async function listTasks(
     isBlocked?: boolean;
     onlyTopLevel?: boolean;
     search?: string;
+    limit?: number;
   }
 ) {
   assertScope(actor, "read", "查询任务列表");
@@ -172,6 +247,10 @@ export async function listTasks(
     filters.assigneeId === "me" ? actor.userId : filters.assigneeId || undefined;
 
   const trimmedSearch = filters.search?.trim();
+  const take =
+    filters.limit && Number.isInteger(filters.limit)
+      ? Math.min(Math.max(filters.limit, 1), 1000)
+      : 500;
 
   const tasks = await prisma.task.findMany({
     where: {
@@ -191,6 +270,7 @@ export async function listTasks(
         : {}),
     },
     orderBy: [{ sortOrder: "asc" }, { createdAt: "asc" }],
+    take,
     include: {
       project: { select: { id: true, key: true, name: true } },
       status: true,
@@ -199,9 +279,21 @@ export async function listTasks(
       subtasks: {
         select: { id: true, status: { select: { category: true } } },
       },
-      timeLogs: { select: { hours: true } },
     },
   });
+
+  const taskIds = tasks.map((t) => t.id);
+  const timeSums =
+    taskIds.length > 0
+      ? await prisma.timeLog.groupBy({
+          by: ["taskId"],
+          where: { taskId: { in: taskIds } },
+          _sum: { hours: true },
+        })
+      : [];
+  const loggedMap = new Map(
+    timeSums.map((r) => [r.taskId, Math.round((r._sum.hours ?? 0) * 10) / 10])
+  );
 
   const today = startOfUtcDay(new Date());
 
@@ -210,8 +302,7 @@ export async function listTasks(
     .map((t) => {
       const doneSubs = t.subtasks.filter((s) => s.status.category === "DONE").length;
       const totalSubs = t.subtasks.length;
-      const loggedHours =
-        Math.round(t.timeLogs.reduce((acc, l) => acc + l.hours, 0) * 10) / 10;
+      const loggedHours = loggedMap.get(t.id) ?? 0;
       return {
         id: t.id,
         key: t.key,
@@ -274,6 +365,7 @@ export async function getTaskDetail(actor: ActorContext, taskIdOrKey: string) {
           tasks: {
             select: { id: true, key: true, title: true },
             orderBy: { createdAt: "asc" },
+            take: 500,
           },
         },
       },
@@ -321,6 +413,7 @@ export async function getTaskDetail(actor: ActorContext, taskIdOrKey: string) {
       },
       timeLogs: {
         orderBy: { createdAt: "desc" },
+        take: 100,
         include: {
           user: { select: { id: true, name: true, avatarColor: true } },
         },
@@ -344,10 +437,14 @@ export async function getTaskDetail(actor: ActorContext, taskIdOrKey: string) {
   }
   assertProjectAccess(actor, task.projectId);
 
+  const timeAgg = await prisma.timeLog.aggregate({
+    where: { taskId: task.id },
+    _sum: { hours: true },
+  });
+
   const doneSubs = task.subtasks.filter((s) => s.status.category === "DONE").length;
   const totalSubs = task.subtasks.length;
-  const loggedHours =
-    Math.round(task.timeLogs.reduce((acc, l) => acc + l.hours, 0) * 10) / 10;
+  const loggedHours = Math.round((timeAgg._sum.hours ?? 0) * 10) / 10;
 
   return {
     id: task.id,
@@ -486,41 +583,17 @@ export async function createTask(
   const project = await resolveProjectByIdOrKey(actor, input.projectIdOrKey);
 
   const title = input.title.trim();
-  if (!title) throw new AppError("任务标题不能为空。", 400);
+  if (!title || title.length > 200) throw new AppError("任务标题不能为空且不超过 200 字符。", 400);
 
+  const priority = assertValidPriority(input.priority, "MEDIUM");
   const estimatedHours = assertPositiveEstimatedHours(input.estimatedHours);
 
   let effectiveAssigneeId = input.assigneeId === "me" ? actor.userId : input.assigneeId || null;
-  if (actor.onlyAssignedToSelf) {
+  if (isSelfAssignedOnly(actor)) {
     assertCanAssignTo(actor, effectiveAssigneeId);
     if (!effectiveAssigneeId) effectiveAssigneeId = actor.userId;
   }
-  await assertValidAssignee(effectiveAssigneeId);
-
-  let inheritedModuleId = input.moduleId || null;
-  if (input.parentId) {
-    const parent = await prisma.task.findFirst({
-      where: { id: input.parentId, projectId: project.id },
-    });
-    if (!parent) throw new AppError("指定的父任务不存在或不属于当前项目。", 404);
-    if (parent.parentId) {
-      throw new AppError("子任务不支持继续嵌套，请直接挂在父任务下。", 400);
-    }
-    // Always keep subtask aligned with its parent's module when parent has one
-    inheritedModuleId = parent.moduleId ?? inheritedModuleId;
-  }
-  await assertValidModule(project.id, inheritedModuleId);
-
-  let statusId = input.statusId || null;
-  if (statusId) {
-    if (!project.statuses.some((s) => s.id === statusId)) {
-      throw new AppError("指定的工作流状态不存在或不属于当前项目。", 400, "INVALID_STATUS");
-    }
-  } else {
-    const def = project.statuses.find((s) => s.isDefault) ?? project.statuses[0];
-    if (!def) throw new AppError("项目尚未配置工作流状态列。", 400);
-    statusId = def.id;
-  }
+  await assertValidAssignee(prisma, effectiveAssigneeId);
 
   const startDate = parseDateInput(input.startDate);
   const dueDate = parseDateInput(input.dueDate);
@@ -530,20 +603,52 @@ export async function createTask(
     throw new AppError("截止日期不能早于开始日期。", 400);
   }
 
-  const lastInCol = await prisma.task.findFirst({
-    where: { projectId: project.id, statusId },
-    orderBy: { sortOrder: "desc" },
-    select: { sortOrder: true },
-  });
-  const sortOrder = generateRankBetween(lastInCol?.sortOrder ?? null, null);
-
   const task = await prisma.$transaction(async (tx) => {
+    // Atomically increment taskSeq (also takes row lock on Project, serializing sortOrder allocation)
     const updatedProject = await tx.project.update({
       where: { id: project.id },
       data: { taskSeq: { increment: 1 } },
       select: { taskSeq: true, key: true },
     });
 
+    let inheritedModuleId = input.moduleId || null;
+    if (input.parentId) {
+      const parent = await tx.task.findFirst({
+        where: { id: input.parentId, projectId: project.id },
+      });
+      if (!parent) throw new AppError("指定的父任务不存在或不属于当前项目。", 404);
+      // Policy 2A: non-ADMIN cannot attach subtasks to teammates'/unassigned parent tasks
+      assertTaskWriteAccess(actor, parent, "在父任务下创建子任务");
+      if (parent.parentId) {
+        throw new AppError("子任务不支持继续嵌套，请直接挂在父任务下。", 400);
+      }
+      // Unconditionally keep subtask aligned with parent's moduleId (even when parent.moduleId is null)
+      inheritedModuleId = parent.moduleId;
+    }
+    await assertValidModule(tx, project.id, inheritedModuleId);
+
+    const projectStatuses = await tx.workflowStatus.findMany({
+      where: { projectId: project.id },
+      orderBy: { position: "asc" },
+    });
+
+    let statusId = input.statusId || null;
+    if (statusId) {
+      if (!projectStatuses.some((s) => s.id === statusId)) {
+        throw new AppError("指定的工作流状态不存在或不属于当前项目。", 400, "INVALID_STATUS");
+      }
+    } else {
+      const def = projectStatuses.find((s) => s.isDefault) ?? projectStatuses[0];
+      if (!def) throw new AppError("项目尚未配置工作流状态列。", 400);
+      statusId = def.id;
+    }
+
+    const lastInCol = await tx.task.findFirst({
+      where: { projectId: project.id, statusId },
+      orderBy: { sortOrder: "desc" },
+      select: { sortOrder: true },
+    });
+    const sortOrder = generateRankBetween(lastInCol?.sortOrder ?? null, null);
     const key = `${updatedProject.key}-${updatedProject.taskSeq}`;
 
     const created = await tx.task.create({
@@ -556,9 +661,9 @@ export async function createTask(
         assigneeId: effectiveAssigneeId,
         creatorId: actor.userId,
         title,
-        description: input.description?.trim() ?? "",
-        priority: input.priority ?? "MEDIUM",
-        roleTag: input.roleTag ?? null,
+        description: (input.description?.trim() ?? "").slice(0, 10000),
+        priority,
+        roleTag: input.roleTag ? input.roleTag.trim().slice(0, 40) : null,
         startDate,
         dueDate,
         estimatedHours,
@@ -566,6 +671,10 @@ export async function createTask(
       },
       include: { status: true, assignee: { select: { id: true, name: true } } },
     });
+
+    if (sortOrder.length > RANK_REBALANCE_LENGTH) {
+      await rebalanceColumnSortOrders(tx, project.id, statusId);
+    }
 
     if (created.parentId) {
       await syncParentTaskStatus(tx, created.parentId, project.id);
@@ -612,13 +721,9 @@ export async function splitSubtasks(
   if (!subtasks.length) {
     throw new AppError("请至少提供 1 条子任务。", 400);
   }
-
-  const statuses = await prisma.workflowStatus.findMany({
-    where: { projectId: parent.projectId },
-    orderBy: { position: "asc" },
-  });
-  const todoStatus = statuses.find((s) => s.isDefault) ?? statuses[0];
-  if (!todoStatus) throw new AppError("项目缺少默认状态列。", 400);
+  if (subtasks.length > MAX_SPLIT_SUBTASKS) {
+    throw new AppError(`单次最多拆分 ${MAX_SPLIT_SUBTASKS} 条子任务。`, 400);
+  }
 
   const normalizedSubs: Array<{
     title: string;
@@ -628,15 +733,20 @@ export async function splitSubtasks(
     parsedDue: Date | null;
     estimatedHours: number;
   }> = [];
+
+  const assigneeIdsToCheck: string[] = [];
   for (const s of subtasks) {
     const cleanTitle = s.title.trim();
-    if (!cleanTitle) {
-      throw new AppError("子任务标题不能为空。", 400);
+    if (!cleanTitle || cleanTitle.length > 200) {
+      throw new AppError("子任务标题不能为空且不超过 200 字符。", 400);
     }
     const estHours = assertPositiveEstimatedHours(s.estimatedHours);
-    const targetAssignee = s.assigneeId === "me" ? actor.userId : s.assigneeId || null;
-    assertCanAssignTo(actor, targetAssignee);
-    await assertValidAssignee(targetAssignee);
+    let targetAssignee = s.assigneeId === "me" ? actor.userId : s.assigneeId || null;
+    if (isSelfAssignedOnly(actor)) {
+      assertCanAssignTo(actor, targetAssignee);
+      if (!targetAssignee) targetAssignee = actor.userId;
+    }
+    if (targetAssignee) assigneeIdsToCheck.push(targetAssignee);
 
     const parsedStart = s.startDate ? parseDateInput(s.startDate) : null;
     const parsedDue = s.dueDate ? parseDateInput(s.dueDate) : null;
@@ -648,23 +758,35 @@ export async function splitSubtasks(
 
     normalizedSubs.push({
       title: cleanTitle,
-      roleTag: s.roleTag ?? null,
-      assigneeId: targetAssignee || (actor.onlyAssignedToSelf ? actor.userId : null),
+      roleTag: s.roleTag ? s.roleTag.trim().slice(0, 40) : null,
+      assigneeId: targetAssignee,
       parsedStart,
       parsedDue,
       estimatedHours: estHours,
     });
   }
 
+  await assertValidAssigneesBatch(assigneeIdsToCheck);
+
   const baseStart = parent.startDate ? startOfUtcDay(parent.startDate) : startOfUtcDay(new Date());
 
   const created = await prisma.$transaction(async (tx) => {
-    // Atomically reserve a contiguous key range to prevent concurrent duplicate keys
     const updatedProject = await tx.project.update({
       where: { id: parent.projectId },
       data: { taskSeq: { increment: normalizedSubs.length } },
       select: { taskSeq: true, key: true },
     });
+
+    const freshParent = await tx.task.findUnique({ where: { id: parent.id } });
+    if (!freshParent) throw new AppError("父任务不存在或已被删除。", 404);
+    assertTaskWriteAccess(actor, freshParent, "拆分任务子项");
+
+    const statuses = await tx.workflowStatus.findMany({
+      where: { projectId: parent.projectId },
+      orderBy: { position: "asc" },
+    });
+    const todoStatus = statuses.find((s) => s.isDefault) ?? statuses[0];
+    if (!todoStatus) throw new AppError("项目缺少默认状态列。", 400);
 
     const lastInCol = await tx.task.findFirst({
       where: { projectId: parent.projectId, statusId: todoStatus.id },
@@ -694,14 +816,14 @@ export async function splitSubtasks(
         data: {
           key,
           projectId: parent.projectId,
-          moduleId: parent.moduleId,
-          parentId: parent.id,
+          moduleId: freshParent.moduleId,
+          parentId: freshParent.id,
           statusId: todoStatus.id,
           assigneeId: item.assigneeId,
           creatorId: actor.userId,
           title: item.title,
           roleTag: item.roleTag,
-          priority: parent.priority,
+          priority: freshParent.priority,
           startDate: sDate,
           dueDate: dDate,
           estimatedHours: item.estimatedHours,
@@ -712,7 +834,10 @@ export async function splitSubtasks(
       results.push(sub);
     }
 
-    // Optionally chain subtasks sequentially (e.g., Backend -> Frontend -> Integration -> QA)
+    if (prevRank && prevRank.length > RANK_REBALANCE_LENGTH) {
+      await rebalanceColumnSortOrders(tx, parent.projectId, todoStatus.id);
+    }
+
     if (chainDependencies && results.length > 1) {
       for (let i = 0; i < results.length - 1; i++) {
         await tx.taskDependency.create({
@@ -725,13 +850,13 @@ export async function splitSubtasks(
       }
     }
 
-    await syncParentTaskStatus(tx, parent.id, parent.projectId);
+    await syncParentTaskStatus(tx, freshParent.id, parent.projectId);
 
     await writeActivityLog(tx, actor, {
       projectId: parent.projectId,
-      taskId: parent.id,
+      taskId: freshParent.id,
       action: "SUBTASKS_SPLIT",
-      summary: `为 ${parent.key} 拆分了 ${results.length} 条子任务（${results
+      summary: `为 ${freshParent.key} 拆分了 ${results.length} 条子任务（${results
         .map((r) => r.roleTag || r.title)
         .join(" → ")}）`,
     });
@@ -773,214 +898,282 @@ export async function updateTask(
 ): Promise<{
   task: Awaited<ReturnType<typeof getTaskDetail>>;
   cascaded: ShiftedTaskRecord[];
-  undoSnapshot: { taskId: string; startDate: string | null; dueDate: string | null }[];
+  undoSnapshot: {
+    taskId: string;
+    startDate: string | null;
+    dueDate: string | null;
+    expectedUpdatedAt: string;
+  }[];
 }> {
-  const existing = await resolveTaskByIdOrKey(actor, taskIdOrKey);
-  assertTaskWriteAccess(actor, existing, "更新任务");
+  const initialTask = await resolveTaskByIdOrKey(actor, taskIdOrKey);
+  assertTaskWriteAccess(actor, initialTask, "更新任务");
 
-  if (input.title !== undefined && !input.title.trim()) {
-    throw new AppError("任务标题不能为空。", 400);
+  if (input.title !== undefined && (!input.title.trim() || input.title.trim().length > 200)) {
+    throw new AppError("任务标题不能为空且不超过 200 字符。", 400);
+  }
+  if (input.priority !== undefined) {
+    assertValidPriority(input.priority, initialTask.priority);
+  }
+  const validatedEstimatedHours =
+    input.estimatedHours !== undefined
+      ? assertPositiveEstimatedHours(input.estimatedHours)
+      : undefined;
+
+  if (input.sortOrder !== undefined && !isValidSortOrder(input.sortOrder)) {
+    throw new AppError("sortOrder 排序键格式无效。", 400, "INVALID_SORT_ORDER");
+  }
+  if (input.prevSortOrder && !isValidSortOrder(input.prevSortOrder)) {
+    throw new AppError("prevSortOrder 排序键格式无效。", 400, "INVALID_SORT_ORDER");
+  }
+  if (input.nextSortOrder && !isValidSortOrder(input.nextSortOrder)) {
+    throw new AppError("nextSortOrder 排序键格式无效。", 400, "INVALID_SORT_ORDER");
   }
 
-  let nextEstimatedHours = existing.estimatedHours;
-  if (input.estimatedHours !== undefined) {
-    nextEstimatedHours = assertPositiveEstimatedHours(input.estimatedHours);
-  }
-
-  let nextStatusId = existing.statusId;
-  let nextStatusName = existing.status.name;
-  if (input.statusId || input.statusName) {
-    const statuses = await prisma.workflowStatus.findMany({
-      where: { projectId: existing.projectId },
-    });
-    const matched = input.statusId
-      ? statuses.find((s) => s.id === input.statusId)
-      : statuses.find(
-          (s) =>
-            s.name === input.statusName?.trim() ||
-            s.category.toLowerCase() === input.statusName?.trim().toLowerCase()
-        );
-    if (!matched) {
-      throw new AppError(
-        `未找到目标状态（${input.statusId ?? input.statusName}）。`,
-        400,
-        "INVALID_STATUS"
-      );
-    }
-    nextStatusId = matched.id;
-    nextStatusName = matched.name;
-  }
-
-  let nextAssigneeId = existing.assigneeId;
+  let resolvedAssigneeId: string | null | undefined = undefined;
   if (input.assigneeId !== undefined) {
-    const resolved = input.assigneeId === "me" ? actor.userId : input.assigneeId || null;
-    assertCanAssignTo(actor, resolved);
-    await assertValidAssignee(resolved);
-    nextAssigneeId = resolved;
+    resolvedAssigneeId = input.assigneeId === "me" ? actor.userId : input.assigneeId || null;
+    assertCanAssignTo(actor, resolvedAssigneeId, { requireAssignedToSelf: true });
+    await assertValidAssignee(prisma, resolvedAssigneeId);
   }
 
-  let nextModuleId = existing.moduleId;
-  if (input.moduleId !== undefined) {
-    if (existing.parentId && input.moduleId !== existing.moduleId) {
-      throw new AppError("子任务的功能模块跟随父任务，请修改父任务的所属模块。", 400);
-    }
-    await assertValidModule(existing.projectId, input.moduleId);
-    nextModuleId = input.moduleId || null;
-  }
-
-  const nextStartDate =
-    input.startDate !== undefined ? parseDateInput(input.startDate) : existing.startDate;
-  const nextDueDate =
-    input.dueDate !== undefined ? parseDateInput(input.dueDate) : existing.dueDate;
-
-  if (input.startDate && !nextStartDate) throw new AppError("开始日期格式无效。", 400);
-  if (input.dueDate && !nextDueDate) throw new AppError("截止日期格式无效。", 400);
-  if (nextStartDate && nextDueDate && nextDueDate.getTime() < nextStartDate.getTime()) {
-    throw new AppError("截止日期不能早于开始日期。", 400);
-  }
-
-  let nextSortOrder = existing.sortOrder;
-  if (input.sortOrder !== undefined) {
-    nextSortOrder = input.sortOrder;
-  } else if (input.prevSortOrder !== undefined || input.nextSortOrder !== undefined) {
-    nextSortOrder = generateRankBetween(input.prevSortOrder ?? null, input.nextSortOrder ?? null);
-  }
-
-  // Compute automatic cascading shift when dates change
-  const datesChanged =
-    (input.startDate !== undefined &&
-      formatIsoDate(nextStartDate) !== formatIsoDate(existing.startDate)) ||
-    (input.dueDate !== undefined &&
-      formatIsoDate(nextDueDate) !== formatIsoDate(existing.dueDate));
+  const parsedStartInput =
+    input.startDate !== undefined ? parseDateInput(input.startDate) : undefined;
+  const parsedDueInput = input.dueDate !== undefined ? parseDateInput(input.dueDate) : undefined;
+  if (input.startDate && !parsedStartInput) throw new AppError("开始日期格式无效。", 400);
+  if (input.dueDate && !parsedDueInput) throw new AppError("截止日期格式无效。", 400);
 
   let cascaded: ShiftedTaskRecord[] = [];
-  const undoSnapshot: { taskId: string; startDate: string | null; dueDate: string | null }[] = [];
-
-  if (datesChanged && nextDueDate) {
-    const [projectTasks, projectDeps] = await Promise.all([
-      prisma.task.findMany({
-        where: { projectId: existing.projectId },
-        select: {
-          id: true,
-          key: true,
-          title: true,
-          startDate: true,
-          dueDate: true,
-          assigneeId: true,
-          creatorId: true,
-          status: { select: { category: true } },
-        },
-      }),
-      prisma.taskDependency.findMany({
-        where: { predecessor: { projectId: existing.projectId } },
-        select: { predecessorId: true, successorId: true },
-      }),
-    ]);
-
-    cascaded = computeCascadeSchedule(
-      projectTasks.map((t) => ({
-        id: t.id,
-        key: t.key,
-        title: t.title,
-        startDate: t.startDate,
-        dueDate: t.dueDate,
-        statusCategory: t.status.category,
-      })),
-      projectDeps,
-      existing.id,
-      nextStartDate,
-      nextDueDate
-    );
-
-    // Prevent onlyAssignedToSelf MCP tokens from silently shifting teammates' downstream schedules
-    if (actor.onlyAssignedToSelf && cascaded.length > 0) {
-      const taskById = new Map(projectTasks.map((t) => [t.id, t]));
-      const blockedDownstream = cascaded.filter((s) => {
-        const dt = taskById.get(s.taskId);
-        return dt && dt.assigneeId !== actor.userId && dt.creatorId !== actor.userId;
-      });
-      if (blockedDownstream.length > 0) {
-        throw new PermissionError(
-          `排期顺延受限：当前 MCP Token 开启了「仅限本人任务」约束，延期将影响同事名下的下游任务（${blockedDownstream
-            .map((d) => d.key)
-            .join("、")}），请联系负责人人工调整排期。`,
-          403,
-          "ONLY_ASSIGNED_TO_SELF_CASCADE"
-        );
-      }
-    }
-
-    if (cascaded.length > 0) {
-      undoSnapshot.push({
-        taskId: existing.id,
-        startDate: formatIsoDate(existing.startDate) || null,
-        dueDate: formatIsoDate(existing.dueDate) || null,
-      });
-      for (const s of cascaded) {
-        undoSnapshot.push({
-          taskId: s.taskId,
-          startDate: s.oldStartDate,
-          dueDate: s.oldDueDate,
-        });
-      }
-    }
-  }
-
-  const summaries: string[] = [];
-  if (nextStatusId !== existing.statusId) {
-    summaries.push(`状态「${existing.status.name} → ${nextStatusName}」`);
-  }
-  if (input.isBlocked !== undefined && input.isBlocked !== existing.isBlocked) {
-    summaries.push(
-      input.isBlocked
-        ? `标记阻塞${input.blockReason ? `（${input.blockReason}）` : ""}`
-        : "解除阻塞"
-    );
-  }
-  if (nextAssigneeId !== existing.assigneeId) {
-    summaries.push("调整了负责人");
-  }
-  if (nextModuleId !== existing.moduleId) {
-    summaries.push("调整了所属功能模块");
-  }
-  if (datesChanged) {
-    summaries.push(
-      `排期调整为 ${formatIsoDate(nextStartDate) || "未定"} ~ ${formatIsoDate(nextDueDate) || "未定"}`
-    );
-    if (cascaded.length > 0) {
-      summaries.push(`自动级联顺延 ${cascaded.length} 条下游任务`);
-    }
-  }
-  if (summaries.length === 0) {
-    summaries.push("更新了任务信息");
-  }
+  const undoSnapshot: {
+    taskId: string;
+    startDate: string | null;
+    dueDate: string | null;
+    expectedUpdatedAt: string;
+  }[] = [];
+  let finalSummaries: string[] = [];
 
   await prisma.$transaction(async (tx) => {
-    await tx.task.update({
+    // Serialize schedule cascades, sortOrder updates, and ownership checks within the project
+    await tx.$executeRaw`SELECT id FROM "Project" WHERE id = ${initialTask.projectId} FOR UPDATE`;
+
+    const existing = await tx.task.findUnique({
+      where: { id: initialTask.id },
+      include: { status: true },
+    });
+    if (!existing) throw new AppError("任务不存在或已被删除。", 404, "TASK_NOT_FOUND");
+    assertTaskWriteAccess(actor, existing, "更新任务");
+
+    // Sparse update object: ONLY writes columns explicitly provided in `input` (prevents lost updates!)
+    const updateData: Prisma.TaskUpdateInput = {};
+
+    if (input.title !== undefined) {
+      updateData.title = input.title.trim();
+    }
+    if (input.description !== undefined) {
+      updateData.description = input.description.slice(0, 10000);
+    }
+    if (validatedEstimatedHours !== undefined) {
+      updateData.estimatedHours = validatedEstimatedHours;
+    }
+    if (input.priority !== undefined) {
+      updateData.priority = input.priority;
+    }
+    if (input.roleTag !== undefined) {
+      updateData.roleTag = input.roleTag ? input.roleTag.trim().slice(0, 40) : null;
+    }
+    if (input.isBlocked !== undefined) {
+      updateData.isBlocked = input.isBlocked;
+    }
+    if (input.blockReason !== undefined) {
+      updateData.blockReason = input.blockReason.slice(0, 1000);
+    } else if (input.isBlocked === false) {
+      updateData.blockReason = "";
+    }
+
+    let nextStatusId = existing.statusId;
+    let nextStatusName = existing.status.name;
+    if (input.statusId || input.statusName) {
+      const statuses = await tx.workflowStatus.findMany({
+        where: { projectId: existing.projectId },
+        orderBy: { position: "asc" },
+      });
+      const trimmedName = input.statusName?.trim();
+      const matched = input.statusId
+        ? statuses.find((s) => s.id === input.statusId)
+        : statuses.find((s) => s.name === trimmedName) ??
+          statuses.find((s) => s.category.toLowerCase() === trimmedName?.toLowerCase());
+      if (!matched) {
+        throw new AppError(
+          `未找到目标状态（${input.statusId ?? input.statusName}）。`,
+          400,
+          "INVALID_STATUS"
+        );
+      }
+      nextStatusId = matched.id;
+      nextStatusName = matched.name;
+      updateData.status = { connect: { id: matched.id } };
+    }
+
+    if (resolvedAssigneeId !== undefined) {
+      updateData.assignee = resolvedAssigneeId
+        ? { connect: { id: resolvedAssigneeId } }
+        : { disconnect: true };
+    }
+
+    let nextModuleId = existing.moduleId;
+    if (input.moduleId !== undefined) {
+      if (existing.parentId && input.moduleId !== existing.moduleId) {
+        throw new AppError("子任务的功能模块跟随父任务，请修改父任务的所属模块。", 400);
+      }
+      await assertValidModule(tx, existing.projectId, input.moduleId);
+      nextModuleId = input.moduleId || null;
+
+      // Policy 2A: non-ADMIN cannot silently move teammates' subtasks to a different module
+      if (!existing.parentId && nextModuleId !== existing.moduleId && isSelfAssignedOnly(actor)) {
+        const childTasks = await tx.task.findMany({
+          where: { parentId: existing.id },
+          select: { key: true, assigneeId: true },
+        });
+        const others = childTasks.filter((sub) => sub.assigneeId !== actor.userId);
+        if (others.length > 0) {
+          throw new PermissionError(
+            `权限受限：父任务下存在非本人负责的子任务（${others.map((c) => c.key).join("、")}），无法切换所属模块。`,
+            403,
+            "ONLY_ASSIGNED_TO_SELF_SUBTASKS"
+          );
+        }
+      }
+
+      updateData.module = nextModuleId
+        ? { connect: { id: nextModuleId } }
+        : { disconnect: true };
+    }
+
+    const nextStartDate =
+      input.startDate !== undefined ? (parsedStartInput ?? null) : existing.startDate;
+    const nextDueDate = input.dueDate !== undefined ? (parsedDueInput ?? null) : existing.dueDate;
+    if (nextStartDate && nextDueDate && nextDueDate.getTime() < nextStartDate.getTime()) {
+      throw new AppError("截止日期不能早于开始日期。", 400);
+    }
+    if (input.startDate !== undefined) {
+      updateData.startDate = nextStartDate;
+    }
+    if (input.dueDate !== undefined) {
+      updateData.dueDate = nextDueDate;
+    }
+
+    let needsRebalance = false;
+    if (input.sortOrder !== undefined) {
+      updateData.sortOrder = input.sortOrder;
+      needsRebalance = input.sortOrder.length > RANK_REBALANCE_LENGTH;
+    } else if (input.prevSortOrder !== undefined || input.nextSortOrder !== undefined) {
+      const computedRank = generateRankBetween(
+        input.prevSortOrder ?? null,
+        input.nextSortOrder ?? null
+      );
+      updateData.sortOrder = computedRank;
+      needsRebalance = computedRank.length > RANK_REBALANCE_LENGTH;
+    }
+
+    const datesChanged =
+      (input.startDate !== undefined &&
+        formatIsoDate(nextStartDate) !== formatIsoDate(existing.startDate)) ||
+      (input.dueDate !== undefined &&
+        formatIsoDate(nextDueDate) !== formatIsoDate(existing.dueDate));
+
+    if (datesChanged && nextDueDate) {
+      const [projectTasks, projectDeps] = await Promise.all([
+        tx.task.findMany({
+          where: { projectId: existing.projectId },
+          select: {
+            id: true,
+            key: true,
+            title: true,
+            startDate: true,
+            dueDate: true,
+            assigneeId: true,
+            updatedAt: true,
+            status: { select: { category: true } },
+          },
+        }),
+        tx.taskDependency.findMany({
+          where: { predecessor: { projectId: existing.projectId } },
+          select: { predecessorId: true, successorId: true },
+        }),
+      ]);
+
+      cascaded = computeCascadeSchedule(
+        projectTasks.map((t) => ({
+          id: t.id,
+          key: t.key,
+          title: t.title,
+          startDate: t.startDate,
+          dueDate: t.dueDate,
+          statusCategory: t.status.category,
+        })),
+        projectDeps,
+        existing.id,
+        nextStartDate,
+        nextDueDate
+      );
+
+      // Policy 2A: non-ADMIN cannot silently shift teammates'/unassigned downstream schedules
+      if (isSelfAssignedOnly(actor) && cascaded.length > 0) {
+        const taskById = new Map(projectTasks.map((t) => [t.id, t]));
+        const blockedDownstream = cascaded.filter((s) => {
+          const dt = taskById.get(s.taskId);
+          return dt && dt.assigneeId !== actor.userId;
+        });
+        if (blockedDownstream.length > 0) {
+          throw new PermissionError(
+            `排期顺延受限：延期将影响非本人负责的下游任务（${blockedDownstream
+              .map((d) => d.key)
+              .join("、")}），请联系管理员调整排期。`,
+            403,
+            "ONLY_ASSIGNED_TO_SELF_CASCADE"
+          );
+        }
+      }
+    }
+
+    const summaries: string[] = [];
+    if (nextStatusId !== existing.statusId) {
+      summaries.push(`状态「${existing.status.name} → ${nextStatusName}」`);
+    }
+    if (input.isBlocked !== undefined && input.isBlocked !== existing.isBlocked) {
+      summaries.push(
+        input.isBlocked
+          ? `标记阻塞${input.blockReason ? `（${input.blockReason}）` : ""}`
+          : "解除阻塞"
+      );
+    }
+    if (resolvedAssigneeId !== undefined && resolvedAssigneeId !== existing.assigneeId) {
+      summaries.push("调整了负责人");
+    }
+    if (nextModuleId !== existing.moduleId) {
+      summaries.push("调整了所属功能模块");
+    }
+    if (datesChanged) {
+      summaries.push(
+        `排期调整为 ${formatIsoDate(nextStartDate) || "未定"} ~ ${formatIsoDate(nextDueDate) || "未定"}`
+      );
+      if (cascaded.length > 0) {
+        summaries.push(`自动级联顺延 ${cascaded.length} 条下游任务`);
+      }
+    }
+    if (summaries.length === 0) {
+      summaries.push("更新了任务信息");
+    }
+
+    const updatedMain = await tx.task.update({
       where: { id: existing.id },
-      data: {
-        title: input.title !== undefined ? input.title.trim() : existing.title,
-        description: input.description !== undefined ? input.description : existing.description,
-        moduleId: nextModuleId,
-        statusId: nextStatusId,
-        assigneeId: nextAssigneeId,
-        priority: input.priority ?? existing.priority,
-        roleTag: input.roleTag !== undefined ? input.roleTag || null : existing.roleTag,
-        startDate: nextStartDate,
-        dueDate: nextDueDate,
-        estimatedHours: nextEstimatedHours,
-        isBlocked: input.isBlocked !== undefined ? input.isBlocked : existing.isBlocked,
-        blockReason:
-          input.blockReason !== undefined
-            ? input.blockReason
-            : input.isBlocked === false
-              ? ""
-              : existing.blockReason,
-        sortOrder: nextSortOrder,
-      },
+      data: updateData,
+      select: { id: true, updatedAt: true },
     });
 
-    // Keep child subtasks' moduleId synchronized when a parent task moves to another module
+    if (needsRebalance) {
+      await rebalanceColumnSortOrders(tx, existing.projectId, nextStatusId);
+    }
+
     if (!existing.parentId && nextModuleId !== existing.moduleId) {
       await tx.task.updateMany({
         where: { parentId: existing.id },
@@ -988,20 +1181,37 @@ export async function updateTask(
       });
     }
 
-    for (const shift of cascaded) {
-      await tx.task.update({
-        where: { id: shift.taskId },
-        data: {
-          startDate: parseDateInput(shift.newStartDate),
-          dueDate: parseDateInput(shift.newDueDate),
-        },
+    if (cascaded.length > 0) {
+      undoSnapshot.push({
+        taskId: existing.id,
+        startDate: formatIsoDate(existing.startDate) || null,
+        dueDate: formatIsoDate(existing.dueDate) || null,
+        expectedUpdatedAt: updatedMain.updatedAt.toISOString(),
       });
+      for (const shift of cascaded) {
+        const updatedDownstream = await tx.task.update({
+          where: { id: shift.taskId },
+          data: {
+            startDate: parseDateInput(shift.newStartDate),
+            dueDate: parseDateInput(shift.newDueDate),
+          },
+          select: { updatedAt: true },
+        });
+        undoSnapshot.push({
+          taskId: shift.taskId,
+          startDate: shift.oldStartDate,
+          dueDate: shift.oldDueDate,
+          expectedUpdatedAt: updatedDownstream.updatedAt.toISOString(),
+        });
+      }
     }
 
     if (existing.parentId && nextStatusId !== existing.statusId) {
       const parentNote = await syncParentTaskStatus(tx, existing.parentId, existing.projectId);
       if (parentNote) summaries.push(parentNote);
     }
+
+    finalSummaries = summaries;
 
     await writeActivityLog(tx, actor, {
       projectId: existing.projectId,
@@ -1013,27 +1223,40 @@ export async function updateTask(
   });
 
   emitRealtime(actor, {
-    projectId: existing.projectId,
-    taskId: existing.id,
-    summary: `${existing.key}：${summaries.join("，")}`,
+    projectId: initialTask.projectId,
+    taskId: initialTask.id,
+    summary: `${initialTask.key}：${finalSummaries.join("，")}`,
     realtimeType: cascaded.length > 0 ? "GANTT_CASCADED" : "TASK_UPDATED",
   });
 
-  const detail = await getTaskDetail(actor, existing.id);
+  const detail = await getTaskDetail(actor, initialTask.id);
   return { task: detail, cascaded, undoSnapshot };
 }
 
 export async function restoreTaskScheduleBatch(
   actor: ActorContext,
   projectId: string,
-  items: { taskId: string; startDate: string | null; dueDate: string | null }[]
+  items: {
+    taskId: string;
+    startDate: string | null;
+    dueDate: string | null;
+    expectedUpdatedAt?: string | null;
+  }[]
 ) {
   assertScope(actor, "write", "撤销排期顺延");
   assertProjectAccess(actor, projectId);
   if (!items.length) return { restored: 0 };
+  if (items.length > MAX_RESTORE_ITEMS) {
+    throw new AppError(`单次最多恢复 ${MAX_RESTORE_ITEMS} 条任务排期。`, 400);
+  }
 
-  // Validate all dates upfront
+  const seenIds = new Set<string>();
   const parsedItems = items.map((item) => {
+    if (seenIds.has(item.taskId)) {
+      throw new AppError(`撤销快照中包含重复任务 ID：${item.taskId}。`, 400, "DUPLICATE_TASK_ID");
+    }
+    seenIds.add(item.taskId);
+
     const s = parseDateInput(item.startDate);
     const d = parseDateInput(item.dueDate);
     if (item.startDate && !s) throw new AppError("撤销快照中的开始日期格式无效。", 400);
@@ -1041,30 +1264,57 @@ export async function restoreTaskScheduleBatch(
     if (s && d && d.getTime() < s.getTime()) {
       throw new AppError("截止日期不能早于开始日期。", 400);
     }
-    return { taskId: item.taskId, startDate: s, dueDate: d };
+    return {
+      taskId: item.taskId,
+      startDate: s,
+      dueDate: d,
+      expectedUpdatedAt: item.expectedUpdatedAt ?? null,
+    };
   });
 
-  const uniqueIds = Array.from(new Set(parsedItems.map((i) => i.taskId)));
-  const tasks = await prisma.task.findMany({
-    where: { id: { in: uniqueIds }, projectId },
-  });
-
-  // Strictly block cross-project or non-existent task IDs
-  if (tasks.length !== uniqueIds.length) {
-    throw new PermissionError(
-      "存在无效或不属于目标项目的任务 ID，已拒绝批量撤销排期。",
-      403,
-      "CROSS_PROJECT_TASK_DENIED"
-    );
-  }
-  for (const t of tasks) {
-    assertTaskWriteAccess(actor, t, "撤销任务排期");
-  }
+  const uniqueIds = Array.from(seenIds);
 
   await prisma.$transaction(async (tx) => {
+    await tx.$executeRaw`SELECT id FROM "Project" WHERE id = ${projectId} FOR UPDATE`;
+
+    const tasks = await tx.task.findMany({
+      where: { id: { in: uniqueIds }, projectId },
+      include: { status: { select: { category: true } } },
+    });
+
+    if (tasks.length !== uniqueIds.length) {
+      throw new PermissionError(
+        "存在无效或不属于目标项目的任务 ID，已拒绝批量撤销排期。",
+        403,
+        "CROSS_PROJECT_TASK_DENIED"
+      );
+    }
+
+    const taskById = new Map(tasks.map((t) => [t.id, t]));
     for (const item of parsedItems) {
-      await tx.task.updateMany({
-        where: { id: item.taskId, projectId },
+      const t = taskById.get(item.taskId)!;
+      assertTaskWriteAccess(actor, t, "撤销任务排期");
+
+      if (t.status.category === "DONE") {
+        throw new AppError(
+          `任务 ${t.key} 已完成，无法再通过撤销快照覆盖其历史排期。`,
+          409,
+          "SCHEDULE_STALE_DONE"
+        );
+      }
+
+      if (item.expectedUpdatedAt && t.updatedAt.toISOString() !== item.expectedUpdatedAt) {
+        throw new AppError(
+          `任务 ${t.key} 在顺延后已被其他人修改，撤销操作已中止以避免覆盖最新变更。`,
+          409,
+          "SCHEDULE_CONFLICT"
+        );
+      }
+    }
+
+    for (const item of parsedItems) {
+      await tx.task.update({
+        where: { id: item.taskId },
         data: {
           startDate: item.startDate,
           dueDate: item.dueDate,
@@ -1089,29 +1339,33 @@ export async function restoreTaskScheduleBatch(
 }
 
 export async function deleteTask(actor: ActorContext, taskIdOrKey: string) {
-  const existing = await resolveTaskByIdOrKey(actor, taskIdOrKey);
-  assertTaskWriteAccess(actor, existing, "删除任务");
-
-  if (actor.onlyAssignedToSelf) {
-    const childTasks = await prisma.task.findMany({
-      where: { parentId: existing.id },
-      select: { id: true, key: true, assigneeId: true, creatorId: true },
-    });
-    const teammatesChildren = childTasks.filter(
-      (sub) => sub.assigneeId !== actor.userId && sub.creatorId !== actor.userId
-    );
-    if (teammatesChildren.length > 0) {
-      throw new PermissionError(
-        `权限受限：当前令牌开启了「仅限本人任务」约束，父任务下存在同事名下的子任务（${teammatesChildren
-          .map((c) => c.key)
-          .join("、")}），禁止级联删除。`,
-        403,
-        "ONLY_ASSIGNED_TO_SELF_SUBTASKS"
-      );
-    }
-  }
+  const initialTask = await resolveTaskByIdOrKey(actor, taskIdOrKey);
+  assertTaskWriteAccess(actor, initialTask, "删除任务");
 
   await prisma.$transaction(async (tx) => {
+    await tx.$executeRaw`SELECT id FROM "Project" WHERE id = ${initialTask.projectId} FOR UPDATE`;
+
+    const existing = await tx.task.findUnique({ where: { id: initialTask.id } });
+    if (!existing) throw new AppError("任务不存在或已被删除。", 404, "TASK_NOT_FOUND");
+    assertTaskWriteAccess(actor, existing, "删除任务");
+
+    if (isSelfAssignedOnly(actor)) {
+      const childTasks = await tx.task.findMany({
+        where: { parentId: existing.id },
+        select: { id: true, key: true, assigneeId: true },
+      });
+      const teammatesChildren = childTasks.filter((sub) => sub.assigneeId !== actor.userId);
+      if (teammatesChildren.length > 0) {
+        throw new PermissionError(
+          `权限受限：父任务下存在非本人负责的子任务（${teammatesChildren
+            .map((c) => c.key)
+            .join("、")}），禁止级联删除。`,
+          403,
+          "ONLY_ASSIGNED_TO_SELF_SUBTASKS"
+        );
+      }
+    }
+
     await tx.task.delete({ where: { id: existing.id } });
     if (existing.parentId) {
       await syncParentTaskStatus(tx, existing.parentId, existing.projectId);
@@ -1124,12 +1378,12 @@ export async function deleteTask(actor: ActorContext, taskIdOrKey: string) {
   });
 
   emitRealtime(actor, {
-    projectId: existing.projectId,
-    summary: `删除了任务 ${existing.key}「${existing.title}」`,
+    projectId: initialTask.projectId,
+    summary: `删除了任务 ${initialTask.key}「${initialTask.title}」`,
     realtimeType: "TASK_DELETED",
   });
 
-  return { deleted: true, key: existing.key };
+  return { deleted: true, key: initialTask.key };
 }
 
 export async function addTaskDependency(
@@ -1239,7 +1493,11 @@ export async function logTaskTime(
 
   const hours = Number(input.hours);
   if (!Number.isFinite(hours) || hours <= 0 || hours > 200) {
-    throw new AppError("耗时必须为大于 0 且不超过 200 的有效数字（小时）。", 400);
+    throw new AppError("耗时必须为 0.1 ~ 200 之间的有效数字（小时）。", 400);
+  }
+  const roundedHours = Math.round(hours * 10) / 10;
+  if (roundedHours < 0.1) {
+    throw new AppError("耗时至少需要 0.1 小时（四舍五入至 0.1 后不可为 0）。", 400);
   }
   const loggedDate = input.loggedDate ? parseDateInput(input.loggedDate) : startOfUtcDay(new Date());
   if (input.loggedDate && !loggedDate) {
@@ -1250,8 +1508,8 @@ export async function logTaskTime(
     data: {
       taskId: task.id,
       userId: actor.userId,
-      hours: Math.round(hours * 10) / 10,
-      note: input.note?.trim() ?? "",
+      hours: roundedHours,
+      note: (input.note?.trim() ?? "").slice(0, 500),
       loggedDate: loggedDate ?? startOfUtcDay(new Date()),
     },
     include: {
@@ -1278,10 +1536,84 @@ export async function logTaskTime(
 }
 
 export async function listBlockersAndRisks(actor: ActorContext, projectIdOrKey?: string) {
-  const all = await listTasks(actor, { projectIdOrKey });
-  const active = all.filter((t) => t.statusCategory !== "DONE");
-  const blocked = active.filter((t) => t.isBlocked);
-  const overdue = active.filter((t) => t.isOverdue);
+  assertScope(actor, "read", "查看风险与阻塞任务");
+
+  let projectIdFilter: string | { in: string[] } | undefined;
+  if (projectIdOrKey) {
+    const project = await resolveProjectByIdOrKey(actor, projectIdOrKey);
+    projectIdFilter = project.id;
+  } else if (actor.allowedProjectIds) {
+    projectIdFilter = { in: actor.allowedProjectIds };
+  }
+
+  const today = startOfUtcDay(new Date());
+  const tasks = await prisma.task.findMany({
+    where: {
+      projectId: projectIdFilter,
+      status: { category: { not: "DONE" } },
+      OR: [{ isBlocked: true }, { dueDate: { lt: today } }],
+    },
+    orderBy: [{ sortOrder: "asc" }, { createdAt: "asc" }],
+    include: {
+      project: { select: { id: true, key: true, name: true } },
+      status: true,
+      module: { select: { id: true, name: true, color: true } },
+      assignee: { select: { id: true, name: true, avatarColor: true, title: true } },
+      subtasks: { select: { id: true, status: { select: { category: true } } } },
+    },
+  });
+
+  const taskIds = tasks.map((t) => t.id);
+  const timeSums =
+    taskIds.length > 0
+      ? await prisma.timeLog.groupBy({
+          by: ["taskId"],
+          where: { taskId: { in: taskIds } },
+          _sum: { hours: true },
+        })
+      : [];
+  const loggedMap = new Map(
+    timeSums.map((r) => [r.taskId, Math.round((r._sum.hours ?? 0) * 10) / 10])
+  );
+
+  const normalized = tasks
+    .filter((t) => canAccessProject(actor, t.projectId))
+    .map((t) => {
+      const doneSubs = t.subtasks.filter((s) => s.status.category === "DONE").length;
+      const totalSubs = t.subtasks.length;
+      return {
+        id: t.id,
+        key: t.key,
+        projectId: t.projectId,
+        projectKey: t.project.key,
+        projectName: t.project.name,
+        moduleId: t.moduleId,
+        moduleName: t.module?.name ?? null,
+        parentId: t.parentId,
+        title: t.title,
+        priority: t.priority,
+        roleTag: t.roleTag,
+        statusId: t.statusId,
+        statusName: t.status.name,
+        statusCategory: t.status.category,
+        statusColor: t.status.color,
+        assigneeId: t.assigneeId,
+        assigneeName: t.assignee?.name ?? null,
+        startDate: formatIsoDate(t.startDate) || null,
+        dueDate: formatIsoDate(t.dueDate) || null,
+        estimatedHours: t.estimatedHours,
+        loggedHours: loggedMap.get(t.id) ?? 0,
+        isBlocked: t.isBlocked,
+        blockReason: t.blockReason,
+        isOverdue: Boolean(t.dueDate && startOfUtcDay(t.dueDate).getTime() < today.getTime()),
+        subtaskCount: totalSubs,
+        subtaskDoneCount: doneSubs,
+        progressPercent: totalSubs > 0 ? Math.round((doneSubs / totalSubs) * 100) : 0,
+      };
+    });
+
+  const blocked = normalized.filter((t) => t.isBlocked);
+  const overdue = normalized.filter((t) => t.isOverdue);
   return {
     blockedCount: blocked.length,
     overdueCount: overdue.length,
@@ -1321,10 +1653,15 @@ export async function getTeamWorkload(
 
   let span = 21;
   if (options.days !== undefined) {
-    if (!Number.isFinite(options.days) || !Number.isInteger(options.days)) {
-      throw new AppError("days 参数必须为整数（7~60）。", 400, "INVALID_DAYS");
+    if (
+      !Number.isFinite(options.days) ||
+      !Number.isInteger(options.days) ||
+      options.days < 7 ||
+      options.days > 60
+    ) {
+      throw new AppError("days 参数必须为 7~60 之间的整数。", 400, "INVALID_DAYS");
     }
-    span = Math.min(Math.max(options.days, 7), 60);
+    span = options.days;
   }
   const rangeEnd = addDays(rangeStart, span - 1);
 
@@ -1342,7 +1679,11 @@ export async function getTeamWorkload(
       },
     }),
     prisma.task.findMany({
-      where: { projectId: projectIdFilter },
+      where: {
+        projectId: projectIdFilter,
+        assigneeId: { not: null },
+        status: { category: { not: "DONE" } },
+      },
       include: {
         status: true,
         module: { select: { name: true } },

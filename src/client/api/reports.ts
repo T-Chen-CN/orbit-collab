@@ -23,7 +23,10 @@ function buildTimeReportPath(query: TimeReportQuery, format: "json" | "csv"): st
 }
 
 export const reportsApi = {
-  getWorkload(params: { startDate: string; days: number; projectId?: string }) {
+  getWorkload(
+    params: { startDate: string; days: number; projectId?: string },
+    options?: { signal?: AbortSignal }
+  ) {
     const qs = new URLSearchParams({
       startDate: params.startDate,
       days: String(params.days),
@@ -31,11 +34,15 @@ export const reportsApi = {
     if (params.projectId) {
       qs.set("projectId", params.projectId);
     }
-    return apiFetch<WorkloadResponse>(`/api/workload?${qs.toString()}`);
+    return apiFetch<WorkloadResponse>(`/api/workload?${qs.toString()}`, {
+      signal: options?.signal,
+    });
   },
 
-  getTimeReport(query: TimeReportQuery) {
-    return apiFetch<TimeReportData>(buildTimeReportPath(query, "json"));
+  getTimeReport(query: TimeReportQuery, options?: { signal?: AbortSignal }) {
+    return apiFetch<TimeReportData>(buildTimeReportPath(query, "json"), {
+      signal: options?.signal,
+    });
   },
 
   exportTimeReportCsv(query: TimeReportQuery) {

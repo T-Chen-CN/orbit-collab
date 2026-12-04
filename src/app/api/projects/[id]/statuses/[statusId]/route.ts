@@ -10,7 +10,7 @@ const patchSchema = z.object({
     .regex(/^#[0-9a-fA-F]{6}$/, "颜色须为 6 位十六进制格式")
     .optional(),
   category: z.enum(["BACKLOG", "TODO", "IN_PROGRESS", "REVIEW", "DONE"]).optional(),
-  position: z.number().int().optional(),
+  position: z.number().int().min(0).max(1000).optional(),
 });
 
 export async function PATCH(

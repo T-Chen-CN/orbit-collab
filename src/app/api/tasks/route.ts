@@ -10,14 +10,14 @@ const createTaskSchema = z.object({
   statusId: z.string().nullable().optional(),
   assigneeId: z.string().nullable().optional(),
   title: z.string().min(1).max(200),
-  description: z.string().optional(),
+  description: z.string().max(10000).optional(),
   priority: z.enum(["URGENT", "HIGH", "MEDIUM", "LOW"]).optional(),
-  roleTag: z.string().nullable().optional(),
+  roleTag: z.string().max(40).nullable().optional(),
   startDate: z.string().nullable().optional(),
   dueDate: z.string().nullable().optional(),
   estimatedHours: z
     .number({ required_error: "预估工时不能为空" })
-    .positive("预估工时必须大于 0")
+    .min(0.1, "预估工时至少需要 0.1 小时")
     .max(10000, "预估工时不能超过 10000 小时"),
 });
 

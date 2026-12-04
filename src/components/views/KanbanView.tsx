@@ -1,18 +1,24 @@
 "use client";
 
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   DndContext,
   DragEndEvent,
   DragOverlay,
   DragStartEvent,
+  KeyboardSensor,
   PointerSensor,
   closestCorners,
   useDroppable,
   useSensor,
   useSensors,
 } from "@dnd-kit/core";
-import { SortableContext, useSortable, verticalListSortingStrategy } from "@dnd-kit/sortable";
+import {
+  SortableContext,
+  sortableKeyboardCoordinates,
+  useSortable,
+  verticalListSortingStrategy,
+} from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
 import { AlertOctagon, Calendar, CheckSquare, Plus, Search, SlidersHorizontal } from "lucide-react";
 import { projectsApi, tasksApi } from "@/client/api";
@@ -35,24 +41,24 @@ import type {
   UserSummary,
   WorkflowStatusItem,
 } from "@/shared/types/orbit";
-import { cn, generateRankBetween } from "@/shared/utils";
+import { canRoleEditTask, cn, generateRankBetween } from "@/shared/utils";
 
 function KanbanCard({
   task,
   moduleColor,
   moduleName,
-  canDrag,
+  canEdit,
   onClick,
 }: {
   task: TaskItem;
   moduleColor?: string;
   moduleName?: string;
-  canDrag: boolean;
+  canEdit: boolean;
   onClick: () => void;
 }) {
   const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({
     id: task.id,
-    disabled: !canDrag,
+    disabled: !canEdit,
   });
 
   const style = {
@@ -68,7 +74,8 @@ function KanbanCard({
       {...listeners}
       onClick={onClick}
       className={cn(
-        "group relative cursor-pointer overflow-hidden rounded-control border border-hairline bg-surface px-3 py-2.5 shadow-ds-xs transition-[border-color,box-shadow,opacity] duration-[var(--duration-fast)] hover:border-strong",
+        "group relative overflow-hidden rounded-control border border-hairline bg-surface px-3 py-2.5 shadow-ds-xs transition-[border-color,box-shadow,opacity] duration-[var(--duration-fast)] hover:border-strong",
+        canEdit ? "cursor-grab active:cursor-grabbing" : "cursor-pointer",
         isDragging && "opacity-40 ring-2 ring-accent"
       )}
     >
@@ -163,6 +170,7 @@ function KanbanColumn({
   status,
   tasks,
   modulesMap,
+  currentUser,
   canWrite,
   onSelectTask,
   onQuickCreate,
@@ -170,23 +178,33 @@ function KanbanColumn({
   status: WorkflowStatusItem;
   tasks: TaskItem[];
   modulesMap: Map<string, { name: string; color: string }>;
+  currentUser: UserSummary;
   canWrite: boolean;
   onSelectTask: (id: string) => void;
-  onQuickCreate: (statusId: string, title: string, estimatedHours: number) => Promise<void>;
+  onQuickCreate: (statusId: string, title: string, estimatedHours: number) => Promise<boolean>;
 }) {
   const { setNodeRef, isOver } = useDroppable({ id: `col:${status.id}` });
   const [adding, setAdding] = useState(false);
+  const [creating, setCreating] = useState(false);
   const [draftTitle, setDraftTitle] = useState("");
   const [draftHours, setDraftHours] = useState("8");
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
+    if (creating) return;
     const hours = Number(draftHours);
     if (!draftTitle.trim() || !Number.isFinite(hours) || hours <= 0) return;
-    await onQuickCreate(status.id, draftTitle.trim(), hours);
-    setDraftTitle("");
-    setDraftHours("8");
-    setAdding(false);
+    setCreating(true);
+    try {
+      const ok = await onQuickCreate(status.id, draftTitle.trim(), hours);
+      if (ok) {
+        setDraftTitle("");
+        setDraftHours("8");
+        setAdding(false);
+      }
+    } finally {
+      setCreating(false);
+    }
   }
 
   return (
@@ -226,7 +244,7 @@ function KanbanColumn({
                 task={t}
                 moduleName={mod?.name}
                 moduleColor={mod?.color}
-                canDrag={canWrite}
+                canEdit={canRoleEditTask(currentUser.role, currentUser.id, t.assigneeId)}
                 onClick={() => onSelectTask(t.id)}
               />
             );
@@ -266,6 +284,7 @@ function KanbanColumn({
                   variant="ghost"
                   size="xs"
                   className="h-6 px-2"
+                  disabled={creating}
                   onClick={() => {
                     setAdding(false);
                     setDraftTitle("");
@@ -274,7 +293,13 @@ function KanbanColumn({
                 >
                   取消
                 </Button>
-                <Button type="submit" variant="primary" size="xs" className="h-6 px-2.5">
+                <Button
+                  type="submit"
+                  variant="primary"
+                  size="xs"
+                  loading={creating}
+                  className="h-6 px-2.5"
+                >
                   添加
                 </Button>
               </div>
@@ -312,17 +337,26 @@ export function KanbanView({
   const [showSubtasks, setShowSubtasks] = useState(true);
   const [activeDragId, setActiveDragId] = useState<string | null>(null);
   const [optimisticMoves, setOptimisticMoves] = useState<
-    Record<string, { statusId: string; sortOrder: string }>
+    Record<string, { statusId: string; sortOrder: string; seq: number }>
   >({});
+  const moveSeqRef = useRef(0);
 
   const [newColOpen, setNewColOpen] = useState(false);
+  const [creatingCol, setCreatingCol] = useState(false);
   const [colName, setColName] = useState("");
   const [colCat, setColCat] = useState<"BACKLOG" | "TODO" | "IN_PROGRESS" | "REVIEW" | "DONE">(
     "IN_PROGRESS"
   );
   const [colColor, setColColor] = useState("#2563eb");
 
-  const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 5 } }));
+  useEffect(() => {
+    setFilterModule("");
+  }, [project.id]);
+
+  const sensors = useSensors(
+    useSensor(PointerSensor, { activationConstraint: { distance: 5 } }),
+    useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates })
+  );
 
   const modulesMap = useMemo(() => {
     const m = new Map<string, { name: string; color: string }>();
@@ -385,8 +419,10 @@ export function KanbanView({
     const overId = String(over.id);
     const draggedTask = tasks.find((t) => t.id === draggedId);
     if (!draggedTask) return;
+    if (!canRoleEditTask(currentUser.role, currentUser.id, draggedTask.assigneeId)) return;
 
-    let targetStatusId = draggedTask.statusId;
+    const currentStatusId = optimisticMoves[draggedId]?.statusId ?? draggedTask.statusId;
+    let targetStatusId = currentStatusId;
     let prevSortOrder: string | null = null;
     let nextSortOrder: string | null = null;
 
@@ -416,15 +452,19 @@ export function KanbanView({
       }
     }
 
-    if (draggedId === overId && targetStatusId === draggedTask.statusId) return;
+    if (draggedId === overId && targetStatusId === currentStatusId) return;
 
-    const optimisticSortOrder = generateRankBetween(prevSortOrder, nextSortOrder);
-
-    setOptimisticMoves((prev) => ({
-      ...prev,
-      [draggedId]: { statusId: targetStatusId, sortOrder: optimisticSortOrder },
-    }));
+    let activeSeq: number | null = null;
     try {
+      const optimisticSortOrder = generateRankBetween(prevSortOrder, nextSortOrder);
+      const seq = ++moveSeqRef.current;
+      activeSeq = seq;
+
+      setOptimisticMoves((prev) => ({
+        ...prev,
+        [draggedId]: { statusId: targetStatusId, sortOrder: optimisticSortOrder, seq },
+      }));
+
       await tasksApi.update(draggedId, {
         statusId: targetStatusId,
         prevSortOrder,
@@ -434,32 +474,45 @@ export function KanbanView({
     } catch (err) {
       onToast({ title: err instanceof Error ? err.message : "移动任务失败", variant: "error" });
     } finally {
-      setOptimisticMoves((prev) => {
-        const next = { ...prev };
-        delete next[draggedId];
-        return next;
-      });
+      if (activeSeq !== null) {
+        const mySeq = activeSeq;
+        setOptimisticMoves((prev) => {
+          const current = prev[draggedId];
+          if (!current || current.seq !== mySeq) return prev;
+          const next = { ...prev };
+          delete next[draggedId];
+          return next;
+        });
+      }
     }
   }
 
-  async function handleQuickCreate(statusId: string, title: string, estimatedHours: number) {
+  async function handleQuickCreate(
+    statusId: string,
+    title: string,
+    estimatedHours: number
+  ): Promise<boolean> {
     try {
       await tasksApi.create({
         projectId: project.id,
         statusId,
         moduleId: filterModule || null,
-        assigneeId: filterAssignee || null,
+        assigneeId: currentUser.role === "MEMBER" ? currentUser.id : filterAssignee || null,
         title,
         estimatedHours,
       });
       await onRefresh();
+      return true;
     } catch (err) {
       onToast({ title: err instanceof Error ? err.message : "创建任务失败", variant: "error" });
+      return false;
     }
   }
 
   async function handleAddColumn(e: React.FormEvent) {
     e.preventDefault();
+    if (creatingCol) return;
+    setCreatingCol(true);
     try {
       await projectsApi.createStatus(project.id, { name: colName, category: colCat, color: colColor });
       setColName("");
@@ -468,6 +521,8 @@ export function KanbanView({
       await onRefresh();
     } catch (err) {
       onToast({ title: err instanceof Error ? err.message : "新增失败", variant: "error" });
+    } finally {
+      setCreatingCol(false);
     }
   }
 
@@ -564,6 +619,7 @@ export function KanbanView({
                 status={st}
                 tasks={tasksByStatus.get(st.id) ?? []}
                 modulesMap={modulesMap}
+                currentUser={currentUser}
                 canWrite={canWrite}
                 onSelectTask={onSelectTask}
                 onQuickCreate={handleQuickCreate}
@@ -626,10 +682,14 @@ export function KanbanView({
             </Field>
           </div>
           <div className="flex justify-end gap-2 border-t border-hairline pt-3.5">
-            <Button variant="secondary" onClick={() => setNewColOpen(false)}>
+            <Button
+              variant="secondary"
+              disabled={creatingCol}
+              onClick={() => setNewColOpen(false)}
+            >
               取消
             </Button>
-            <Button type="submit" variant="primary">
+            <Button type="submit" variant="primary" loading={creatingCol}>
               新增列
             </Button>
           </div>

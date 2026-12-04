@@ -38,6 +38,7 @@ docker compose -f docker-compose.prod.yml logs -f orbit
 ### 首次启动初始化行为（支持 Web 交互引导与脚本无人值守两种模式）
 
 - 容器启动时会自动执行 **`prisma migrate deploy`**，仅运行受版本控制的正式 SQL 迁移，不会执行破坏性的 `db push`。
+- **安全隔离与密钥保护**：`docker-compose.prod.yml` 将网络划分为 `frontend`（Caddy + Orbit）与仅限内部通信的 `backend`（Orbit + PostgreSQL，`internal: true`），公网与 Caddy 均无法直连 `postgres:5432`；启动脚本会自动对含特殊字符的 `POSTGRES_PASSWORD` 进行 URL 编码并在完成初始化后从 Node 进程环境中清除明文数据库/引导凭据。
 - **模式 A（推荐默认）：Web 浏览器直接交互式初始化（`ORBIT_BOOTSTRAP_ADMIN=false`）**
   - **无需在 `.env` 中存放管理员密码**。
   - 容器启动后，直接在浏览器访问 `https://orbit.your-company.com`，系统检测到空库会自动进入「首次初始化工作台」页面，由你亲自设置管理员姓名、邮箱与密码。
@@ -65,7 +66,11 @@ curl -fsS https://orbit.your-company.com/.well-known/oauth-authorization-server
 https://orbit.your-company.com/api/mcp
 ```
 
-Agent 即可通过 OAuth 2.1（PKCE）或 Device Flow 完成登录授权。若团队使用其他自定义协议的桌面 IDE，可在 `.env` 中通过 `ORBIT_OAUTH_EXTRA_SCHEMES=custom-ide` 扩展回调白名单。
+Agent 即可通过 OAuth 2.1（PKCE）或 Device Flow 完成登录授权。常见安全扩展环境变量（可在 `.env` 中按需配置）：
+
+- `ORBIT_OAUTH_EXTRA_SCHEMES`：扩展允许的桌面 IDE 自定义回调协议（逗号分隔，如 `custom-ide`）。
+- `ORBIT_OAUTH_ALLOWED_REDIRECT_HOSTS`（Policy 3A 可选白名单）：限制外部 HTTPS OAuth 回调域名白名单（逗号分隔，支持精确域名或 `.your-company.com` 后缀；留空时允许标准 HTTPS 客户端回调，配置后除本机回环地址与已允许桌面 IDE 协议外，仅放行白名单内的 HTTPS 域名）。
+- `ORBIT_MCP_ALLOWED_ORIGINS`：允许浏览器端跨域访问 `/api/mcp` 的额外 Origin 列表（逗号分隔完整 Origin，如 `https://mcp-console.your-company.com`；默认仅允许 Orbit 自身公网 Origin）。
 
 ---
 
@@ -87,7 +92,8 @@ Agent 即可通过 OAuth 2.1（PKCE）或 Device Flow 完成登录授权。若�
 
 > **关键注意事项**：
 > 1. `/api/events`（SSE 实时推送）与 `/api/mcp`（Streamable HTTP MCP）**必须关闭缓冲与压缩**（`proxy_buffering off; gzip off; proxy_read_timeout 3600s;`）。
-> 2. 反向代理必须覆盖写入 **`X-Real-IP`**（如 Nginx `proxy_set_header X-Real-IP $remote_addr;` 或 Caddy `header_up X-Real-IP {remote_host}`），并配合 `ORBIT_TRUST_PROXY=true` 确保登录限流读取真实客户端 IP 而非伪造头。
+> 2. 反向代理必须覆盖写入真实客户端 IP 头（如 Nginx `proxy_set_header X-Real-IP $remote_addr;` 或 Caddy `header_up X-Real-IP {remote_host}`），并配合 `ORBIT_TRUST_PROXY=true` 与 `ORBIT_PROXY_IP_HEADER=x-real-ip`（若链路使用 `X-Forwarded-For` 可显式设为 `x-forwarded-for`，系统将仅读取最右侧可信代理追加的 IP）确保登录限流读取真实客户端 IP 而非伪造头。
+> 3. Nginx 配置中请将 `orbit.example.com` 统一替换为实际域名，避免将未经校验的 `$host` 直接写入重定向或 `X-Forwarded-Host`。
 
 ---
 
@@ -118,19 +124,30 @@ pnpm dev
 
 ## 七、日常运维与数据备份
 
+> 建议将备份文件保存在代码仓库目录之外（例如 `~/orbit-backups` 或通过 `.env` / 环境变量 `ORBIT_BACKUP_DIR=/var/backups/orbit` 指定），避免误纳入 Docker 构建上下文或 Git 仓库。
+
 ```bash
-# PostgreSQL 逻辑备份
+# PostgreSQL 二进制自定义格式逻辑备份（推荐，与 upgrade.sh 一致）
+mkdir -p ~/orbit-backups && chmod 700 ~/orbit-backups
 docker compose -f docker-compose.prod.yml exec -T postgres \
-  pg_dump -U orbit orbit | gzip > orbit-backup-$(date +%F).sql.gz
+  pg_dump -U orbit -d orbit -Fc > ~/orbit-backups/orbit-$(date -u +%Y%m%dT%H%M%SZ).dump
 
-# 从备份恢复
-gunzip -c orbit-backup-YYYY-MM-DD.sql.gz | \
-  docker compose -f docker-compose.prod.yml exec -T postgres psql -U orbit orbit
+# 验证备份归档可读
+docker compose -f docker-compose.prod.yml exec -T postgres \
+  pg_restore -l < ~/orbit-backups/orbit-YYYYMMDDTHHMMSSZ.dump | head
 
-# 推荐：使用内置一键安全升级脚本（自动先备份数据库 + 保留上一版回滚镜像 + 注入版本元数据）
-./deploy/upgrade.sh              # 升级至最新 main
-./deploy/upgrade.sh v1.1.0       # 或升级至指定 GitHub Release 版本
-./deploy/upgrade.sh --rollback   # 升级异常时一键切回上一版镜像
+# 从备份恢复（务必先停止 orbit，避免活跃连接阻塞 --clean 清理）
+docker compose -f docker-compose.prod.yml stop orbit
+docker compose -f docker-compose.prod.yml exec -T postgres \
+  pg_restore -U orbit -d orbit --clean --if-exists --no-owner --single-transaction \
+  < ~/orbit-backups/orbit-YYYYMMDDTHHMMSSZ.dump
+docker compose -f docker-compose.prod.yml start orbit
+
+# 推荐：使用内置一键安全升级脚本（先构建新镜像 -> 切换前热备校验 -> 保留健康版回滚镜像 -> 必要时自动重载 Caddy）
+./deploy/upgrade.sh                                                     # 升级至最新 main
+./deploy/upgrade.sh v1.2.0                                              # 或升级至指定 GitHub Release 版本
+./deploy/upgrade.sh --rollback                                          # 仅回滚至上一健康版本镜像与 Git 引用
+./deploy/upgrade.sh --rollback --restore-db ~/orbit-backups/pre-upgrade-.../orbit.dump  # 同时回滚数据库
 ```
 
-> 管理员登录后也可在工作台 **「团队与工作流 → 系统版本与安全升级」** 面板查看当前版本号/Commit，并一键检查 GitHub Releases 最新版本与更新说明。
+> 可选环境变量：`ORBIT_BACKUP_DIR`（备份目录，默认 `$HOME/orbit-backups`，自动保留最近 10 份）、`ORBIT_BACKUP_HOOK`（自定义备份脚本路径）。管理员登录后也可在工作台 **「团队与工作流 → 系统版本与安全升级」** 面板查看当前版本号/Commit，并一键检查 GitHub Releases 最新版本与更新说明。

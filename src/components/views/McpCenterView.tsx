@@ -5,6 +5,8 @@ import {
   Check,
   Copy,
   ExternalLink,
+  Eye,
+  EyeOff,
   KeyRound,
   MessageSquareCode,
   Play,
@@ -50,6 +52,10 @@ const SOURCE_BADGE: Record<string, { label: string; tone: "accent" | "primary" |
   PAT: { label: "手动 PAT", tone: "neutral" },
 };
 
+function isSafeHttpUrl(url: string): boolean {
+  return /^https?:\/\//i.test(url);
+}
+
 export function McpCenterView({
   currentUser,
   projects,
@@ -76,7 +82,7 @@ export function McpCenterView({
   const [tokenName, setTokenName] = useState(`${currentUser.name}-AI研发助手`);
   const [allowWrite, setAllowWrite] = useState(currentUser.role !== "VIEWER");
   const [allowAdmin, setAllowAdmin] = useState(false);
-  const [onlyAssignedToSelf, setOnlyAssignedToSelf] = useState(currentUser.role === "MEMBER");
+  const effectiveOnlyAssignedToSelf = currentUser.role !== "ADMIN";
   const [selectedProjects, setSelectedProjects] = useState<string[]>([]);
   const [expiresInDays, setExpiresInDays] = useState<string>("90");
   const [creating, setCreating] = useState(false);
@@ -89,6 +95,7 @@ export function McpCenterView({
     scopes: string[];
   } | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // Live Device-Flow demo trigger
   const [demoDevice, setDemoDevice] = useState<{
@@ -96,10 +103,12 @@ export function McpCenterView({
     user_code: string;
     verification_uri_complete: string;
   } | null>(null);
-  const [pollingDevice, setPollingDevice] = useState(false);
+  const [startingDemoDevice, setStartingDemoDevice] = useState(false);
+  const [claimingDemoDevice, setClaimingDemoDevice] = useState(false);
 
   // Built-in live MCP JSON-RPC Sandbox tester
   const [testToken, setTestToken] = useState("");
+  const [showTestToken, setShowTestToken] = useState(false);
   const [testTool, setTestTool] = useState("whoami");
   const [testArgsJson, setTestArgsJson] = useState("{}");
   const [testRunning, setTestRunning] = useState(false);
@@ -116,14 +125,39 @@ export function McpCenterView({
     onToastRef.current = onToast;
   }, [onToast]);
 
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current) {
+        clearTimeout(copyTimerRef.current);
+      }
+    };
+  }, []);
+
+  const abortControllerRef = useRef<AbortController | null>(null);
+  const reqSeqRef = useRef(0);
+  const prevRefreshSignalRef = useRef(refreshSignal);
+
   const loadData = useCallback(async (silent = false) => {
+    abortControllerRef.current?.abort();
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
+    const seq = ++reqSeqRef.current;
+
     if (!silent) setLoading(true);
     try {
-      const res = await mcpApi.listTokens();
+      const res = await mcpApi.listTokens({ signal: controller.signal });
+      if (seq !== reqSeqRef.current) return;
       setTokens(res.tokens);
       setTeamTokens(res.teamTokens ?? []);
       setAgentLogs(res.agentActivities);
     } catch (err) {
+      if (
+        controller.signal.aborted ||
+        seq !== reqSeqRef.current ||
+        (err instanceof Error && err.name === "AbortError")
+      ) {
+        return;
+      }
       if (!silent) {
         onToastRef.current({
           title: err instanceof Error ? err.message : "加载 MCP 中心失败",
@@ -131,32 +165,48 @@ export function McpCenterView({
         });
       }
     } finally {
-      if (!silent) setLoading(false);
+      if (seq === reqSeqRef.current) {
+        setLoading(false);
+      }
     }
   }, []);
 
   useEffect(() => {
     void loadData(false);
+    return () => {
+      abortControllerRef.current?.abort();
+    };
   }, [loadData]);
 
-  // Auto-refresh token list & agent audit log on SSE MCP_TOKEN_UPDATED / task events
+  // Auto-refresh token list & agent audit log ONLY when refreshSignal increments
   useEffect(() => {
-    if (refreshSignal > 0) {
-      void loadData(true);
+    if (refreshSignal !== prevRefreshSignalRef.current) {
+      prevRefreshSignalRef.current = refreshSignal;
+      if (refreshSignal > 0) {
+        void loadData(true);
+      }
     }
   }, [refreshSignal, loadData]);
 
   async function copyText(id: string, text: string) {
     try {
       await navigator.clipboard.writeText(text);
+      if (copyTimerRef.current) {
+        clearTimeout(copyTimerRef.current);
+      }
       setCopiedKey(id);
-      setTimeout(() => setCopiedKey((prev) => (prev === id ? null : prev)), 1800);
+      copyTimerRef.current = setTimeout(() => {
+        setCopiedKey((prev) => (prev === id ? null : prev));
+        copyTimerRef.current = null;
+      }, 1800);
     } catch {
       onToast({ title: "浏览器剪贴板受限，请手动选中复制", variant: "error" });
     }
   }
 
   async function handleStartDemoDeviceFlow() {
+    if (startingDemoDevice) return;
+    setStartingDemoDevice(true);
     try {
       const res = await oauthApi.startDeviceFlow("演示 AI Agent");
       setDemoDevice(res);
@@ -167,12 +217,14 @@ export function McpCenterView({
       });
     } catch (err) {
       onToast({ title: err instanceof Error ? err.message : "发起失败", variant: "error" });
+    } finally {
+      setStartingDemoDevice(false);
     }
   }
 
   async function handleClaimDemoDeviceToken() {
-    if (!demoDevice) return;
-    setPollingDevice(true);
+    if (!demoDevice || claimingDemoDevice) return;
+    setClaimingDemoDevice(true);
     try {
       const data = await oauthApi.pollDeviceToken(demoDevice.device_code);
       if (!data.ok || !data.access_token) {
@@ -190,13 +242,19 @@ export function McpCenterView({
         variant: "success",
       });
       await loadData(true);
+    } catch (err) {
+      onToast({
+        title: err instanceof Error ? err.message : "领取 Token 失败，请稍后重试",
+        variant: "error",
+      });
     } finally {
-      setPollingDevice(false);
+      setClaimingDemoDevice(false);
     }
   }
 
   async function handleMintToken(e: React.FormEvent) {
     e.preventDefault();
+    if (creating) return;
     setCreating(true);
     try {
       const scopes: string[] = ["read"];
@@ -206,7 +264,7 @@ export function McpCenterView({
       const res = await mcpApi.mintToken({
         name: tokenName,
         scopes,
-        onlyAssignedToSelf,
+        onlyAssignedToSelf: effectiveOnlyAssignedToSelf,
         allowedProjectIds: selectedProjects.length > 0 ? selectedProjects : null,
         expiresInDays: expiresInDays ? Number(expiresInDays) : null,
       });
@@ -254,11 +312,21 @@ export function McpCenterView({
       return;
     }
     let parsedArgs: Record<string, unknown> = {};
-    try {
-      parsedArgs = testArgsJson.trim() ? JSON.parse(testArgsJson) : {};
-    } catch {
-      onToast({ title: "工具参数不是合法的 JSON 格式", variant: "error" });
-      return;
+    if (testTool !== "tools/list") {
+      try {
+        const parsed: unknown = testArgsJson.trim() ? JSON.parse(testArgsJson) : {};
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+          onToast({
+            title: "工具参数必须是 JSON 对象（例如 {\"project\": \"CORE\"}）",
+            variant: "error",
+          });
+          return;
+        }
+        parsedArgs = parsed as Record<string, unknown>;
+      } catch {
+        onToast({ title: "工具参数不是合法的 JSON 格式", variant: "error" });
+        return;
+      }
     }
 
     setTestRunning(true);
@@ -448,9 +516,14 @@ export function McpCenterView({
                 <Text as="span" variant="caption" tone="secondary">
                   立即验证「设备码生成 → 网页登录授权 → 自动换领 Token」完整链路
                 </Text>
-                <Button variant="primary" size="sm" onClick={handleStartDemoDeviceFlow}>
-                  <Sparkles className="h-3.5 w-3.5" />
-                  <span>发起设备码授权测试</span>
+                <Button
+                  variant="primary"
+                  size="sm"
+                  loading={startingDemoDevice}
+                  onClick={() => void handleStartDemoDeviceFlow()}
+                >
+                  {!startingDemoDevice && <Sparkles className="h-3.5 w-3.5" />}
+                  <span>{startingDemoDevice ? "生成中..." : "发起设备码授权测试"}</span>
                 </Button>
               </div>
             ) : (
@@ -460,22 +533,24 @@ export function McpCenterView({
                   <strong className="font-mono-code text-accent">{demoDevice.user_code}</strong>）
                 </Text>
                 <div className="flex items-center gap-2">
-                  <a
-                    href={demoDevice.verification_uri_complete}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="inline-flex h-7 items-center gap-1 rounded-control border border-hairline bg-surface px-2.5 text-caption font-medium text-fg transition-colors hover:border-strong"
-                  >
-                    打开授权页
-                    <ExternalLink className="h-3 w-3" />
-                  </a>
+                  {isSafeHttpUrl(demoDevice.verification_uri_complete) && (
+                    <a
+                      href={demoDevice.verification_uri_complete}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex h-7 items-center gap-1 rounded-control border border-hairline bg-surface px-2.5 text-caption font-medium text-fg transition-colors hover:border-strong"
+                    >
+                      打开授权页
+                      <ExternalLink className="h-3 w-3" />
+                    </a>
+                  )}
                   <Button
                     variant="primary"
                     size="xs"
-                    loading={pollingDevice}
-                    onClick={handleClaimDemoDeviceToken}
+                    loading={claimingDemoDevice}
+                    onClick={() => void handleClaimDemoDeviceToken()}
                   >
-                    {pollingDevice ? "领取中..." : "第 2 步：领取 Token"}
+                    {claimingDemoDevice ? "领取中..." : "第 2 步：领取 Token"}
                   </Button>
                 </div>
               </div>
@@ -488,23 +563,33 @@ export function McpCenterView({
       {mintedSecret && (
         <Card className="relative space-y-3 overflow-hidden border-success-border p-4 pl-5">
           <span className="absolute inset-y-0 left-0 w-[3px] bg-success-solid" />
-          <div className="flex items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="flex items-center gap-2 text-label font-semibold text-success">
-              <ShieldCheck className="h-4 w-4" />
+              <ShieldCheck className="h-4 w-4 shrink-0" />
               PAT「{mintedSecret.name}」已签发（明文仅展示这一次，请立即保存）
             </span>
-            <Button
-              variant="subtle"
-              size="xs"
-              onClick={() => void copyText("raw", mintedSecret.rawToken)}
-            >
-              {copiedKey === "raw" ? (
-                <Check className="h-3.5 w-3.5 text-success" />
-              ) : (
-                <Copy className="h-3.5 w-3.5" />
-              )}
-              <span>复制 Token</span>
-            </Button>
+            <div className="flex items-center gap-1.5">
+              <Button
+                variant="subtle"
+                size="xs"
+                onClick={() => void copyText("raw", mintedSecret.rawToken)}
+              >
+                {copiedKey === "raw" ? (
+                  <Check className="h-3.5 w-3.5 text-success" />
+                ) : (
+                  <Copy className="h-3.5 w-3.5" />
+                )}
+                <span>复制 Token</span>
+              </Button>
+              <Button
+                variant="secondary"
+                size="xs"
+                onClick={() => setMintedSecret(null)}
+              >
+                <EyeOff className="h-3.5 w-3.5" />
+                <span>我已妥善保存，隐藏密钥</span>
+              </Button>
+            </div>
           </div>
           <div className="rounded-control border border-hairline bg-sidebar px-3 py-2 font-mono-code text-caption break-all text-fg">
             {mintedSecret.rawToken}
@@ -606,19 +691,45 @@ export function McpCenterView({
             <div className="space-y-2.5 rounded-card border border-hairline bg-sidebar p-3">
               <div className="flex items-center gap-1.5 text-caption font-semibold text-fg">
                 <ShieldAlert className="h-3.5 w-3.5 text-warning" />
-                细粒度安全收紧（推荐开启）
+                细粒度安全约束
               </div>
-              <label className="flex cursor-pointer items-start gap-2 text-fg">
-                <input
-                  type="checkbox"
-                  checked={onlyAssignedToSelf}
-                  onChange={(e) => setOnlyAssignedToSelf(e.target.checked)}
-                  className="mt-0.5 accent-accent"
-                />
-                <span>
-                  <strong>仅限操作本人任务</strong>（禁止 Agent 修改或改派同事的任务）
-                </span>
-              </label>
+              {currentUser.role === "MEMBER" ? (
+                <label className="flex cursor-not-allowed items-start gap-2 text-fg">
+                  <input
+                    type="checkbox"
+                    checked={true}
+                    disabled
+                    readOnly
+                    className="mt-0.5 accent-accent"
+                  />
+                  <span>
+                    <strong>仅限操作本人任务（全局强制）</strong>
+                    <span className="mt-0.5 block text-fg-muted">
+                      普通成员全局仅限操作指派给本人的任务（管理员豁免）
+                    </span>
+                  </span>
+                </label>
+              ) : currentUser.role === "ADMIN" ? (
+                <div className="flex items-start gap-2 rounded-control border border-hairline bg-surface px-2.5 py-2 text-fg-secondary">
+                  <ShieldCheck className="mt-0.5 h-3.5 w-3.5 shrink-0 text-accent" />
+                  <span>
+                    <strong className="text-fg">管理员豁免「仅限本人任务」限制</strong>
+                    <span className="mt-0.5 block text-fg-muted">
+                      ADMIN 令牌免受指派归属限制，可按授权范围与项目白名单操作团队任务。
+                    </span>
+                  </span>
+                </div>
+              ) : (
+                <div className="flex items-start gap-2 rounded-control border border-hairline bg-surface px-2.5 py-2 text-fg-secondary">
+                  <ShieldAlert className="mt-0.5 h-3.5 w-3.5 shrink-0 text-fg-muted" />
+                  <span>
+                    <strong className="text-fg">只读访客角色</strong>
+                    <span className="mt-0.5 block text-fg-muted">
+                      当前账号仅支持只读查询（read），不可执行任务写操作。
+                    </span>
+                  </span>
+                </div>
+              )}
 
               <div>
                 <Text variant="caption" tone="secondary" className="mb-1.5">
@@ -693,12 +804,25 @@ export function McpCenterView({
           </div>
 
           <div className="mt-3.5 space-y-2.5">
-            <Input
-              value={testToken}
-              onChange={(e) => setTestToken(e.target.value)}
-              placeholder="粘贴 OAuth / PAT Bearer Token（orb_oat_... 或 orb_pat_...）"
-              className="font-mono-code text-caption"
-            />
+            <div className="flex items-center gap-2">
+              <Input
+                type={showTestToken ? "text" : "password"}
+                autoComplete="off"
+                value={testToken}
+                onChange={(e) => setTestToken(e.target.value)}
+                placeholder="粘贴 OAuth / PAT Bearer Token（orb_oat_... 或 orb_pat_...）"
+                className="flex-1 font-mono-code text-caption"
+              />
+              <IconButton
+                variant="secondary"
+                size="md"
+                onClick={() => setShowTestToken((prev) => !prev)}
+                title={showTestToken ? "隐藏 Token 明文" : "显示 Token 明文"}
+                aria-label={showTestToken ? "隐藏 Token 明文" : "显示 Token 明文"}
+              >
+                {showTestToken ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+              </IconButton>
+            </div>
 
             <div className="flex flex-wrap gap-2">
               <Select

@@ -61,14 +61,23 @@ export function assertProjectAccess(actor: ActorContext, projectId: string): voi
   }
 }
 
+/**
+ * Global 2A RBAC policy:
+ * - ADMIN is exempt from assigned-to-self restrictions across Web UI & MCP.
+ * - Non-ADMIN roles (MEMBER / VIEWER) can only modify tasks explicitly assigned to themselves.
+ */
+export function isSelfAssignedOnly(actor: ActorContext): boolean {
+  return actor.role !== "ADMIN";
+}
+
 export function canWriteTask(
   actor: ActorContext,
   task: { projectId: string; assigneeId?: string | null; creatorId?: string | null }
 ): boolean {
   if (!hasScope(actor, "write")) return false;
   if (!canAccessProject(actor, task.projectId)) return false;
-  if (actor.onlyAssignedToSelf) {
-    return task.assigneeId === actor.userId || task.creatorId === actor.userId;
+  if (isSelfAssignedOnly(actor)) {
+    return Boolean(task.assigneeId && task.assigneeId === actor.userId);
   }
   return true;
 }
@@ -80,11 +89,11 @@ export function assertTaskWriteAccess(
 ): void {
   assertScope(actor, "write", actionLabel);
   assertProjectAccess(actor, task.projectId);
-  if (actor.onlyAssignedToSelf) {
-    const isMine = task.assigneeId === actor.userId || task.creatorId === actor.userId;
-    if (!isMine) {
+  if (isSelfAssignedOnly(actor)) {
+    const isAssignedToSelf = Boolean(task.assigneeId && task.assigneeId === actor.userId);
+    if (!isAssignedToSelf) {
       throw new PermissionError(
-        `权限受限：当前 MCP Token 开启了「仅限本人任务」约束，无权${actionLabel}${
+        `权限受限：普通成员仅允许操作指派给本人的任务，无权${actionLabel}${
           task.key ? `（${task.key}）` : ""
         }。`,
         403,
@@ -94,10 +103,24 @@ export function assertTaskWriteAccess(
   }
 }
 
-export function assertCanAssignTo(actor: ActorContext, targetAssigneeId: string | null | undefined): void {
-  if (actor.onlyAssignedToSelf && targetAssigneeId && targetAssigneeId !== actor.userId) {
+export function assertCanAssignTo(
+  actor: ActorContext,
+  targetAssigneeId: string | null | undefined,
+  options?: { requireAssignedToSelf?: boolean }
+): void {
+  if (!isSelfAssignedOnly(actor)) return;
+
+  if (targetAssigneeId && targetAssigneeId !== actor.userId) {
     throw new PermissionError(
-      "权限受限：当前 MCP Token 开启了「仅限本人任务」约束，不能将任务指派或改派给其他成员。",
+      "权限受限：普通成员仅允许操作指派给本人的任务，不能将任务指派或改派给其他成员。",
+      403,
+      "ONLY_ASSIGNED_TO_SELF"
+    );
+  }
+
+  if (options?.requireAssignedToSelf && !targetAssigneeId) {
+    throw new PermissionError(
+      "权限受限：普通成员不能取消任务的本人指派，请联系管理员调整负责人。",
       403,
       "ONLY_ASSIGNED_TO_SELF"
     );

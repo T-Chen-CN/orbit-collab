@@ -93,7 +93,7 @@ export function OverviewView({
       </div>
 
       {/* Unified 4-Column Metric Strip */}
-      <Card className="grid grid-cols-2 divide-y divide-hairline overflow-hidden sm:divide-y-0 lg:grid-cols-4 lg:divide-x">
+      <Card className="grid grid-cols-2 divide-y divide-hairline overflow-hidden lg:grid-cols-4 lg:divide-x lg:divide-y-0">
         <button
           type="button"
           onClick={() => onNavigateTab("hierarchy")}

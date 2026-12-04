@@ -9,7 +9,7 @@ const createUserSchema = z.object({
   title: z.string().max(60).optional(),
   role: z.enum(["ADMIN", "MEMBER", "VIEWER"]),
   password: z.string().min(8, "初始密码至少需要 8 位").max(128),
-  dailyCapacityHours: z.number().positive().max(24).optional(),
+  dailyCapacityHours: z.number().min(0.5, "每日标准工时产能至少 0.5 小时").max(24).optional(),
   avatarColor: z
     .string()
     .regex(/^#[0-9a-fA-F]{6}$/, "颜色须为 6 位十六进制格式")

@@ -6,6 +6,7 @@ export {
   MOTION_PRESETS_META,
 } from "./tokens";
 export {
+  MotionProvider,
   FadeIn,
   StaggerGroup,
   StaggerItem,
@@ -16,4 +17,10 @@ export {
   ToastMotionList,
   ToastMotionItem,
 } from "./primitives";
+export {
+  registerOverlay,
+  hasOpenOverlay,
+  useOverlayFocusTrap,
+  resetOverlayStackForTests,
+} from "./overlay";
 export type { FadeInProps } from "./primitives";

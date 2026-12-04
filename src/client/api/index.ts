@@ -1,4 +1,4 @@
-export { ApiClientError, buildApiUrl } from "@/client/api/http";
+export { ApiClientError, buildApiUrl, subscribeUnauthorized } from "@/client/api/http";
 export { authApi } from "@/client/api/auth";
 export { projectsApi } from "@/client/api/projects";
 export { tasksApi } from "@/client/api/tasks";

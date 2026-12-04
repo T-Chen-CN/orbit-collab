@@ -1,24 +1,28 @@
 import { z } from "zod";
 import { requireActor } from "@/server/auth/session";
 import { handleApiError, ok } from "@/server/http";
+import { enforceRateLimit } from "@/server/security/rate-limit";
 import {
   approveAuthorizationCode,
   validateAuthorizationRequest,
 } from "@/server/services/oauth.service";
 
 const approveSchema = z.object({
-  clientId: z.string().min(1),
-  redirectUri: z.string().min(1),
-  codeChallenge: z.string().min(10),
+  clientId: z.string().min(1).max(128),
+  redirectUri: z.string().min(1).max(2048),
+  codeChallenge: z
+    .string()
+    .regex(/^[A-Za-z0-9_-]{43}$/, "PKCE S256 code_challenge 须为 43 位 Base64URL 字符串"),
   codeChallengeMethod: z.string().default("S256"),
-  state: z.string().nullable().optional(),
+  state: z.string().max(1024).nullable().optional(),
   scopes: z.array(z.enum(["read", "write", "admin"])).min(1),
   onlyAssignedToSelf: z.boolean().optional().default(false),
-  allowedProjectIds: z.array(z.string()).nullable().optional(),
+  allowedProjectIds: z.array(z.string().min(1)).max(100).nullable().optional(),
 });
 
 export async function GET(request: Request) {
   try {
+    enforceRateLimit(request, "oauth-authorize-validate", 60, 5 * 60_000);
     const { searchParams } = new URL(request.url);
     const clientId = searchParams.get("client_id") ?? "";
     const redirectUri = searchParams.get("redirect_uri") ?? "";
@@ -31,6 +35,7 @@ export async function GET(request: Request) {
 
 export async function POST(request: Request) {
   try {
+    enforceRateLimit(request, "oauth-authorize-approve", 30, 5 * 60_000);
     const actor = await requireActor(request);
     const body = approveSchema.parse(await request.json());
     const result = await approveAuthorizationCode(actor, body);

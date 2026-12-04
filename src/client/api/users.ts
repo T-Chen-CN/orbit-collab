@@ -1,10 +1,12 @@
 import { apiFetch } from "@/client/api/http";
 import type { UserSummary } from "@/shared/types/orbit";
 
+const enc = encodeURIComponent;
+
 export const usersApi = {
-  list(options?: { includeDisabled?: boolean }) {
+  list(options?: { includeDisabled?: boolean; signal?: AbortSignal }) {
     const qs = options?.includeDisabled ? "?includeDisabled=true" : "";
-    return apiFetch<{ users: UserSummary[] }>(`/api/users${qs}`);
+    return apiFetch<{ users: UserSummary[] }>(`/api/users${qs}`, { signal: options?.signal });
   },
 
   create(input: {
@@ -25,21 +27,21 @@ export const usersApi = {
     userId: string,
     patch: { role?: string; dailyCapacityHours?: number; disabled?: boolean }
   ) {
-    return apiFetch<{ user: UserSummary }>(`/api/users/${userId}`, {
+    return apiFetch<{ user: UserSummary }>(`/api/users/${enc(userId)}`, {
       method: "PATCH",
       body: JSON.stringify(patch),
     });
   },
 
   resetPassword(userId: string, newPassword: string) {
-    return apiFetch<{ ok: boolean }>(`/api/users/${userId}/reset-password`, {
+    return apiFetch<{ ok: boolean }>(`/api/users/${enc(userId)}/reset-password`, {
       method: "POST",
       body: JSON.stringify({ newPassword }),
     });
   },
 
   delete(userId: string) {
-    return apiFetch<{ ok: boolean }>(`/api/users/${userId}`, {
+    return apiFetch<{ ok: boolean }>(`/api/users/${enc(userId)}`, {
       method: "DELETE",
     });
   },

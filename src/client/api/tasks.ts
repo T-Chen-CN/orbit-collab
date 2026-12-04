@@ -27,9 +27,13 @@ export interface UpdateTaskResponse {
   undoSnapshot: ScheduleSnapshotItem[];
 }
 
+const enc = encodeURIComponent;
+
 export const tasksApi = {
-  getDetail(taskId: string) {
-    return apiFetch<{ task: TaskDetailData }>(`/api/tasks/${taskId}`);
+  getDetail(taskId: string, options?: { signal?: AbortSignal }) {
+    return apiFetch<{ task: TaskDetailData }>(`/api/tasks/${enc(taskId)}`, {
+      signal: options?.signal,
+    });
   },
 
   create(input: CreateTaskInput) {
@@ -40,14 +44,14 @@ export const tasksApi = {
   },
 
   update(taskId: string, patch: Record<string, unknown>) {
-    return apiFetch<UpdateTaskResponse>(`/api/tasks/${taskId}`, {
+    return apiFetch<UpdateTaskResponse>(`/api/tasks/${enc(taskId)}`, {
       method: "PATCH",
       body: JSON.stringify(patch),
     });
   },
 
   delete(taskId: string) {
-    return apiFetch<{ ok: boolean }>(`/api/tasks/${taskId}`, {
+    return apiFetch<{ ok: boolean }>(`/api/tasks/${enc(taskId)}`, {
       method: "DELETE",
     });
   },
@@ -64,14 +68,14 @@ export const tasksApi = {
       }[];
     }
   ) {
-    return apiFetch<{ tasks: unknown[] }>(`/api/tasks/${taskId}/split`, {
+    return apiFetch<{ subtasks: unknown[] }>(`/api/tasks/${enc(taskId)}/split`, {
       method: "POST",
       body: JSON.stringify(input),
     });
   },
 
   restoreSchedule(input: { projectId: string; items: ScheduleSnapshotItem[] }) {
-    return apiFetch<{ ok: boolean }>("/api/tasks/restore-schedule", {
+    return apiFetch<{ restored: number }>("/api/tasks/restore-schedule", {
       method: "POST",
       body: JSON.stringify(input),
     });
@@ -85,13 +89,13 @@ export const tasksApi = {
   },
 
   removeDependency(dependencyId: string) {
-    return apiFetch<{ ok: boolean }>(`/api/dependencies/${dependencyId}`, {
+    return apiFetch<{ ok: boolean }>(`/api/dependencies/${enc(dependencyId)}`, {
       method: "DELETE",
     });
   },
 
   logTime(taskId: string, input: { hours: number; note?: string }) {
-    return apiFetch<{ timeLog: unknown }>(`/api/tasks/${taskId}/time-logs`, {
+    return apiFetch<{ timeLog: unknown }>(`/api/tasks/${enc(taskId)}/time-logs`, {
       method: "POST",
       body: JSON.stringify(input),
     });

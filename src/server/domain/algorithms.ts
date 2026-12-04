@@ -181,9 +181,8 @@ export interface ShiftedTaskRecord {
 
 /**
  * Automatic cascading schedule shift (Finish-to-Start) using O(V + E) Kahn topological traversal:
- * - When `movedTaskId` is updated to `[newStartDate, newDueDate]`, any non-DONE downstream
- *   successor whose `startDate <= predecessor.dueDate` is shifted forward to `predecessor.dueDate + 1 day`,
- *   preserving its original duration and propagating transitively across diamond DAGs in linear time.
+ * - Only propagates from `movedTaskId` and downstream nodes that actually shifted, so moving a task
+ *   earlier never triggers unintended cascading of unrelated pre-existing overlaps further downstream.
  * - Already DONE downstream tasks are skipped so completed historical delivery schedules are never altered.
  */
 export function computeCascadeSchedule(
@@ -250,16 +249,18 @@ export function computeCascadeSchedule(
   }
 
   const shiftedIds = new Set<string>();
+  const activePropagators = new Set<string>([movedTaskId]);
   let head = 0;
 
   while (head < topoQueue.length) {
     const predId = topoQueue[head++];
     const predDates = currentDates.get(predId);
+    const shouldPropagate = activePropagators.has(predId);
 
     for (const succId of successorsByPred.get(predId) ?? []) {
       if (!reachable.has(succId)) continue;
 
-      if (predDates?.due) {
+      if (shouldPropagate && predDates?.due) {
         const succTask = taskMap.get(succId);
         const succDates = currentDates.get(succId);
         if (succTask && succDates && (succDates.start || succDates.due)) {
@@ -273,6 +274,7 @@ export function computeCascadeSchedule(
             const shiftedDue = addDays(shiftedStart, duration);
             currentDates.set(succId, { start: shiftedStart, due: shiftedDue });
             shiftedIds.add(succId);
+            activePropagators.add(succId);
           }
         }
       }
@@ -392,9 +394,9 @@ export function countWorkdaysInclusive(start: Date, end: Date): number {
 
 /**
  * Compute Member × Day workload heatmap over [rangeStart, rangeEnd].
- * - Excludes DONE tasks and container parent tasks (which delegate work to subtasks)
- *   so load is never double-counted.
- * - Uses O(1) workday math and clamps daily accumulation to [rangeStart, rangeEnd].
+ * - Pre-groups tasks by assigneeId in O(T) instead of O(U × T).
+ * - Accumulates unrounded exact daily hours before rounding each day once to prevent
+ *   cumulative drift and 0h/taskCount>0 anomalies.
  */
 export function computeWorkloadMatrix(
   users: WorkloadUserInput[],
@@ -410,16 +412,21 @@ export function computeWorkloadMatrix(
     days.push(formatIsoDate(addDays(start, i)));
   }
 
-  const rows: WorkloadUserRow[] = users.map((user) => {
-    const userTasks = tasks.filter(
-      (t) =>
-        t.assigneeId === user.id &&
-        !t.hasSubtasks &&
-        t.statusCategory !== "DONE"
-    );
+  const tasksByUser = new Map<string, WorkloadTaskInput[]>();
+  for (const t of tasks) {
+    if (!t.assigneeId || t.hasSubtasks || t.statusCategory === "DONE") continue;
+    const list = tasksByUser.get(t.assigneeId) ?? [];
+    list.push(t);
+    tasksByUser.set(t.assigneeId, list);
+  }
 
+  const rows: WorkloadUserRow[] = users.map((user) => {
+    const userTasks = tasksByUser.get(user.id) ?? [];
+
+    const rawDailyHours: Record<string, number> = {};
     const dailyLoad: Record<string, DailyLoadCell> = {};
     for (const d of days) {
+      rawDailyHours[d] = 0;
       dailyLoad[d] = { date: d, hours: 0, taskCount: 0, level: "idle" };
     }
 
@@ -433,16 +440,17 @@ export function computeWorkloadMatrix(
       const e = t.dueDate ? startOfUtcDay(t.dueDate) : s;
       const est = Number.isFinite(t.estimatedHours) && t.estimatedHours > 0 ? t.estimatedHours : 0;
 
-      let dailyHours = 0;
+      let exactDaily = 0;
+      let displayDaily = 0;
       totalEstimatedHours += est;
 
       if (s && e && e.getTime() >= s.getTime()) {
         const workdays = countWorkdaysInclusive(s, e);
         const spanDays = diffDays(s, e) + 1;
         const effectiveWorkdays = workdays > 0 ? workdays : Math.max(1, spanDays);
-        dailyHours = Math.round((est / effectiveWorkdays) * 10) / 10;
+        exactDaily = est / effectiveWorkdays;
+        displayDaily = Math.round(exactDaily * 10) / 10;
 
-        // Only iterate over the clamped intersection with [start, end]
         const clampStart = s.getTime() > start.getTime() ? s : start;
         const clampEnd = e.getTime() < end.getTime() ? e : end;
         if (clampEnd.getTime() >= clampStart.getTime()) {
@@ -452,7 +460,7 @@ export function computeWorkloadMatrix(
             if (workdays > 0 && isWeekend(cur)) continue;
             const iso = formatIsoDate(cur);
             if (dailyLoad[iso]) {
-              dailyLoad[iso].hours = Math.round((dailyLoad[iso].hours + dailyHours) * 10) / 10;
+              rawDailyHours[iso] += exactDaily;
               dailyLoad[iso].taskCount += 1;
             }
           }
@@ -463,13 +471,15 @@ export function computeWorkloadMatrix(
         ...t,
         startDateStr: s ? formatIsoDate(s) : null,
         dueDateStr: e ? formatIsoDate(e) : null,
-        dailyHours,
+        dailyHours: displayDaily,
       };
     });
 
     let overloadedDays = 0;
     for (const d of days) {
       const cell = dailyLoad[d];
+      const raw = rawDailyHours[d];
+      cell.hours = raw > 0 ? Math.max(0.1, Math.round(raw * 10) / 10) : 0;
       cell.level = classifyWorkload(cell.hours, user.dailyCapacityHours);
       if (cell.level === "overloaded") overloadedDays += 1;
     }

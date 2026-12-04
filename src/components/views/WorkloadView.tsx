@@ -4,7 +4,16 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import { AlertTriangle, ArrowRight, CalendarRange, ChevronLeft, ChevronRight } from "lucide-react";
 import { Avatar, Badge, Button, SegmentedControl, Spinner, Text } from "@/design-system";
 import { reportsApi, tasksApi } from "@/client/api";
-import { addDays, cn, diffDays, formatIsoDate, startOfUtcDay } from "@/shared/utils";
+import {
+  addDays,
+  canRoleEditTask,
+  cn,
+  diffDays,
+  formatIsoDate,
+  formatLocalIsoDate,
+  startOfUtcDay,
+  todayLocalAsUtcDate,
+} from "@/shared/utils";
 import { ToastItem, UserSummary, WorkloadResponse } from "@/shared/types/orbit";
 
 export interface WorkloadNavTarget {
@@ -105,9 +114,9 @@ export function WorkloadView({
   navTarget?: WorkloadNavTarget | null;
   onOpenGanttForMember?: (userId: string) => void;
 }) {
-  const canWrite = currentUser.role !== "VIEWER";
+  const isAdmin = currentUser.role === "ADMIN";
   const [startDate, setStartDate] = useState(
-    () => navTarget?.startDate ?? formatIsoDate(addDays(new Date(), -2))
+    () => navTarget?.startDate ?? formatIsoDate(addDays(todayLocalAsUtcDate(), -2))
   );
   const [daysCount, setDaysCount] = useState(14);
   const [scopeAllProjects, setScopeAllProjects] = useState(true);
@@ -119,9 +128,12 @@ export function WorkloadView({
   const dragCleanupRef = useRef<(() => void) | null>(null);
   const memberRowRefs = useRef<Record<string, HTMLDivElement | null>>({});
   const highlightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const abortControllerRef = useRef<AbortController | null>(null);
+  const reqSeqRef = useRef(0);
 
   useEffect(() => {
     return () => {
+      abortControllerRef.current?.abort();
       dragCleanupRef.current?.();
       if (highlightTimerRef.current) clearTimeout(highlightTimerRef.current);
     };
@@ -152,23 +164,48 @@ export function WorkloadView({
   }, [pendingFocusUserId, data]);
 
   const loadWorkload = useCallback(async () => {
+    abortControllerRef.current?.abort();
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
+    const seq = ++reqSeqRef.current;
+
     setLoading(true);
     try {
-      const res = await reportsApi.getWorkload({
-        startDate,
-        days: daysCount,
-        projectId: scopeAllProjects ? undefined : projectId,
-      });
+      const res = await reportsApi.getWorkload(
+        {
+          startDate,
+          days: daysCount,
+          projectId: scopeAllProjects ? undefined : projectId,
+        },
+        { signal: controller.signal }
+      );
+      if (seq !== reqSeqRef.current) return;
       setData(res);
     } catch (err) {
+      if (controller.signal.aborted || (err instanceof Error && err.name === "AbortError")) {
+        return;
+      }
+      if (seq !== reqSeqRef.current) return;
       onToast({
         title: err instanceof Error ? err.message : "加载人员负载矩阵失败",
         variant: "error",
       });
     } finally {
-      setLoading(false);
+      if (seq === reqSeqRef.current) {
+        setLoading(false);
+      }
     }
   }, [startDate, daysCount, scopeAllProjects, projectId, onToast]);
+
+  const loadWorkloadRef = useRef(loadWorkload);
+  useEffect(() => {
+    loadWorkloadRef.current = loadWorkload;
+  }, [loadWorkload]);
+
+  const onRefreshProjectRef = useRef(onRefreshProject);
+  useEffect(() => {
+    onRefreshProjectRef.current = onRefreshProject;
+  }, [onRefreshProject]);
 
   useEffect(() => {
     loadWorkload();
@@ -180,7 +217,7 @@ export function WorkloadView({
     fromUserId: string
   ) {
     if (e.button !== 0) return;
-    if (!canWrite) {
+    if (!canRoleEditTask(currentUser.role, currentUser.id, task.assigneeId)) {
       onSelectTask(task.id, task.projectId);
       return;
     }
@@ -202,6 +239,9 @@ export function WorkloadView({
     let latestDeltaDays = 0;
 
     function resolveHit(clientX: number, clientY: number) {
+      if (!isAdmin) {
+        return { hitUserId: fromUserId, hitMemberCard: false };
+      }
       const els = document.elementsFromPoint(clientX, clientY);
       let hitUserId = fromUserId;
       let hitMemberCard = false;
@@ -267,7 +307,7 @@ export function WorkloadView({
       const deltaDays = hitMemberCard ? 0 : Math.round((ev.clientX - startX) / DAY_COL_W);
 
       const patch: Record<string, unknown> = {};
-      const reassigned = targetUserId !== fromUserId;
+      const reassigned = isAdmin && targetUserId !== fromUserId;
       if (reassigned) {
         patch.assigneeId = targetUserId;
       }
@@ -280,19 +320,27 @@ export function WorkloadView({
 
       try {
         const res = await tasksApi.update(task.id, patch);
-        await Promise.all([loadWorkload(), onRefreshProject()]);
+        await Promise.all([loadWorkloadRef.current(), onRefreshProjectRef.current()]);
 
         if (res.cascaded && res.cascaded.length > 0) {
+          const snapshot = res.undoSnapshot;
           onToast({
             title: `已调整 ${task.key} 并自动顺延 ${res.cascaded.length} 条下游任务`,
             variant: "warning",
             actionLabel: "撤销顺延",
             onAction: async () => {
-              await tasksApi.restoreSchedule({
-                projectId: task.projectId,
-                items: res.undoSnapshot,
-              });
-              await Promise.all([loadWorkload(), onRefreshProject()]);
+              try {
+                await tasksApi.restoreSchedule({
+                  projectId: task.projectId,
+                  items: snapshot,
+                });
+                await Promise.all([loadWorkloadRef.current(), onRefreshProjectRef.current()]);
+              } catch (undoErr) {
+                onToast({
+                  title: undoErr instanceof Error ? undoErr.message : "撤销排期顺延失败",
+                  variant: "error",
+                });
+              }
             },
           });
         } else {
@@ -315,7 +363,7 @@ export function WorkloadView({
     window.addEventListener("pointercancel", onPointerCancel);
   }
 
-  const todayIso = formatIsoDate(new Date());
+  const todayIso = formatLocalIsoDate();
   const timelineW = (data?.days.length ?? daysCount) * DAY_COL_W;
   const targetUserName = dragPreview
     ? data?.rows.find((r) => r.user.id === dragPreview.targetUserId)?.user.name
@@ -370,7 +418,7 @@ export function WorkloadView({
             </button>
             <button
               type="button"
-              onClick={() => setStartDate(formatIsoDate(addDays(new Date(), -2)))}
+              onClick={() => setStartDate(formatIsoDate(addDays(todayLocalAsUtcDate(), -2)))}
               className="border-x border-hairline px-2.5 py-0.5 text-caption text-fg-secondary transition-colors hover:text-fg"
             >
               今天
@@ -414,7 +462,7 @@ export function WorkloadView({
                 className="sticky left-0 z-40 flex shrink-0 items-center justify-between border-r border-hairline bg-sidebar px-4 py-2 text-caption font-semibold text-fg-secondary"
               >
                 <span>研发成员</span>
-                <span className="text-micro font-normal text-fg-muted">拖至成员卡改派</span>
+                {isAdmin && <span className="text-micro font-normal text-fg-muted">拖至成员卡改派</span>}
               </div>
               <div className="flex">
                 {data.days.map((d) => {
@@ -628,16 +676,27 @@ export function WorkloadView({
                         );
                         const isBeingDragged = dragPreview?.taskId === t.id;
                         const isCrossProject = t.projectId !== projectId;
+                        const canEditTask = canRoleEditTask(
+                          currentUser.role,
+                          currentUser.id,
+                          t.assigneeId
+                        );
 
                         return (
                           <div
                             key={t.id}
                             onPointerDown={(e) => beginBarPointerDrag(e, t, row.user.id)}
                             style={{ left, width, top: item.lane * LANE_HEIGHT + 6, height: 22 }}
-                            title={`${t.key} ${t.title}（日均 ${t.dailyHours}h · ${t.startDateStr} ~ ${t.dueDateStr}${isCrossProject ? " · 其他项目" : ""}）· 单击看详情 / 拖动改派或调排期`}
+                            title={`${t.key} ${t.title}（日均 ${t.dailyHours}h · ${t.startDateStr} ~ ${t.dueDateStr}${isCrossProject ? " · 其他项目" : ""}）· ${
+                              !canEditTask
+                                ? "单击看详情（只读）"
+                                : isAdmin
+                                  ? "单击看详情 / 拖动改派或调排期"
+                                  : "单击看详情 / 左右拖动调排期"
+                            }`}
                             className={cn(
                               "absolute z-10 flex select-none items-center justify-between gap-1 overflow-hidden rounded-md border px-2 text-caption font-medium shadow-ds-xs transition-opacity duration-[var(--duration-fast)]",
-                              canWrite ? "cursor-grab active:cursor-grabbing" : "cursor-pointer",
+                              canEditTask ? "cursor-grab active:cursor-grabbing" : "cursor-pointer",
                               t.isBlocked
                                 ? "border-danger-border bg-surface pl-2.5 text-fg"
                                 : isCrossProject

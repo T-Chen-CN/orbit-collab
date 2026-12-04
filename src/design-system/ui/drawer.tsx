@@ -1,7 +1,7 @@
 "use client";
 
-import React, { useEffect } from "react";
-import { SlideDrawer } from "@/design-system/motion";
+import React, { useEffect, useId, useRef } from "react";
+import { registerOverlay, SlideDrawer, useOverlayFocusTrap } from "@/design-system/motion";
 import { cn } from "@/shared/utils";
 
 export interface DrawerProps {
@@ -11,6 +11,7 @@ export interface DrawerProps {
   disableEscape?: boolean;
   widthClass?: string;
   className?: string;
+  ariaLabel?: string;
   children: React.ReactNode;
 }
 
@@ -21,16 +22,24 @@ export function Drawer({
   disableEscape = false,
   widthClass = "w-full max-w-[660px]",
   className,
+  ariaLabel = "详情抽屉",
   children,
 }: DrawerProps) {
+  const uid = useId();
+  const panelRef = useRef<HTMLDivElement>(null);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+
   useEffect(() => {
-    if (!open || disableEscape) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [open, disableEscape, onClose]);
+    if (!open) return;
+    return registerOverlay({
+      id: `drawer-${uid}`,
+      onEscape: disableEscape ? undefined : () => onCloseRef.current(),
+      lockScroll: true,
+    });
+  }, [open, disableEscape, uid]);
+
+  useOverlayFocusTrap(open, panelRef);
 
   return (
     <SlideDrawer
@@ -38,6 +47,8 @@ export function Drawer({
       side={side}
       onBackdropClick={onClose}
       zIndexClass="z-drawer"
+      panelRef={panelRef}
+      ariaLabel={ariaLabel}
       panelClassName={cn(
         "flex h-full flex-col bg-surface shadow-ds-modal",
         side === "right" ? "border-l border-hairline" : "border-r border-hairline",

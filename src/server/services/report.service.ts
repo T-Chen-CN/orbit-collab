@@ -306,7 +306,9 @@ export function buildTimeReport(params: {
     if (isLeaf || taskLogged > 0) {
       const mod = task.moduleId ? moduleMap.get(task.moduleId) : undefined;
       const assignee = task.assigneeId ? userMap.get(task.assigneeId) : undefined;
-      const variance = round1(taskLogged - est);
+      const roundedEst = round1(est);
+      const roundedLogged = round1(taskLogged);
+      const variance = round1(roundedLogged - roundedEst);
       taskRows.push({
         taskId: task.id,
         key: task.key,
@@ -320,10 +322,10 @@ export function buildTimeReport(params: {
         statusColor: task.status.color,
         statusCategory: task.status.category,
         isLeaf,
-        estimatedHours: round1(est),
-        loggedHours: round1(taskLogged),
+        estimatedHours: roundedEst,
+        loggedHours: roundedLogged,
         varianceHours: variance,
-        variancePercent: calcVariancePercent(est, taskLogged),
+        variancePercent: calcVariancePercent(roundedEst, roundedLogged),
         isOverBudget,
       });
     }
@@ -413,7 +415,8 @@ export function escapeCsvCell(value: string | number | null | undefined): string
     return Number.isFinite(value) ? String(value) : "";
   }
   let s = String(value);
-  if (/^[=+\-@\t\r]/.test(s)) {
+  // Neutralize formula triggers even when preceded by spaces, tabs, CR, or LF
+  if (/^[\t\r\n]/.test(s) || /^[=+\-@]/.test(s.trimStart())) {
     s = `'${s}`;
   }
   if (/[",\r\n]/.test(s)) {
@@ -518,10 +521,11 @@ export async function getTimeReport(
           { id: options.projectIdOrKey },
           { key: options.projectIdOrKey.toUpperCase() },
         ],
+        ...(actor.allowedProjectIds ? { id: { in: actor.allowedProjectIds } } : {}),
       },
       select: { id: true, key: true, name: true },
     });
-    if (!project) throw new AppError("项目不存在。", 404, "PROJECT_NOT_FOUND");
+    if (!project) throw new AppError("项目不存在或无权访问。", 404, "PROJECT_NOT_FOUND");
     assertProjectAccess(actor, project.id);
     projectIds = [project.id];
     scopeLabel = `${project.key} · ${project.name}`;

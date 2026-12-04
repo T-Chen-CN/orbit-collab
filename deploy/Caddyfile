@@ -1,29 +1,39 @@
 {$ORBIT_DOMAIN} {
+    request_body {
+        max_size 5MB
+    }
+
     @compressible {
-        not path /api/events /api/mcp
+        not path /api/events /api/events/* /api/mcp /api/mcp/*
     }
     encode @compressible zstd gzip
 
     header {
         Strict-Transport-Security "max-age=31536000; includeSubDomains"
         X-Content-Type-Options "nosniff"
-        X-Frame-Options "SAMEORIGIN"
-        Referrer-Policy "strict-origin-when-cross-origin"
+        X-Frame-Options "DENY"
+        ?Referrer-Policy "strict-origin-when-cross-origin"
+        Permissions-Policy "camera=(), microphone=(), geolocation=()"
+        Content-Security-Policy "frame-ancestors 'none'; base-uri 'self'; object-src 'none'"
         -Server
     }
 
     # SSE real-time updates & Streamable HTTP MCP require immediate unbuffered flushing
-    @streaming path /api/events /api/mcp
-    reverse_proxy @streaming orbit:3000 {
-        flush_interval -1
-        header_up X-Real-IP {remote_host}
-        header_up X-Forwarded-Proto {scheme}
-        header_up X-Forwarded-Host {host}
+    @streaming path /api/events /api/events/* /api/mcp /api/mcp/*
+    handle @streaming {
+        reverse_proxy orbit:3000 {
+            flush_interval -1
+            header_up X-Real-IP {remote_host}
+            header_up X-Forwarded-Proto {scheme}
+            header_up X-Forwarded-Host {host}
+        }
     }
 
-    reverse_proxy orbit:3000 {
-        header_up X-Real-IP {remote_host}
-        header_up X-Forwarded-Proto {scheme}
-        header_up X-Forwarded-Host {host}
+    handle {
+        reverse_proxy orbit:3000 {
+            header_up X-Real-IP {remote_host}
+            header_up X-Forwarded-Proto {scheme}
+            header_up X-Forwarded-Host {host}
+        }
     }
 }

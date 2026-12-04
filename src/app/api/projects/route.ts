@@ -4,9 +4,12 @@ import { handleApiError, ok } from "@/server/http";
 import * as projectService from "@/server/services/project.service";
 
 const createProjectSchema = z.object({
-  key: z.string().min(2).max(10),
+  key: z
+    .string()
+    .trim()
+    .regex(/^[A-Za-z][A-Za-z0-9]{1,9}$/, "项目标识须以字母开头，共 2~10 位字母或数字"),
   name: z.string().min(1).max(100),
-  description: z.string().optional(),
+  description: z.string().max(2000).optional(),
   color: z
     .string()
     .regex(/^#[0-9a-fA-F]{6}$/, "颜色须为 6 位十六进制格式")

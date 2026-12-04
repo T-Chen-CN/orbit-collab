@@ -48,9 +48,22 @@ model McpToken {
   revokedAt             DateTime?
   createdAt             DateTime  @default(now())
 
-  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  user           User                       @relation(fields: [userId], references: [id], onDelete: Cascade)
+  refreshHistory OAuthRefreshTokenHistory[]
 
   @@index([userId])
+}
+
+model OAuthRefreshTokenHistory {
+  id               String   @id @default(cuid())
+  mcpTokenId       String
+  refreshTokenHash String   @unique
+  consumedAt       DateTime @default(now())
+
+  mcpToken McpToken @relation(fields: [mcpTokenId], references: [id], onDelete: Cascade)
+
+  @@index([mcpTokenId])
+  @@index([consumedAt])
 }
 
 model OAuthClient {
@@ -101,7 +114,7 @@ model OAuthDeviceCode {
 
   user User? @relation(fields: [userId], references: [id], onDelete: Cascade)
 
-  @@index([userCode])
+  @@index([userId])
   @@index([expiresAt])
 }
 
@@ -214,7 +227,7 @@ model Task {
   estimatedHours Float
   isBlocked      Boolean   @default(false)
   blockReason    String    @default("")
-  sortOrder      String    @default("n")
+  sortOrder      String    @default("V")
   createdAt      DateTime  @default(now())
   updatedAt      DateTime  @updatedAt
 
@@ -222,7 +235,7 @@ model Task {
   module       Module?          @relation(fields: [moduleId], references: [id], onDelete: SetNull)
   parent       Task?            @relation("TaskSubtasks", fields: [parentId], references: [id], onDelete: Cascade)
   subtasks     Task[]           @relation("TaskSubtasks")
-  status       WorkflowStatus   @relation(fields: [statusId], references: [id], onDelete: Restrict)
+  status       WorkflowStatus   @relation(fields: [statusId], references: [id], onDelete: NoAction)
   assignee     User?            @relation("TaskAssignee", fields: [assigneeId], references: [id], onDelete: SetNull)
   creator      User?            @relation("TaskCreator", fields: [creatorId], references: [id], onDelete: SetNull)
   predecessors TaskDependency[] @relation("SuccessorTask")
@@ -231,11 +244,13 @@ model Task {
   gitLinks     GitLink[]
   activities   ActivityLog[]
 
-  @@index([projectId, statusId])
+  @@index([projectId, statusId, sortOrder])
   @@index([projectId, moduleId])
   @@index([projectId, startDate, dueDate])
+  @@index([statusId])
   @@index([parentId])
   @@index([assigneeId])
+  @@index([creatorId])
 }
 
 model TaskDependency {
@@ -249,7 +264,6 @@ model TaskDependency {
   successor   Task @relation("SuccessorTask", fields: [successorId], references: [id], onDelete: Cascade)
 
   @@unique([predecessorId, successorId])
-  @@index([predecessorId])
   @@index([successorId])
 }
 
@@ -265,7 +279,7 @@ model TimeLog {
   task Task @relation(fields: [taskId], references: [id], onDelete: Cascade)
   user User @relation(fields: [userId], references: [id], onDelete: Restrict)
 
-  @@index([taskId])
+  @@index([taskId, loggedDate])
   @@index([userId])
   @@index([loggedDate])
 }
@@ -285,7 +299,7 @@ model GitLink {
   task Task @relation(fields: [taskId], references: [id], onDelete: Cascade)
 
   @@unique([taskId, provider, kind, ref])
-  @@index([taskId])
+  @@index([createdAt])
 }
 
 model ActivityLog {
@@ -306,4 +320,5 @@ model ActivityLog {
 
   @@index([projectId, createdAt])
   @@index([taskId, createdAt])
+  @@index([actorUserId])
 }

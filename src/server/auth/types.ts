@@ -11,6 +11,8 @@ export interface ActorContext {
   role: UserRole;
   dailyCapacityHours: number;
   actorType: ActorType;
+  sessionId?: string;
+  expiresAtMs?: number | null;
   tokenId?: string;
   tokenName?: string;
   scopes: Scope[];
@@ -34,5 +36,15 @@ export class PermissionError extends AppError {
   constructor(message: string, status: 401 | 403 = 403, code = "FORBIDDEN") {
     super(message, status, code);
     this.name = "PermissionError";
+  }
+}
+
+export class RateLimitError extends AppError {
+  retryAfterSec: number;
+
+  constructor(message: string, retryAfterSec: number) {
+    super(message, 429, "RATE_LIMITED");
+    this.name = "RateLimitError";
+    this.retryAfterSec = Math.max(1, retryAfterSec);
   }
 }

@@ -51,11 +51,14 @@ export function SetupView({
 
   useEffect(() => setMounted(true), []);
 
+  const passwordByteLength = new TextEncoder().encode(password).length;
   const passwordTooShort = password.length > 0 && password.length < 8;
+  const passwordTooLong = passwordByteLength > 72;
   const passwordMismatch = confirmPassword.length > 0 && password !== confirmPassword;
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
+    if (loading) return;
     setError("");
 
     if (!name.trim()) {
@@ -68,6 +71,10 @@ export function SetupView({
     }
     if (password.length < 8) {
       setError("管理员密码至少需要 8 位字符。");
+      return;
+    }
+    if (passwordTooLong) {
+      setError("管理员密码 UTF-8 字节长度不能超过 72 字节。");
       return;
     }
     if (password !== confirmPassword) {
@@ -226,8 +233,14 @@ export function SetupView({
                 <Field
                   label="登录密码"
                   required
-                  error={passwordTooShort ? "至少 8 位字符" : undefined}
-                  hint={!passwordTooShort ? "至少 8 位字符" : undefined}
+                  error={
+                    passwordTooShort
+                      ? "至少 8 位字符"
+                      : passwordTooLong
+                        ? "密码 UTF-8 字节长度不能超过 72 字节"
+                        : undefined
+                  }
+                  hint={!passwordTooShort && !passwordTooLong ? "8–72 字节" : undefined}
                 >
                   <div className="relative">
                     <Input
@@ -238,8 +251,8 @@ export function SetupView({
                       onChange={(e) => setPassword(e.target.value)}
                       required
                       minLength={8}
-                      maxLength={128}
-                      invalid={passwordTooShort}
+                      maxLength={72}
+                      invalid={passwordTooShort || passwordTooLong}
                       className="pr-9"
                     />
                     <IconButton
@@ -266,7 +279,7 @@ export function SetupView({
                     onChange={(e) => setConfirmPassword(e.target.value)}
                     required
                     minLength={8}
-                    maxLength={128}
+                    maxLength={72}
                     invalid={passwordMismatch}
                   />
                 </Field>

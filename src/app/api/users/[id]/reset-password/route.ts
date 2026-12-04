@@ -17,7 +17,7 @@ export async function POST(
     const body = resetSchema.parse(await request.json());
     const result = await userService.adminResetUserPassword(actor, id, body.newPassword);
     if (result.isSelf) {
-      await setSessionCookie(actor.userId, result.tokenVersion);
+      await setSessionCookie(actor.userId, result.tokenVersion, actor.sessionId);
     }
     return ok({ ok: true });
   } catch (err) {

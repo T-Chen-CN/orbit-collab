@@ -1,12 +1,14 @@
 import { afterEach, describe, expect, it } from "vitest";
+import { assertValidPassword } from "@/server/auth/password";
 import {
   assertCanAssignTo,
   assertProjectAccess,
   assertScope,
   assertTaskWriteAccess,
+  isSelfAssignedOnly,
   normalizeTokenScopes,
 } from "@/server/auth/permissions";
-import { ActorContext, PermissionError } from "@/server/auth/types";
+import { ActorContext, AppError, PermissionError, RateLimitError } from "@/server/auth/types";
 import {
   computeCascadeSchedule,
   computeHierarchyProgress,
@@ -30,6 +32,7 @@ import {
 } from "@/server/services/git-webhook.service";
 import {
   computePkceS256Challenge,
+  isExternalHttpsRedirectUri,
   isValidRedirectUri,
   verifyPkceS256,
 } from "@/server/services/oauth.service";
@@ -49,7 +52,9 @@ import {
 
 afterEach(() => {
   delete process.env.ORBIT_TRUST_PROXY;
+  delete process.env.ORBIT_PROXY_IP_HEADER;
   delete process.env.ORBIT_OAUTH_EXTRA_SCHEMES;
+  delete process.env.ORBIT_OAUTH_ALLOWED_REDIRECT_HOSTS;
   delete process.env.ORBIT_APP_VERSION;
   clearRateLimitStoreForTests();
   clearReleaseCacheForTests();
@@ -211,6 +216,46 @@ describe("DAG Cycle Detection & O(V+E) Cascading Schedule Shift", () => {
     expect(d.newDueDate).toBe("2026-12-10");
     expect(d.deltaDays).toBe(5);
   });
+
+  it("does not cascade pre-overlapping downstream nodes when moving a task earlier", () => {
+    const tasks = [
+      {
+        id: "A",
+        key: "CORE-1",
+        title: "Root",
+        startDate: startOfUtcDay("2026-12-01"),
+        dueDate: startOfUtcDay("2026-12-05"),
+      },
+      {
+        id: "B",
+        key: "CORE-2",
+        title: "Already overlapping downstream",
+        startDate: startOfUtcDay("2026-12-02"),
+        dueDate: startOfUtcDay("2026-12-06"),
+      },
+      {
+        id: "C",
+        key: "CORE-3",
+        title: "Grandchild overlapping B",
+        startDate: startOfUtcDay("2026-12-04"),
+        dueDate: startOfUtcDay("2026-12-07"),
+      },
+    ];
+    const edges = [
+      { predecessorId: "A", successorId: "B" },
+      { predecessorId: "B", successorId: "C" },
+    ];
+
+    // Moving A earlier (Dec 5 -> Dec 1) must NOT trigger a push on B or C
+    const movedEarlier = computeCascadeSchedule(
+      tasks,
+      edges,
+      "A",
+      startOfUtcDay("2026-12-01"),
+      startOfUtcDay("2026-12-01")
+    );
+    expect(movedEarlier).toEqual([]);
+  });
 });
 
 describe("Workload Heatmap Matrix & O(1) Workday Calculation", () => {
@@ -340,6 +385,47 @@ describe("Workload Heatmap Matrix & O(1) Workday Calculation", () => {
     expect(row.dailyLoad["2026-12-09"].hours).toBeLessThan(2);
     expect(row.overloadedDays).toBe(1);
   });
+
+  it("accumulates unrounded per-day task hours before rounding daily totals", () => {
+    const users = [
+      {
+        id: "u1",
+        name: "苏婉",
+        title: "前端",
+        avatarColor: "#ec4899",
+        role: "MEMBER",
+        dailyCapacityHours: 8,
+      },
+    ];
+    // 3 tasks each 1h across 3 workdays (Mon..Wed) => 1/3 + 1/3 + 1/3 = 1.0h/day (not 0.3*3 = 0.9h)
+    const tasks = [1, 2, 3].map((idx) => ({
+      id: `f-${idx}`,
+      key: `CORE-${idx}`,
+      projectId: "p1",
+      title: `Frac ${idx}`,
+      assigneeId: "u1",
+      statusName: "开发中",
+      statusCategory: "IN_PROGRESS",
+      statusColor: "#f59e0b",
+      priority: "MEDIUM",
+      moduleName: "核心",
+      startDate: startOfUtcDay("2026-12-07"),
+      dueDate: startOfUtcDay("2026-12-09"),
+      estimatedHours: 1,
+      isBlocked: false,
+      hasSubtasks: false,
+    }));
+
+    const res = computeWorkloadMatrix(
+      users,
+      tasks,
+      startOfUtcDay("2026-12-07"),
+      startOfUtcDay("2026-12-09")
+    );
+    expect(res.rows[0].dailyLoad["2026-12-07"].hours).toBe(1);
+    expect(res.rows[0].dailyLoad["2026-12-08"].hours).toBe(1);
+    expect(res.rows[0].dailyLoad["2026-12-09"].hours).toBe(1);
+  });
 });
 
 describe("MCP Role & Token Permission Guard", () => {
@@ -399,6 +485,84 @@ describe("MCP Role & Token Permission Guard", () => {
 
     expect(() => assertCanAssignTo(restrictedMemberAgent, "m2")).toThrow(PermissionError);
     expect(() => assertProjectAccess(restrictedMemberAgent, "proj-B")).toThrow(PermissionError);
+  });
+
+  it("enforces Policy 2A globally for HUMAN MEMBER (no creatorId loophole) while exempting ADMIN", () => {
+    const memberHuman: ActorContext = {
+      userId: "m1",
+      email: "m1@orbit.dev",
+      name: "陈默",
+      title: "后端",
+      avatarColor: "#0ea5e9",
+      role: "MEMBER",
+      dailyCapacityHours: 8,
+      actorType: "HUMAN",
+      scopes: ["read", "write"],
+      onlyAssignedToSelf: false,
+      allowedProjectIds: null,
+    };
+    const adminHuman: ActorContext = {
+      ...memberHuman,
+      userId: "a1",
+      role: "ADMIN",
+      scopes: ["read", "write", "admin"],
+    };
+
+    expect(isSelfAssignedOnly(memberHuman)).toBe(true);
+    expect(isSelfAssignedOnly(adminHuman)).toBe(false);
+
+    // Assigned to self -> allowed
+    expect(() =>
+      assertTaskWriteAccess(memberHuman, {
+        projectId: "proj-A",
+        assigneeId: "m1",
+        creatorId: "a1",
+      })
+    ).not.toThrow();
+
+    // Created by self but unassigned or assigned to colleague -> DENIED under Policy 2A
+    expect(() =>
+      assertTaskWriteAccess(memberHuman, {
+        projectId: "proj-A",
+        assigneeId: null,
+        creatorId: "m1",
+      })
+    ).toThrow(PermissionError);
+    expect(() =>
+      assertTaskWriteAccess(memberHuman, {
+        projectId: "proj-A",
+        assigneeId: "m2",
+        creatorId: "m1",
+      })
+    ).toThrow(PermissionError);
+
+    // Unassigning or reassigning when requireAssignedToSelf=true -> DENIED for MEMBER, allowed for ADMIN
+    expect(() => assertCanAssignTo(memberHuman, null, { requireAssignedToSelf: true })).toThrow(
+      PermissionError
+    );
+    expect(() => assertCanAssignTo(memberHuman, "m2", { requireAssignedToSelf: true })).toThrow(
+      PermissionError
+    );
+    expect(() => assertCanAssignTo(memberHuman, "m1", { requireAssignedToSelf: true })).not.toThrow();
+
+    // ADMIN is globally exempt
+    expect(() =>
+      assertTaskWriteAccess(adminHuman, {
+        projectId: "proj-A",
+        assigneeId: "m2",
+        creatorId: "m1",
+      })
+    ).not.toThrow();
+    expect(() => assertCanAssignTo(adminHuman, "m2", { requireAssignedToSelf: true })).not.toThrow();
+  });
+
+  it("enforces unified password policy (min 8 chars, max 72 UTF-8 bytes, weak blocklist)", () => {
+    expect(() => assertValidPassword("short7")).toThrow(AppError);
+    expect(() => assertValidPassword("orbit123")).toThrow(AppError);
+    expect(() => assertValidPassword("Password123")).toThrow(AppError);
+    // 25 CJK characters = 75 UTF-8 bytes (> 72 bcrypt limit)
+    expect(() => assertValidPassword("密".repeat(25))).toThrow(AppError);
+    expect(() => assertValidPassword("StrongPass!2026")).not.toThrow();
   });
 });
 
@@ -476,13 +640,28 @@ describe("MCP OAuth 2.1 PKCE, Redirect URI Allowlist & Proxy-Safe Rate Limiting"
     expect(isValidRedirectUri("antigravity://oauth/callback")).toBe(true);
     expect(isValidRedirectUri("vscode://orbit/callback")).toBe(true);
 
-    // Rejected schemes & fragments
+    // Rejected schemes & fragments (including bare trailing `#`)
     expect(isValidRedirectUri("http://evil.example.com/steal")).toBe(false);
     expect(isValidRedirectUri("javascript:alert(1)")).toBe(false);
     expect(isValidRedirectUri("file:///etc/passwd")).toBe(false);
     expect(isValidRedirectUri("ftp://example.com/cb")).toBe(false);
     expect(isValidRedirectUri("custom-unknown://cb")).toBe(false);
     expect(isValidRedirectUri("https://client.example.com/cb#fragment")).toBe(false);
+    expect(isValidRedirectUri("https://client.example.com/cb#")).toBe(false);
+
+    // Policy 3A: external HTTPS detection & optional ORBIT_OAUTH_ALLOWED_REDIRECT_HOSTS allowlist
+    expect(isExternalHttpsRedirectUri("https://claude.ai/api/mcp/auth_callback")).toBe(true);
+    expect(isExternalHttpsRedirectUri("https://localhost:8443/cb")).toBe(false);
+    expect(isExternalHttpsRedirectUri("http://127.0.0.1:43210/cb")).toBe(false);
+
+    process.env.ORBIT_OAUTH_ALLOWED_REDIRECT_HOSTS = "claude.ai,*.company.example,.trusted.dev";
+    expect(isValidRedirectUri("https://claude.ai/cb")).toBe(true);
+    expect(isValidRedirectUri("https://app.company.example/cb")).toBe(true);
+    expect(isValidRedirectUri("https://sub.trusted.dev/cb")).toBe(true);
+    expect(isValidRedirectUri("https://evil.attacker.org/cb")).toBe(false);
+    // Loopback and desktop schemes stay allowed regardless of external HTTPS allowlist
+    expect(isValidRedirectUri("http://127.0.0.1:43210/callback")).toBe(true);
+    expect(isValidRedirectUri("cursor://anysphere.cursor/oauth")).toBe(true);
 
     // Extensible via ORBIT_OAUTH_EXTRA_SCHEMES
     process.env.ORBIT_OAUTH_EXTRA_SCHEMES = "my-ide,internal-app";
@@ -511,11 +690,27 @@ describe("MCP OAuth 2.1 PKCE, Redirect URI Allowlist & Proxy-Safe Rate Limiting"
     expect(() => enforceRateLimit(spoofedReq, bucket, 2, 60_000)).not.toThrow();
     expect(() => enforceRateLimit(spoofedReq, bucket, 2, 60_000)).toThrow(/请求过于频繁/);
 
-    // Per-account throttling works independently of IP
+    // Per-account throttling works independently of IP and throws RateLimitError with retryAfterSec
     const acctBucket = `acct-test-${Date.now()}`;
     expect(() => enforceKeyRateLimit(acctBucket, "admin@orbit.dev", 1, 60_000)).not.toThrow();
-    expect(() => enforceKeyRateLimit(acctBucket, "admin@orbit.dev", 1, 60_000)).toThrow(/请求过于频繁/);
+    let caught: unknown;
+    try {
+      enforceKeyRateLimit(acctBucket, "admin@orbit.dev", 1, 60_000);
+    } catch (err) {
+      caught = err;
+    }
+    expect(caught).toBeInstanceOf(RateLimitError);
+    expect((caught as RateLimitError).retryAfterSec).toBeGreaterThanOrEqual(1);
     expect(() => enforceKeyRateLimit(acctBucket, "other@orbit.dev", 1, 60_000)).not.toThrow();
+
+    // Bucket isolation: exhausting keys in bucket B cannot clear a lockout in bucket A
+    const otherBucket = `other-bucket-${Date.now()}`;
+    for (let i = 0; i < 100; i++) {
+      enforceKeyRateLimit(otherBucket, `flood-${i}`, 5, 60_000);
+    }
+    expect(() => enforceKeyRateLimit(acctBucket, "admin@orbit.dev", 1, 60_000)).toThrow(
+      RateLimitError
+    );
   });
 });
 
@@ -562,17 +757,27 @@ describe("Git Webhook Extraction, Signature Verification, URL Sanitization & Par
     });
     expect(verifyGitWebhookSignature("GITEE", giteePlainHeaders, body, secret)).toBe(true);
 
-    // Gitee HMAC-SHA256 signed mode with fresh timestamp
+    // Gitee HMAC-SHA256 signed mode with fresh timestamp + replay rejection
     const freshTs = String(Date.now());
     const giteeSignedHeaders = new Headers({
       "x-gitee-event": "Push Hook",
       "x-gitee-timestamp": freshTs,
       "x-gitee-token": computeGiteeSignature(freshTs, secret),
     });
-    expect(verifyGitWebhookSignature("GITEE", giteeSignedHeaders, body, secret)).toBe(true);
+    expect(
+      verifyGitWebhookSignature("GITEE", giteeSignedHeaders, body, secret, {
+        replayScope: "test-proj",
+      })
+    ).toBe(true);
+    // Exact replay within the same scope must be rejected
+    expect(
+      verifyGitWebhookSignature("GITEE", giteeSignedHeaders, body, secret, {
+        replayScope: "test-proj",
+      })
+    ).toBe(false);
 
-    // Gitee stale timestamp (>1h old) must be rejected
-    const staleTs = String(Date.now() - 2 * 60 * 60 * 1000);
+    // Gitee stale timestamp (>5m old) must be rejected
+    const staleTs = String(Date.now() - 6 * 60 * 1000);
     const giteeStaleHeaders = new Headers({
       "x-gitee-event": "Push Hook",
       "x-gitee-timestamp": staleTs,
@@ -645,6 +850,76 @@ describe("Git Webhook Extraction, Signature Verification, URL Sanitization & Par
       eventAction: "PR_SYNC",
       ref: "MR !19",
     });
+
+    // GitLab non-MR events (Issue, Note, Pipeline) must NOT be misclassified as Merge Requests
+    expect(
+      parseGitWebhookEvents(new Headers({ "x-gitlab-event": "Issue Hook" }), {
+        object_kind: "issue",
+        object_attributes: { iid: 5, title: "CORE-10 issue", action: "open", state: "opened" },
+      })
+    ).toEqual([]);
+    expect(
+      parseGitWebhookEvents(new Headers({ "x-gitlab-event": "Note Hook" }), {
+        object_kind: "note",
+        object_attributes: { note: "CORE-10 comment" },
+      })
+    ).toEqual([]);
+
+    // Editing an already-merged GitLab MR must emit PR_SYNC, not replay PR_MERGE
+    const glMergedEdit = parseGitWebhookEvents(
+      new Headers({ "x-gitlab-event": "Merge Request Hook" }),
+      {
+        object_kind: "merge_request",
+        object_attributes: {
+          iid: 21,
+          title: "CORE-15 已合并 MR 修改标签",
+          action: "update",
+          state: "merged",
+          url: "https://gitlab.example.com/mr/21",
+        },
+      }
+    );
+    expect(glMergedEdit[0]).toMatchObject({
+      provider: "GITLAB",
+      eventAction: "PR_SYNC",
+      state: "MERGED",
+    });
+
+    // GitHub Draft PR opened -> PR_SYNC; ready_for_review -> PR_OPEN
+    const ghDraft = parseGitWebhookEvents(new Headers({ "x-github-event": "pull_request" }), {
+      action: "opened",
+      pull_request: {
+        number: 99,
+        draft: true,
+        title: "WIP CORE-9",
+        merged: false,
+        html_url: "https://github.com/org/repo/pull/99",
+      },
+    });
+    expect(ghDraft[0]?.eventAction).toBe("PR_SYNC");
+
+    const ghReady = parseGitWebhookEvents(new Headers({ "x-github-event": "pull_request" }), {
+      action: "ready_for_review",
+      pull_request: {
+        number: 99,
+        draft: false,
+        title: "feat CORE-9",
+        merged: false,
+        html_url: "https://github.com/org/repo/pull/99",
+      },
+    });
+    expect(ghReady[0]?.eventAction).toBe("PR_OPEN");
+
+    // Push webhook caps commit parsing at 50 items
+    const manyCommits = Array.from({ length: 65 }, (_, i) => ({
+      id: `sha${String(i).padStart(7, "0")}`,
+      message: `chore(CORE-1): commit ${i}`,
+      url: `https://github.com/org/repo/commit/${i}`,
+    }));
+    const capped = parseGitWebhookEvents(new Headers({ "x-github-event": "push" }), {
+      commits: manyCommits,
+    });
+    expect(capped).toHaveLength(50);
   });
 });
 
@@ -745,6 +1020,8 @@ describe("Time Retrospective Report, Date Range Matching & Safe CSV Export", () 
 
     expect(escapeCsvCell("=SUM(A1:A2)")).toBe("'=SUM(A1:A2)");
     expect(escapeCsvCell("+cmd|' /C calc'!A0")).toBe("'+cmd|' /C calc'!A0");
+    expect(escapeCsvCell("  =IMPORTXML(A1)")).toBe("'  =IMPORTXML(A1)");
+    expect(escapeCsvCell("\n=HYPERLINK()")).toBe("\"'\n=HYPERLINK()\"");
     expect(escapeCsvCell(-4.5)).toBe("-4.5");
 
     const csv = formatTimeReportCsv(report);

@@ -15,8 +15,10 @@ import {
   LayoutDashboard,
   ListTree,
   LogOut,
+  Menu,
   Moon,
   Plus,
+  RefreshCw,
   Search,
   Settings,
   Sun,
@@ -31,7 +33,9 @@ import {
   Avatar,
   Badge,
   Button,
+  Drawer,
   Field,
+  hasOpenOverlay,
   IconButton,
   Input,
   Modal,
@@ -58,6 +62,7 @@ import {
   authApi,
   projectsApi,
   subscribeRealtimeEvents,
+  subscribeUnauthorized,
   tasksApi,
   usersApi,
 } from "@/client/api";
@@ -77,6 +82,59 @@ interface NavItemDef {
   icon: React.ReactNode;
   badge?: number | string;
   badgeTone?: string;
+}
+
+class ViewErrorBoundary extends React.Component<
+  { children: React.ReactNode; onReset?: () => void },
+  { hasError: boolean; message: string }
+> {
+  constructor(props: { children: React.ReactNode; onReset?: () => void }) {
+    super(props);
+    this.state = { hasError: false, message: "" };
+  }
+
+  static getDerivedStateFromError(error: unknown) {
+    return {
+      hasError: true,
+      message: error instanceof Error ? error.message : "视图渲染发生意外异常",
+    };
+  }
+
+  override render() {
+    if (this.state.hasError) {
+      return (
+        <div className="flex h-full flex-col items-center justify-center gap-3 p-6 text-center">
+          <div className="flex h-11 w-11 items-center justify-center rounded-modal border border-danger-border bg-danger-soft text-danger">
+            <AlertOctagon className="h-5 w-5" />
+          </div>
+          <Text variant="body" className="font-semibold">
+            当前视图渲染失败
+          </Text>
+          <Text variant="caption" tone="secondary" className="max-w-md">
+            {this.state.message}
+          </Text>
+          <Button
+            variant="secondary"
+            size="sm"
+            onClick={() => {
+              this.setState({ hasError: false, message: "" });
+              this.props.onReset?.();
+            }}
+          >
+            <RefreshCw className="h-3.5 w-3.5" />
+            <span>重新加载视图</span>
+          </Button>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
+
+interface ToastTimerEntry {
+  timer: ReturnType<typeof setTimeout> | null;
+  remainingMs: number;
+  startedAt: number;
 }
 
 export function OrbitWorkspace() {
@@ -104,16 +162,23 @@ export function OrbitWorkspace() {
   const [sseConnected, setSseConnected] = useState(false);
   const [refreshSignal, setRefreshSignal] = useState(0);
   const [projectMenuOpen, setProjectMenuOpen] = useState(false);
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const projectMenuRef = useRef<HTMLDivElement | null>(null);
   const mainScrollRef = useRef<HTMLElement | null>(null);
   const workspaceReqSeq = useRef(0);
   const sseDebounceTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const refreshInFlight = useRef<Promise<void> | null>(null);
+  const refreshPendingRef = useRef(false);
+  const toastTimersRef = useRef<Map<string, ToastTimerEntry>>(new Map());
+  const currentUserRef = useRef<UserSummary | null>(currentUser);
+  currentUserRef.current = currentUser;
 
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const [newTaskOpen, setNewTaskOpen] = useState(false);
   const [newProjectOpen, setNewProjectOpen] = useState(false);
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
+  const [creatingTask, setCreatingTask] = useState(false);
+  const [creatingProject, setCreatingProject] = useState(false);
 
   // Quick new task modal fields
   const [ntTitle, setNtTitle] = useState("");
@@ -152,13 +217,81 @@ export function OrbitWorkspace() {
     };
   }, [projectMenuOpen]);
 
-  const pushToast = useCallback((toast: Omit<ToastItem, "id">) => {
-    const id = `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-    setToasts((prev) => [...prev.slice(-3), { ...toast, id }]);
-    setTimeout(() => {
-      setToasts((prev) => prev.filter((t) => t.id !== id));
-    }, toast.actionLabel ? 9000 : 4500);
+  const clearToastTimer = useCallback((id: string) => {
+    const entry = toastTimersRef.current.get(id);
+    if (entry?.timer) clearTimeout(entry.timer);
+    toastTimersRef.current.delete(id);
   }, []);
+
+  const dismissToast = useCallback(
+    (id: string) => {
+      clearToastTimer(id);
+      setToasts((prev) => prev.filter((t) => t.id !== id));
+    },
+    [clearToastTimer]
+  );
+
+  const scheduleToastDismiss = useCallback(
+    (id: string, durationMs: number) => {
+      const existing = toastTimersRef.current.get(id);
+      if (existing?.timer) clearTimeout(existing.timer);
+      const timer = setTimeout(() => {
+        toastTimersRef.current.delete(id);
+        setToasts((prev) => prev.filter((t) => t.id !== id));
+      }, durationMs);
+      toastTimersRef.current.set(id, {
+        timer,
+        remainingMs: durationMs,
+        startedAt: Date.now(),
+      });
+    },
+    []
+  );
+
+  const pauseToastTimer = useCallback((id: string) => {
+    const entry = toastTimersRef.current.get(id);
+    if (!entry || !entry.timer) return;
+    clearTimeout(entry.timer);
+    const elapsed = Date.now() - entry.startedAt;
+    entry.timer = null;
+    entry.remainingMs = Math.max(800, entry.remainingMs - elapsed);
+  }, []);
+
+  const resumeToastTimer = useCallback(
+    (id: string) => {
+      const entry = toastTimersRef.current.get(id);
+      if (!entry || entry.timer !== null) return;
+      scheduleToastDismiss(id, entry.remainingMs);
+    },
+    [scheduleToastDismiss]
+  );
+
+  useEffect(() => {
+    const timers = toastTimersRef.current;
+    return () => {
+      for (const entry of timers.values()) {
+        if (entry.timer) clearTimeout(entry.timer);
+      }
+      timers.clear();
+    };
+  }, []);
+
+  const pushToast = useCallback(
+    (toast: Omit<ToastItem, "id">) => {
+      const id = `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      const durationMs = toast.actionLabel ? 9000 : 4500;
+      setToasts((prev) => {
+        if (prev.length >= 4) {
+          for (const evicted of prev.slice(0, prev.length - 3)) {
+            clearToastTimer(evicted.id);
+          }
+        }
+        return [...prev.slice(-3), { ...toast, id }];
+      });
+      scheduleToastDismiss(id, durationMs);
+    },
+    [clearToastTimer, scheduleToastDismiss]
+  );
 
   const notifyMessage = useCallback(
     (msg: string, variant?: ToastItem["variant"]) => {
@@ -167,23 +300,47 @@ export function OrbitWorkspace() {
     [pushToast]
   );
 
-  const dismissToast = useCallback((id: string) => {
-    setToasts((prev) => prev.filter((t) => t.id !== id));
+  const resetWorkspaceState = useCallback(() => {
+    workspaceReqSeq.current += 1;
+    setCurrentUser(null);
+    setWorkspace(null);
+    setSelectedTaskId(null);
+    setProjects([]);
+    setUsers([]);
+    setActiveProjectId(null);
+    setProjectsLoaded(false);
+    setActiveTab("overview");
+    setGanttNavTarget(null);
+    setWorkloadNavTarget(null);
+    setProjectMenuOpen(false);
+    setMobileNavOpen(false);
+    setNewTaskOpen(false);
+    setNewProjectOpen(false);
+    setCommandPaletteOpen(false);
   }, []);
 
   const handleAuthFailure = useCallback(
     (err: unknown) => {
       if (err instanceof ApiClientError && err.status === 401) {
-        setCurrentUser(null);
-        setWorkspace(null);
-        setSelectedTaskId(null);
-        pushToast({ title: "登录会话已失效，请重新登录", variant: "warning" });
+        if (currentUserRef.current) {
+          resetWorkspaceState();
+          pushToast({ title: "登录会话已失效，请重新登录", variant: "warning" });
+        }
         return true;
       }
       return false;
     },
-    [pushToast]
+    [pushToast, resetWorkspaceState]
   );
+
+  // Global 401 handler across all views and modals
+  useEffect(() => {
+    return subscribeUnauthorized(() => {
+      if (!currentUserRef.current) return;
+      resetWorkspaceState();
+      pushToastRef.current({ title: "登录会话已失效，请重新登录", variant: "warning" });
+    });
+  }, [resetWorkspaceState]);
 
   const loadSession = useCallback(async () => {
     try {
@@ -208,7 +365,7 @@ export function OrbitWorkspace() {
     try {
       const [projRes, userRes] = await Promise.all([
         projectsApi.list(),
-        usersApi.list({ includeDisabled: true }),
+        usersApi.list({ includeDisabled: currentUser.role === "ADMIN" }),
       ]);
       setProjects(projRes.projects);
       setUsers(userRes.users);
@@ -249,8 +406,9 @@ export function OrbitWorkspace() {
     }
   }, [currentUser, activeProjectId, handleAuthFailure, pushToast]);
 
-  const refreshAll = useCallback(async () => {
+  const refreshAll = useCallback(async (): Promise<void> => {
     if (refreshInFlight.current) {
+      refreshPendingRef.current = true;
       return refreshInFlight.current;
     }
     const job = (async () => {
@@ -258,6 +416,10 @@ export function OrbitWorkspace() {
       setRefreshSignal((s) => s + 1);
     })().finally(() => {
       refreshInFlight.current = null;
+      if (refreshPendingRef.current && currentUserRef.current) {
+        refreshPendingRef.current = false;
+        void refreshAllRef.current();
+      }
     });
     refreshInFlight.current = job;
     return job;
@@ -288,6 +450,10 @@ export function OrbitWorkspace() {
   }, [currentUser, activeProjectId, loadWorkspace]);
 
   const activeUsers = useMemo(() => users.filter((u) => !u.isDisabled), [users]);
+  const assignableUsers = useMemo(
+    () => activeUsers.filter((u) => u.role !== "VIEWER"),
+    [activeUsers]
+  );
 
   // Stable SSE connection per logged-in user
   const userId = currentUser?.id;
@@ -296,14 +462,16 @@ export function OrbitWorkspace() {
     let disposed = false;
 
     const unsubscribe = subscribeRealtimeEvents({
-      onConnected: () => {
-        if (!disposed) setSseConnected(true);
+      onConnected: ({ reconnected }) => {
+        if (disposed) return;
+        setSseConnected(true);
+        if (reconnected) {
+          void refreshAllRef.current();
+        }
       },
       onRevoked: () => {
         if (disposed) return;
-        setCurrentUser(null);
-        setWorkspace(null);
-        setSelectedTaskId(null);
+        resetWorkspaceState();
         pushToastRef.current({
           title: "当前账号会话已被吊销，请重新登录",
           variant: "warning",
@@ -336,28 +504,34 @@ export function OrbitWorkspace() {
       unsubscribe();
       setSseConnected(false);
     };
-  }, [userId]);
+  }, [userId, resetWorkspaceState]);
 
   async function handleLogout() {
-    await authApi.logout();
-    setCurrentUser(null);
-    setWorkspace(null);
-    setSelectedTaskId(null);
+    try {
+      await authApi.logout();
+    } catch {
+      // Always clear local session state even if network logout fails
+    } finally {
+      resetWorkspaceState();
+    }
   }
 
   async function handleCreateTask(e: React.FormEvent) {
     e.preventDefault();
-    if (!workspace) return;
+    if (!workspace || !currentUser || creatingTask) return;
     const parsedHours = Number(ntHours);
     if (!Number.isFinite(parsedHours) || parsedHours <= 0) {
       pushToast({ title: "预估工时为必填项，且必须大于 0", variant: "error" });
       return;
     }
+    setCreatingTask(true);
     try {
+      const effectiveAssigneeId =
+        currentUser.role === "ADMIN" ? ntAssigneeId || null : currentUser.id;
       await tasksApi.create({
         projectId: workspace.project.id,
         moduleId: ntModuleId || null,
-        assigneeId: ntAssigneeId || null,
+        assigneeId: effectiveAssigneeId,
         title: ntTitle,
         priority: ntPriority,
         roleTag: ntRoleTag || null,
@@ -367,7 +541,7 @@ export function OrbitWorkspace() {
       });
       setNtTitle("");
       setNtRoleTag("");
-      setNtAssigneeId("");
+      setNtAssigneeId(currentUser.role === "ADMIN" ? "" : currentUser.id);
       setNtPriority("MEDIUM");
       setNtStart("");
       setNtDue("");
@@ -377,11 +551,15 @@ export function OrbitWorkspace() {
       await refreshAll();
     } catch (err) {
       pushToast({ title: err instanceof Error ? err.message : "创建失败", variant: "error" });
+    } finally {
+      setCreatingTask(false);
     }
   }
 
   async function handleCreateProject(e: React.FormEvent) {
     e.preventDefault();
+    if (creatingProject) return;
+    setCreatingProject(true);
     try {
       const res = await projectsApi.create({
         key: npKey,
@@ -399,15 +577,26 @@ export function OrbitWorkspace() {
       pushToast({ title: `项目「${res.project.name}」已创建`, variant: "success" });
     } catch (err) {
       pushToast({ title: err instanceof Error ? err.message : "创建失败", variant: "error" });
+    } finally {
+      setCreatingProject(false);
     }
   }
 
   const openNewTaskModal = useCallback(() => {
-    if (!workspace) return;
+    if (!workspace || !currentUser) return;
     setNtModuleId(workspace.modules[0]?.id ?? "");
+    setNtAssigneeId(currentUser.role === "ADMIN" ? "" : currentUser.id);
     setNtHours("8");
     setNewTaskOpen(true);
-  }, [workspace]);
+  }, [workspace, currentUser]);
+
+  const handleCloseCommandPalette = useCallback(() => {
+    setCommandPaletteOpen(false);
+  }, []);
+
+  const handleToggleTheme = useCallback(() => {
+    setTheme(theme === "dark" ? "light" : "dark");
+  }, [theme, setTheme]);
 
   const handleOpenTaskCrossProject = useCallback(
     (taskId: string, taskProjectId?: string) => {
@@ -460,6 +649,7 @@ export function OrbitWorkspace() {
         !e.metaKey &&
         !e.altKey &&
         e.key.toLowerCase() === "c" &&
+        !hasOpenOverlay() &&
         !commandPaletteOpen &&
         !newTaskOpen &&
         !newProjectOpen &&
@@ -593,242 +783,277 @@ export function OrbitWorkspace() {
   const activeProject = projects.find((p) => p.id === activeProjectId) ?? null;
   const hasNoProjects = projectsLoaded && projects.length === 0;
 
-  return (
-    <div className="flex h-screen overflow-hidden bg-canvas text-fg">
-      {/* Left Navigation Sidebar */}
-      <aside className="flex w-[236px] shrink-0 flex-col border-r border-hairline bg-sidebar">
-        {/* Brand + Theme Toggle */}
-        <div className="flex h-12 shrink-0 items-center justify-between px-3.5">
-          <div className="flex items-center gap-2">
-            <OrbitLogoMark size="sm" />
-            <Text as="span" variant="body" className="font-semibold tracking-tight">
-              Orbit
-            </Text>
-            {appVersion && (
-              <Badge
-                tone="neutral"
-                size="xs"
-                title={`Orbit v${appVersion.version} (${appVersion.commitSha})`}
-                className="font-mono-code"
-              >
-                v{appVersion.version}
-              </Badge>
-            )}
-          </div>
-
-          <IconButton
-            size="sm"
-            onClick={() => setTheme(theme === "dark" ? "light" : "dark")}
-            title={mounted && theme === "dark" ? "切换为浅色外观" : "切换为深色外观"}
-          >
-            {mounted && theme === "dark" ? (
-              <Sun className="h-3.5 w-3.5" />
-            ) : (
-              <Moon className="h-3.5 w-3.5" />
-            )}
-          </IconButton>
-        </div>
-
-        {/* Compact Project Switcher Dropdown */}
-        <div ref={projectMenuRef} className="relative px-2.5 pb-2">
-          <button
-            type="button"
-            onClick={() => setProjectMenuOpen((v) => !v)}
-            className="flex w-full items-center justify-between gap-2 rounded-control border border-hairline bg-surface px-2.5 py-2 text-left shadow-ds-xs transition-colors duration-[var(--duration-fast)] hover:border-strong"
-          >
-            {activeProject ? (
-              <div className="flex min-w-0 items-center gap-2">
-                <span
-                  className="h-2.5 w-2.5 shrink-0 rounded-[3px]"
-                  style={{ backgroundColor: activeProject.color }}
-                />
-                <div className="min-w-0">
-                  <Text variant="label" className="truncate">
-                    {activeProject.name}
-                  </Text>
-                  <div className="flex items-center gap-1.5 font-mono-code text-micro tabular-nums text-fg-muted">
-                    <span>{activeProject.key}</span>
-                    <span>·</span>
-                    <span>{activeProject.progress.percent}%</span>
-                  </div>
-                </div>
-              </div>
-            ) : (
-              <Text as="span" variant="caption" tone="muted">
-                {hasNoProjects ? "暂无研发项目" : "加载项目中..."}
-              </Text>
-            )}
-            <ChevronsUpDown className="h-3.5 w-3.5 shrink-0 text-fg-muted" />
-          </button>
-
-          {projectMenuOpen && (
-            <div className="absolute left-2.5 right-2.5 top-[calc(100%-2px)] z-dropdown rounded-card bg-elevated p-1.5 shadow-ds-popover">
-              <div className="px-2 py-1 text-micro font-semibold uppercase tracking-wider text-fg-muted">
-                研发项目 ({projects.length})
-              </div>
-              <div className="max-h-60 space-y-0.5 overflow-y-auto">
-                {projects.map((p) => {
-                  const active = p.id === activeProjectId;
-                  return (
-                    <button
-                      key={p.id}
-                      type="button"
-                      onClick={() => {
-                        setActiveProjectId(p.id);
-                        setProjectMenuOpen(false);
-                      }}
-                      className={cn(
-                        "w-full rounded-control px-2 py-2 text-left transition-colors duration-[var(--duration-fast)]",
-                        active ? "bg-hover text-fg" : "text-fg-secondary hover:bg-subtle"
-                      )}
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="flex min-w-0 items-center gap-2">
-                          <span
-                            className="h-2 w-2 shrink-0 rounded-[2px]"
-                            style={{ backgroundColor: p.color }}
-                          />
-                          <Text as="span" variant="label" className="truncate">
-                            {p.name}
-                          </Text>
-                        </span>
-                        <span className="flex shrink-0 items-center gap-1.5">
-                          <Text as="span" variant="micro" tone="muted" className="font-mono-code tabular-nums">
-                            {p.progress.percent}%
-                          </Text>
-                          {active && <Check className="h-3.5 w-3.5 text-accent" />}
-                        </span>
-                      </div>
-                      <ProgressBar
-                        percent={p.progress.percent}
-                        color="var(--accent)"
-                        height="h-1"
-                        className="mt-1.5"
-                      />
-                    </button>
-                  );
-                })}
-                {hasNoProjects && (
-                  <div className="px-2 py-3 text-center text-caption text-fg-muted">
-                    尚未创建项目
-                  </div>
-                )}
-              </div>
-              {isAdmin && (
-                <div className="mt-1 border-t border-hairline pt-1">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setProjectMenuOpen(false);
-                      setNewProjectOpen(true);
-                    }}
-                    className="flex w-full items-center gap-2 rounded-control px-2 py-1.5 text-caption font-medium text-fg-secondary transition-colors duration-[var(--duration-fast)] hover:bg-hover hover:text-fg"
-                  >
-                    <FolderPlus className="h-3.5 w-3.5" />
-                    <span>新建研发项目</span>
-                  </button>
-                </div>
-              )}
-            </div>
+  const renderSidebarContent = (isMobileDrawer: boolean) => (
+    <>
+      {/* Brand + Theme Toggle */}
+      <div className="flex h-12 shrink-0 items-center justify-between px-3.5">
+        <div className="flex items-center gap-2">
+          <OrbitLogoMark size="sm" />
+          <Text as="span" variant="body" className="font-semibold tracking-tight">
+            Orbit
+          </Text>
+          {appVersion && (
+            <Badge
+              tone="neutral"
+              size="xs"
+              title={`Orbit v${appVersion.version} (${appVersion.commitSha})`}
+              className="font-mono-code"
+            >
+              v{appVersion.version}
+            </Badge>
           )}
         </div>
 
-        {/* Grouped Navigation Links */}
-        <nav className="flex-1 space-y-4 overflow-y-auto px-2.5 py-2">
-          {navGroups.map((group) => (
-            <div key={group.label}>
-              <div className="mb-1 px-2 text-micro font-semibold tracking-wider text-fg-muted">
-                {group.label}
-              </div>
-              <div className="space-y-0.5">
-                {group.items.map((item) => {
-                  const active = activeTab === item.id;
-                  return (
-                    <button
-                      key={item.id}
-                      type="button"
-                      onClick={() => setActiveTab(item.id)}
-                      className={cn(
-                        "group relative flex w-full items-center justify-between rounded-control px-2.5 py-1.5 text-label transition-colors duration-[var(--duration-fast)]",
-                        active
-                          ? "bg-hover font-medium text-fg"
-                          : "text-fg-secondary hover:bg-hover/60 hover:text-fg"
-                      )}
-                    >
-                      {active && (
-                        <TabIndicator
-                          layoutId="orbit-sidebar-nav-indicator"
-                          className="absolute bottom-1.5 left-0 top-1.5 w-[2.5px] rounded-pill bg-accent"
-                        />
-                      )}
-                      <span className="flex items-center gap-2.5">
-                        <span
-                          className={cn(
-                            "transition-colors duration-[var(--duration-fast)]",
-                            active ? "text-fg" : "text-fg-muted group-hover:text-fg-secondary"
-                          )}
-                        >
-                          {item.icon}
-                        </span>
-                        <span>{item.label}</span>
-                      </span>
-                      {item.badge !== undefined && (
-                        <span
-                          className={cn(
-                            "rounded-md px-1.5 py-0.5 font-mono-code text-micro font-semibold leading-none tabular-nums",
-                            item.badgeTone
-                          )}
-                        >
-                          {item.badge}
-                        </span>
-                      )}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-          ))}
-        </nav>
+        <IconButton
+          size="sm"
+          onClick={handleToggleTheme}
+          title={mounted && theme === "dark" ? "切换为浅色外观" : "切换为深色外观"}
+        >
+          {mounted && theme === "dark" ? (
+            <Sun className="h-3.5 w-3.5" />
+          ) : (
+            <Moon className="h-3.5 w-3.5" />
+          )}
+        </IconButton>
+      </div>
 
-        {/* Compact User Footer with subtle SSE live dot */}
-        <div className="border-t border-hairline px-3 py-2.5">
-          <div className="flex items-center justify-between gap-2">
-            <div className="flex min-w-0 items-center gap-2.5">
-              <div className="relative shrink-0">
-                <Avatar name={currentUser.name} color={currentUser.avatarColor} size="sm" />
-                <span
-                  title={sseConnected ? "SSE 实时协同已连接" : "正在重连实时推送..."}
-                  className={cn(
-                    "absolute -bottom-0.5 -right-0.5 h-2 w-2 rounded-pill ring-2 ring-sidebar",
-                    sseConnected ? "bg-success-solid" : "bg-warning-solid"
-                  )}
-                />
-              </div>
+      {/* Compact Project Switcher Dropdown */}
+      <div ref={isMobileDrawer ? undefined : projectMenuRef} className="relative px-2.5 pb-2">
+        <button
+          type="button"
+          onClick={() => setProjectMenuOpen((v) => !v)}
+          className="flex w-full items-center justify-between gap-2 rounded-control border border-hairline bg-surface px-2.5 py-2 text-left shadow-ds-xs transition-colors duration-[var(--duration-fast)] hover:border-strong"
+        >
+          {activeProject ? (
+            <div className="flex min-w-0 items-center gap-2">
+              <span
+                className="h-2.5 w-2.5 shrink-0 rounded-[3px]"
+                style={{ backgroundColor: activeProject.color }}
+              />
               <div className="min-w-0">
                 <Text variant="label" className="truncate">
-                  {currentUser.name}
+                  {activeProject.name}
                 </Text>
-                <Text variant="micro" tone="muted" className="truncate">
-                  {currentUser.title}
-                </Text>
+                <div className="flex items-center gap-1.5 font-mono-code text-micro tabular-nums text-fg-muted">
+                  <span>{activeProject.key}</span>
+                  <span>·</span>
+                  <span>{activeProject.progress.percent}%</span>
+                </div>
               </div>
             </div>
-            <IconButton
-              size="sm"
-              onClick={handleLogout}
-              title="切换账号 / 退出登录"
-            >
-              <LogOut className="h-3.5 w-3.5" />
-            </IconButton>
+          ) : (
+            <Text as="span" variant="caption" tone="muted">
+              {hasNoProjects ? "暂无研发项目" : "加载项目中..."}
+            </Text>
+          )}
+          <ChevronsUpDown className="h-3.5 w-3.5 shrink-0 text-fg-muted" />
+        </button>
+
+        {projectMenuOpen && (
+          <div className="absolute left-2.5 right-2.5 top-[calc(100%-2px)] z-dropdown rounded-card bg-elevated p-1.5 shadow-ds-popover">
+            <div className="px-2 py-1 text-micro font-semibold uppercase tracking-wider text-fg-muted">
+              研发项目 ({projects.length})
+            </div>
+            <div className="max-h-60 space-y-0.5 overflow-y-auto">
+              {projects.map((p) => {
+                const active = p.id === activeProjectId;
+                return (
+                  <button
+                    key={p.id}
+                    type="button"
+                    onClick={() => {
+                      setActiveProjectId(p.id);
+                      setProjectMenuOpen(false);
+                      if (isMobileDrawer) setMobileNavOpen(false);
+                    }}
+                    className={cn(
+                      "w-full rounded-control px-2 py-2 text-left transition-colors duration-[var(--duration-fast)]",
+                      active ? "bg-hover text-fg" : "text-fg-secondary hover:bg-subtle"
+                    )}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="flex min-w-0 items-center gap-2">
+                        <span
+                          className="h-2 w-2 shrink-0 rounded-[2px]"
+                          style={{ backgroundColor: p.color }}
+                        />
+                        <Text as="span" variant="label" className="truncate">
+                          {p.name}
+                        </Text>
+                      </span>
+                      <span className="flex shrink-0 items-center gap-1.5">
+                        <Text as="span" variant="micro" tone="muted" className="font-mono-code tabular-nums">
+                          {p.progress.percent}%
+                        </Text>
+                        {active && <Check className="h-3.5 w-3.5 text-accent" />}
+                      </span>
+                    </div>
+                    <ProgressBar
+                      percent={p.progress.percent}
+                      color="var(--accent)"
+                      height="h-1"
+                      className="mt-1.5"
+                    />
+                  </button>
+                );
+              })}
+              {hasNoProjects && (
+                <div className="px-2 py-3 text-center text-caption text-fg-muted">
+                  尚未创建项目
+                </div>
+              )}
+            </div>
+            {isAdmin && (
+              <div className="mt-1 border-t border-hairline pt-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setProjectMenuOpen(false);
+                    if (isMobileDrawer) setMobileNavOpen(false);
+                    setNewProjectOpen(true);
+                  }}
+                  className="flex w-full items-center gap-2 rounded-control px-2 py-1.5 text-caption font-medium text-fg-secondary transition-colors duration-[var(--duration-fast)] hover:bg-hover hover:text-fg"
+                >
+                  <FolderPlus className="h-3.5 w-3.5" />
+                  <span>新建研发项目</span>
+                </button>
+              </div>
+            )}
           </div>
+        )}
+      </div>
+
+      {/* Grouped Navigation Links */}
+      <nav aria-label="主导航" className="flex-1 space-y-4 overflow-y-auto px-2.5 py-2">
+        {navGroups.map((group) => (
+          <div key={group.label}>
+            <div className="mb-1 px-2 text-micro font-semibold tracking-wider text-fg-muted">
+              {group.label}
+            </div>
+            <div className="space-y-0.5">
+              {group.items.map((item) => {
+                const active = activeTab === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    aria-current={active ? "page" : undefined}
+                    onClick={() => {
+                      setActiveTab(item.id);
+                      if (isMobileDrawer) setMobileNavOpen(false);
+                    }}
+                    className={cn(
+                      "group relative flex w-full items-center justify-between rounded-control px-2.5 py-1.5 text-label transition-colors duration-[var(--duration-fast)]",
+                      active
+                        ? "bg-hover font-medium text-fg"
+                        : "text-fg-secondary hover:bg-hover/60 hover:text-fg"
+                    )}
+                  >
+                    {active && !isMobileDrawer && (
+                      <TabIndicator
+                        layoutId="orbit-sidebar-nav-indicator"
+                        className="absolute bottom-1.5 left-0 top-1.5 w-[2.5px] rounded-pill bg-accent"
+                      />
+                    )}
+                    <span className="flex items-center gap-2.5">
+                      <span
+                        className={cn(
+                          "transition-colors duration-[var(--duration-fast)]",
+                          active ? "text-fg" : "text-fg-muted group-hover:text-fg-secondary"
+                        )}
+                      >
+                        {item.icon}
+                      </span>
+                      <span>{item.label}</span>
+                    </span>
+                    {item.badge !== undefined && (
+                      <span
+                        className={cn(
+                          "rounded-md px-1.5 py-0.5 font-mono-code text-micro font-semibold leading-none tabular-nums",
+                          item.badgeTone
+                        )}
+                      >
+                        {item.badge}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        ))}
+      </nav>
+
+      {/* Compact User Footer with subtle SSE live dot */}
+      <div className="border-t border-hairline px-3 py-2.5">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex min-w-0 items-center gap-2.5">
+            <div className="relative shrink-0">
+              <Avatar name={currentUser.name} color={currentUser.avatarColor} size="sm" />
+              <span
+                role="status"
+                aria-label={sseConnected ? "实时协同已连接" : "正在重连实时推送"}
+                title={sseConnected ? "SSE 实时协同已连接" : "正在重连实时推送..."}
+                className={cn(
+                  "absolute -bottom-0.5 -right-0.5 h-2 w-2 rounded-pill ring-2 ring-sidebar",
+                  sseConnected ? "bg-success-solid" : "bg-warning-solid"
+                )}
+              />
+            </div>
+            <div className="min-w-0">
+              <Text variant="label" className="truncate">
+                {currentUser.name}
+              </Text>
+              <Text variant="micro" tone="muted" className="truncate">
+                {currentUser.title}
+              </Text>
+            </div>
+          </div>
+          <IconButton
+            size="sm"
+            onClick={handleLogout}
+            title="切换账号 / 退出登录"
+          >
+            <LogOut className="h-3.5 w-3.5" />
+          </IconButton>
         </div>
+      </div>
+    </>
+  );
+
+  return (
+    <div className="flex h-screen overflow-hidden bg-canvas text-fg">
+      {/* Left Navigation Sidebar (Desktop) */}
+      <aside className="hidden w-[236px] shrink-0 flex-col border-r border-hairline bg-sidebar md:flex">
+        {renderSidebarContent(false)}
       </aside>
+
+      {/* Mobile Navigation Drawer */}
+      <Drawer
+        open={mobileNavOpen}
+        onClose={() => setMobileNavOpen(false)}
+        side="left"
+        widthClass="w-[260px]"
+        ariaLabel="主导航菜单"
+        className="bg-sidebar"
+      >
+        {renderSidebarContent(true)}
+      </Drawer>
 
       {/* Main Content Area */}
       <div className="flex min-w-0 flex-1 flex-col">
         {/* Clean Slim Top Header */}
-        <header className="relative z-dropdown isolate flex h-12 shrink-0 items-center justify-between border-b border-hairline bg-canvas px-5">
+        <header className="relative z-dropdown isolate flex h-12 shrink-0 items-center justify-between border-b border-hairline bg-canvas px-4 md:px-5">
           <div className="flex min-w-0 items-center gap-2 text-caption">
+            <IconButton
+              size="sm"
+              onClick={() => setMobileNavOpen(true)}
+              title="打开导航菜单"
+              aria-label="打开导航菜单"
+              className="md:hidden"
+            >
+              <Menu className="h-4 w-4" />
+            </IconButton>
             {workspace ? (
               <>
                 <span
@@ -881,118 +1106,129 @@ export function OrbitWorkspace() {
 
         {/* Active View Canvas */}
         <main ref={mainScrollRef} className="min-h-0 flex-1 overflow-auto">
-          {activeTab === "mcp" ? (
-            <McpCenterView
-              currentUser={currentUser}
-              projects={projects}
-              refreshSignal={refreshSignal}
-              onRefreshProject={refreshAll}
-              onToast={pushToast}
-            />
-          ) : activeTab === "settings" ? (
-            <SettingsView
-              workspace={workspace}
-              currentUser={currentUser}
-              users={users}
-              onRefreshAll={refreshAll}
-              onToast={pushToast}
-            />
-          ) : hasNoProjects ? (
-            <div className="flex h-full flex-col items-center justify-center gap-3 p-6 text-center">
-              <div className="flex h-12 w-12 items-center justify-center rounded-modal border border-hairline bg-surface text-fg-secondary shadow-ds-xs">
-                <FolderPlus className="h-5 w-5" />
+          <ViewErrorBoundary
+            key={`${activeTab}-${workspace?.project.id ?? "none"}`}
+            onReset={() => void refreshAll()}
+          >
+            {activeTab === "mcp" ? (
+              <McpCenterView
+                currentUser={currentUser}
+                projects={projects}
+                refreshSignal={refreshSignal}
+                onRefreshProject={refreshAll}
+                onToast={pushToast}
+              />
+            ) : activeTab === "settings" ? (
+              <SettingsView
+                workspace={workspace}
+                currentUser={currentUser}
+                users={users}
+                onRefreshAll={refreshAll}
+                onToast={pushToast}
+              />
+            ) : hasNoProjects ? (
+              <div className="flex h-full flex-col items-center justify-center gap-3 p-6 text-center">
+                <div className="flex h-12 w-12 items-center justify-center rounded-modal border border-hairline bg-surface text-fg-secondary shadow-ds-xs">
+                  <FolderPlus className="h-5 w-5" />
+                </div>
+                <Text variant="body" className="font-semibold">
+                  工作台还没有任何研发项目
+                </Text>
+                <Text variant="caption" tone="secondary" className="max-w-md">
+                  {isAdmin
+                    ? "点击下方按钮创建你的第一个研发项目，或前往「团队与工作流」添加团队成员、配置自定义工作流。"
+                    : "请联系管理员先创建研发项目，再开始协作。"}
+                </Text>
+                {isAdmin && (
+                  <Button variant="primary" size="md" onClick={() => setNewProjectOpen(true)} className="mt-1">
+                    <FolderPlus className="h-3.5 w-3.5" />
+                    <span>创建第一个项目</span>
+                  </Button>
+                )}
               </div>
-              <Text variant="body" className="font-semibold">
-                工作台还没有任何研发项目
-              </Text>
-              <Text variant="caption" tone="secondary" className="max-w-md">
-                {isAdmin
-                  ? "点击下方按钮创建你的第一个研发项目，或前往「团队与工作流」添加团队成员、配置自定义工作流。"
-                  : "请联系管理员先创建研发项目，再开始协作。"}
-              </Text>
-              {isAdmin && (
-                <Button variant="primary" size="md" onClick={() => setNewProjectOpen(true)} className="mt-1">
-                  <FolderPlus className="h-3.5 w-3.5" />
-                  <span>创建第一个项目</span>
-                </Button>
-              )}
-            </div>
-          ) : !workspace ? (
-            <div className="flex h-full items-center justify-center gap-2 text-caption text-fg-muted">
-              <Spinner size="sm" />
-              <span>正在加载项目数据...</span>
-            </div>
-          ) : activeTab === "overview" ? (
-            <OverviewView
-              workspace={workspace}
-              onSelectTask={setSelectedTaskId}
-              onNavigateTab={(t) => setActiveTab(t)}
-            />
-          ) : activeTab === "hierarchy" ? (
-            <HierarchyView
-              workspace={workspace}
-              currentUser={currentUser}
-              users={activeUsers}
-              onSelectTask={setSelectedTaskId}
-              onRefresh={refreshAll}
-              onToast={pushToast}
-            />
-          ) : activeTab === "kanban" ? (
-            <KanbanView
-              workspace={workspace}
-              currentUser={currentUser}
-              users={activeUsers}
-              onSelectTask={setSelectedTaskId}
-              onRefresh={refreshAll}
-              onToast={pushToast}
-            />
-          ) : activeTab === "gantt" ? (
-            <GanttView
-              workspace={workspace}
-              currentUser={currentUser}
-              users={activeUsers}
-              navTarget={ganttNavTarget}
-              onSelectTask={setSelectedTaskId}
-              onOpenWorkloadForMember={handleOpenWorkloadForMember}
-              onRefresh={refreshAll}
-              onToast={pushToast}
-            />
-          ) : activeTab === "workload" ? (
-            <WorkloadView
-              projectId={workspace.project.id}
-              currentUser={currentUser}
-              navTarget={workloadNavTarget}
-              onOpenGanttForMember={handleOpenGanttForMember}
-              onSelectTask={handleOpenTaskCrossProject}
-              onRefreshProject={refreshAll}
-              onToast={pushToast}
-              refreshSignal={refreshSignal}
-            />
-          ) : activeTab === "blockers" ? (
-            <BlockersView
-              workspace={workspace}
-              currentUser={currentUser}
-              onSelectTask={setSelectedTaskId}
-              onRefresh={refreshAll}
-              onToast={pushToast}
-            />
-          ) : activeTab === "reports" ? (
-            <TimeReportView
-              projectId={workspace.project.id}
-              projectKey={workspace.project.key}
-              refreshSignal={refreshSignal}
-              onOpenTask={handleOpenTaskCrossProject}
-              onNotify={notifyMessage}
-            />
-          ) : activeTab === "git" ? (
-            <GitIntegrationView
-              workspace={workspace}
-              currentUser={currentUser}
-              refreshSignal={refreshSignal}
-              onSelectTask={setSelectedTaskId}
-              onToast={pushToast}
-            />
-          ) : null}
+            ) : !workspace ? (
+              <div className="flex h-full items-center justify-center gap-2 text-caption text-fg-muted">
+                <Spinner size="sm" />
+                <span>正在加载项目数据...</span>
+              </div>
+            ) : activeTab === "overview" ? (
+              <OverviewView
+                key={workspace.project.id}
+                workspace={workspace}
+                onSelectTask={setSelectedTaskId}
+                onNavigateTab={(t) => setActiveTab(t)}
+              />
+            ) : activeTab === "hierarchy" ? (
+              <HierarchyView
+                key={workspace.project.id}
+                workspace={workspace}
+                currentUser={currentUser}
+                users={activeUsers}
+                onSelectTask={setSelectedTaskId}
+                onRefresh={refreshAll}
+                onToast={pushToast}
+              />
+            ) : activeTab === "kanban" ? (
+              <KanbanView
+                key={workspace.project.id}
+                workspace={workspace}
+                currentUser={currentUser}
+                users={activeUsers}
+                onSelectTask={setSelectedTaskId}
+                onRefresh={refreshAll}
+                onToast={pushToast}
+              />
+            ) : activeTab === "gantt" ? (
+              <GanttView
+                key={workspace.project.id}
+                workspace={workspace}
+                currentUser={currentUser}
+                users={activeUsers}
+                navTarget={ganttNavTarget}
+                onSelectTask={setSelectedTaskId}
+                onOpenWorkloadForMember={handleOpenWorkloadForMember}
+                onRefresh={refreshAll}
+                onToast={pushToast}
+              />
+            ) : activeTab === "workload" ? (
+              <WorkloadView
+                projectId={workspace.project.id}
+                currentUser={currentUser}
+                navTarget={workloadNavTarget}
+                onOpenGanttForMember={handleOpenGanttForMember}
+                onSelectTask={handleOpenTaskCrossProject}
+                onRefreshProject={refreshAll}
+                onToast={pushToast}
+                refreshSignal={refreshSignal}
+              />
+            ) : activeTab === "blockers" ? (
+              <BlockersView
+                key={workspace.project.id}
+                workspace={workspace}
+                currentUser={currentUser}
+                onSelectTask={setSelectedTaskId}
+                onRefresh={refreshAll}
+                onToast={pushToast}
+              />
+            ) : activeTab === "reports" ? (
+              <TimeReportView
+                projectId={workspace.project.id}
+                projectKey={workspace.project.key}
+                refreshSignal={refreshSignal}
+                onOpenTask={handleOpenTaskCrossProject}
+                onNotify={notifyMessage}
+              />
+            ) : activeTab === "git" ? (
+              <GitIntegrationView
+                key={workspace.project.id}
+                workspace={workspace}
+                currentUser={currentUser}
+                refreshSignal={refreshSignal}
+                onSelectTask={setSelectedTaskId}
+                onToast={pushToast}
+              />
+            ) : null}
+          </ViewErrorBoundary>
         </main>
       </div>
 
@@ -1036,10 +1272,14 @@ export function OrbitWorkspace() {
                 ))}
               </Select>
             </Field>
-            <Field label="负责人">
-              <Select value={ntAssigneeId} onChange={(e) => setNtAssigneeId(e.target.value)}>
-                <option value="">未指派</option>
-                {activeUsers.map((u) => (
+            <Field label={isAdmin ? "负责人" : "负责人（默认指派本人）"}>
+              <Select
+                disabled={!isAdmin}
+                value={isAdmin ? ntAssigneeId : currentUser.id}
+                onChange={(e) => setNtAssigneeId(e.target.value)}
+              >
+                {isAdmin && <option value="">未指派</option>}
+                {assignableUsers.map((u) => (
                   <option key={u.id} value={u.id}>
                     {u.name}（{u.title}）
                   </option>
@@ -1098,11 +1338,11 @@ export function OrbitWorkspace() {
             </Field>
           </div>
           <div className="flex justify-end gap-2 border-t border-hairline pt-3.5">
-            <Button variant="secondary" onClick={() => setNewTaskOpen(false)}>
+            <Button variant="secondary" disabled={creatingTask} onClick={() => setNewTaskOpen(false)}>
               取消
             </Button>
-            <Button type="submit" variant="primary">
-              创建任务
+            <Button type="submit" variant="primary" loading={creatingTask}>
+              {creatingTask ? "创建中..." : "创建任务"}
             </Button>
           </div>
         </form>
@@ -1152,11 +1392,11 @@ export function OrbitWorkspace() {
               />
             </label>
             <div className="flex gap-2">
-              <Button variant="secondary" onClick={() => setNewProjectOpen(false)}>
+              <Button variant="secondary" disabled={creatingProject} onClick={() => setNewProjectOpen(false)}>
                 取消
               </Button>
-              <Button type="submit" variant="primary">
-                创建项目
+              <Button type="submit" variant="primary" loading={creatingProject}>
+                {creatingProject ? "创建中..." : "创建项目"}
               </Button>
             </div>
           </div>
@@ -1165,20 +1405,25 @@ export function OrbitWorkspace() {
 
       <CommandPalette
         open={commandPaletteOpen}
-        onClose={() => setCommandPaletteOpen(false)}
+        onClose={handleCloseCommandPalette}
         workspace={workspace}
         projects={projects}
         activeProjectId={activeProjectId}
         canWrite={canWrite}
         isDark={mounted && theme === "dark"}
-        onToggleTheme={() => setTheme(theme === "dark" ? "light" : "dark")}
+        onToggleTheme={handleToggleTheme}
         onNavigateTab={setActiveTab}
         onSwitchProject={setActiveProjectId}
         onOpenTask={setSelectedTaskId}
         onOpenNewTask={openNewTaskModal}
       />
 
-      <ToastStack toasts={toasts} onDismiss={dismissToast} />
+      <ToastStack
+        toasts={toasts}
+        onDismiss={dismissToast}
+        onPause={pauseToastTimer}
+        onResume={resumeToastTimer}
+      />
     </div>
   );
 }

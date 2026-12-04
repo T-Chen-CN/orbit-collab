@@ -15,8 +15,8 @@ export async function POST(request: Request) {
     const actor = await requireActor(request);
     const body = changePasswordSchema.parse(await request.json());
     const result = await userService.changeMyPassword(actor, body);
-    // Refresh current browser cookie with new tokenVersion while invalidating all other sessions
-    await setSessionCookie(actor.userId, result.tokenVersion);
+    // Refresh current browser cookie preserving sessionId while invalidating all other sessions
+    await setSessionCookie(actor.userId, result.tokenVersion, actor.sessionId);
     return ok({ ok: true });
   } catch (err) {
     return handleApiError(err);

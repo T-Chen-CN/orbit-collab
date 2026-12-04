@@ -17,6 +17,7 @@ import {
   Badge,
   Button,
   Card,
+  EmptyState,
   FadeIn,
   Field,
   Input,
@@ -27,6 +28,7 @@ import {
   Text,
 } from "@/design-system";
 import type { ProjectWorkspaceData, TaskItem, UserSummary } from "@/shared/types/orbit";
+import { canRoleEditTask } from "@/shared/utils";
 
 export function HierarchyView({
   workspace,
@@ -46,6 +48,8 @@ export function HierarchyView({
   const { project, milestones, modules, tasks } = workspace;
   const canWrite = currentUser.role !== "VIEWER";
   const isAdmin = currentUser.role === "ADMIN";
+  const isMember = currentUser.role === "MEMBER";
+  const hasCurrentUserInList = users.some((u) => u.id === currentUser.id);
 
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
   const [newMilestoneOpen, setNewMilestoneOpen] = useState(false);
@@ -57,6 +61,12 @@ export function HierarchyView({
   } | null>(null);
   const [splitTarget, setSplitTarget] = useState<TaskItem | null>(null);
 
+  // Double-submit locks for all 4 modals
+  const [creatingMilestone, setCreatingMilestone] = useState(false);
+  const [creatingModule, setCreatingModule] = useState(false);
+  const [creatingTask, setCreatingTask] = useState(false);
+  const [splittingSubtasks, setSplittingSubtasks] = useState(false);
+
   // Forms
   const [msName, setMsName] = useState("");
   const [msStart, setMsStart] = useState("");
@@ -67,22 +77,38 @@ export function HierarchyView({
   const [modColor, setModColor] = useState("#6366f1");
 
   const [taskTitle, setTaskTitle] = useState("");
-  const [taskAssigneeId, setTaskAssigneeId] = useState("");
+  const [taskAssigneeId, setTaskAssigneeId] = useState(() => (isMember ? currentUser.id : ""));
   const [taskRoleTag, setTaskRoleTag] = useState("");
   const [taskHours, setTaskHours] = useState("16");
 
-  // Quick role-split state
-  const [splitRows, setSplitRows] = useState([
-    { title: "后端接口设计与实现", roleTag: "后端", assigneeId: "", estimatedHours: 24 },
-    { title: "前端页面与交互开发", roleTag: "前端", assigneeId: "", estimatedHours: 24 },
-    { title: "前后端端到端联调", roleTag: "联调", assigneeId: "", estimatedHours: 12 },
-    { title: "功能验收与边界测试", roleTag: "测试", assigneeId: "", estimatedHours: 12 },
-  ]);
+  // Quick role-split state (estimatedHours stored as string for smooth editing)
+  const [splitRows, setSplitRows] = useState<
+    { title: string; roleTag: string; assigneeId: string; estimatedHours: string }[]
+  >(() => {
+    const defaultAssignee = isMember ? currentUser.id : "";
+    return [
+      { title: "后端接口设计与实现", roleTag: "后端", assigneeId: defaultAssignee, estimatedHours: "24" },
+      { title: "前端页面与交互开发", roleTag: "前端", assigneeId: defaultAssignee, estimatedHours: "24" },
+      { title: "前后端端到端联调", roleTag: "联调", assigneeId: defaultAssignee, estimatedHours: "12" },
+      { title: "功能验收与边界测试", roleTag: "测试", assigneeId: defaultAssignee, estimatedHours: "12" },
+    ];
+  });
 
   const toggle = (key: string) => setCollapsed((prev) => ({ ...prev, [key]: !prev[key] }));
 
+  function openQuickTaskModal(target: {
+    moduleId: string | null;
+    parentId: string | null;
+    label: string;
+  }) {
+    setTaskAssigneeId(isMember ? currentUser.id : "");
+    setQuickTaskTarget(target);
+  }
+
   async function handleCreateMilestone(e: React.FormEvent) {
     e.preventDefault();
+    if (creatingMilestone) return;
+    setCreatingMilestone(true);
     try {
       await projectsApi.createMilestone(project.id, {
         name: msName,
@@ -97,11 +123,15 @@ export function HierarchyView({
       await onRefresh();
     } catch (err) {
       onToast({ title: err instanceof Error ? err.message : "创建失败", variant: "error" });
+    } finally {
+      setCreatingMilestone(false);
     }
   }
 
   async function handleCreateModule(e: React.FormEvent) {
     e.preventDefault();
+    if (creatingModule) return;
+    setCreatingModule(true);
     try {
       await projectsApi.createModule(project.id, {
         name: modName,
@@ -114,24 +144,27 @@ export function HierarchyView({
       await onRefresh();
     } catch (err) {
       onToast({ title: err instanceof Error ? err.message : "创建失败", variant: "error" });
+    } finally {
+      setCreatingModule(false);
     }
   }
 
   async function handleQuickCreateTask(e: React.FormEvent) {
     e.preventDefault();
-    if (!quickTaskTarget) return;
+    if (!quickTaskTarget || creatingTask) return;
     const hoursNum = Number(taskHours);
-    if (!Number.isFinite(hoursNum) || hoursNum <= 0) {
+    if (!taskHours.trim() || !Number.isFinite(hoursNum) || hoursNum <= 0) {
       onToast({ title: "预估工时为必填项，且必须大于 0", variant: "error" });
       return;
     }
+    setCreatingTask(true);
     try {
       await tasksApi.create({
         projectId: project.id,
         moduleId: quickTaskTarget.moduleId,
         parentId: quickTaskTarget.parentId,
         title: taskTitle,
-        assigneeId: taskAssigneeId || null,
+        assigneeId: isMember ? currentUser.id : taskAssigneeId || null,
         roleTag: taskRoleTag || null,
         estimatedHours: hoursNum,
       });
@@ -143,29 +176,40 @@ export function HierarchyView({
       await onRefresh();
     } catch (err) {
       onToast({ title: err instanceof Error ? err.message : "创建失败", variant: "error" });
+    } finally {
+      setCreatingTask(false);
     }
   }
 
   async function handleSplitSubtasks(e: React.FormEvent) {
     e.preventDefault();
-    if (!splitTarget) return;
+    if (!splitTarget || splittingSubtasks) return;
     const validRows = splitRows.filter((r) => r.title.trim());
     if (validRows.length === 0) {
       onToast({ title: "请至少填写 1 条子任务", variant: "error" });
       return;
     }
-    if (validRows.some((r) => !Number.isFinite(r.estimatedHours) || r.estimatedHours <= 0)) {
+    const parsedRows = validRows.map((r) => ({
+      ...r,
+      hoursNum: Number(r.estimatedHours),
+    }));
+    if (
+      parsedRows.some(
+        (r) => !r.estimatedHours.trim() || !Number.isFinite(r.hoursNum) || r.hoursNum <= 0
+      )
+    ) {
       onToast({ title: "每条子任务的预估工时都必须大于 0", variant: "error" });
       return;
     }
+    setSplittingSubtasks(true);
     try {
       await tasksApi.split(splitTarget.id, {
         chainDependencies: true,
-        subtasks: validRows.map((r) => ({
+        subtasks: parsedRows.map((r) => ({
           title: `${splitTarget.title} · ${r.title.trim()}`,
           roleTag: r.roleTag,
-          assigneeId: r.assigneeId || null,
-          estimatedHours: r.estimatedHours,
+          assigneeId: isMember ? currentUser.id : r.assigneeId || null,
+          estimatedHours: r.hoursNum,
         })),
       });
       setSplitTarget(null);
@@ -177,6 +221,8 @@ export function HierarchyView({
       await onRefresh();
     } catch (err) {
       onToast({ title: err instanceof Error ? err.message : "拆分失败", variant: "error" });
+    } finally {
+      setSplittingSubtasks(false);
     }
   }
 
@@ -184,6 +230,7 @@ export function HierarchyView({
     const subtasks = tasks.filter((t) => t.parentId === task.id);
     const hasSubs = subtasks.length > 0;
     const isCollapsed = collapsed[`task:${task.id}`];
+    const canEditParent = canRoleEditTask(currentUser.role, currentUser.id, task.assigneeId);
 
     return (
       <React.Fragment key={task.id}>
@@ -229,15 +276,15 @@ export function HierarchyView({
             )}
           </button>
 
-          {/* Actions on hover for parent tasks */}
-          {canWrite && !task.parentId && (
-            <div className="hidden items-center gap-1 group-hover:flex">
+          {/* Actions on hover or focus for parent tasks */}
+          {canEditParent && !task.parentId && (
+            <div className="flex shrink-0 items-center gap-1 opacity-0 transition-opacity duration-[var(--duration-fast)] group-hover:opacity-100 group-focus-within:opacity-100 focus-within:opacity-100">
               <Button
                 variant="secondary"
                 size="xs"
                 className="h-6 px-1.5 text-caption"
                 onClick={() =>
-                  setQuickTaskTarget({
+                  openQuickTaskModal({
                     moduleId: task.moduleId,
                     parentId: task.id,
                     label: `${task.key} 子任务`,
@@ -253,31 +300,31 @@ export function HierarchyView({
                   size="xs"
                   className="h-6 border-hairline px-1.5 text-caption text-fg-secondary"
                   onClick={() => {
-                    const memberUsers = users.filter((u) => u.role !== "VIEWER");
+                    const defaultAssignee = isMember ? currentUser.id : "";
                     setSplitRows([
                       {
                         title: "后端接口实现",
                         roleTag: "后端",
-                        assigneeId: memberUsers[1]?.id ?? "",
-                        estimatedHours: 24,
+                        assigneeId: defaultAssignee,
+                        estimatedHours: "24",
                       },
                       {
                         title: "前端界面开发",
                         roleTag: "前端",
-                        assigneeId: memberUsers[2]?.id ?? "",
-                        estimatedHours: 24,
+                        assigneeId: defaultAssignee,
+                        estimatedHours: "24",
                       },
                       {
                         title: "端到端联调",
                         roleTag: "联调",
-                        assigneeId: memberUsers[3]?.id ?? "",
-                        estimatedHours: 12,
+                        assigneeId: defaultAssignee,
+                        estimatedHours: "12",
                       },
                       {
                         title: "回归与验收测试",
                         roleTag: "测试",
-                        assigneeId: memberUsers[4]?.id ?? "",
-                        estimatedHours: 12,
+                        assigneeId: defaultAssignee,
+                        estimatedHours: "12",
                       },
                     ]);
                     setSplitTarget(task);
@@ -335,6 +382,7 @@ export function HierarchyView({
 
   const unassignedModules = modules.filter((m) => !m.milestoneId);
   const unassignedModuleTasks = tasks.filter((t) => !t.moduleId && !t.parentId);
+  const isEmptyProject = milestones.length === 0 && modules.length === 0 && tasks.length === 0;
 
   return (
     <FadeIn className="mx-auto max-w-[1240px] space-y-5 px-6 py-6">
@@ -365,6 +413,55 @@ export function HierarchyView({
       />
 
       {/* Tree Container */}
+      {isEmptyProject ? (
+        <EmptyState
+          icon={<Flag className="h-4 w-4 text-fg-muted" />}
+          title="当前项目尚无 WBS 拆解结构"
+          description={
+            isAdmin
+              ? "先创建阶段里程碑或功能模块，再将需求拆解为可执行的父子任务。"
+              : canWrite
+                ? "管理员尚未创建里程碑或模块，你可以先直接创建一条未归属任务。"
+                : "该项目暂无里程碑、模块或任务。"
+          }
+          action={
+            isAdmin ? (
+              <div className="flex items-center gap-2">
+                <Button variant="secondary" size="sm" onClick={() => setNewMilestoneOpen(true)}>
+                  <Flag className="h-3.5 w-3.5" />
+                  <span>新建里程碑</span>
+                </Button>
+                <Button
+                  variant="primary"
+                  size="sm"
+                  onClick={() => {
+                    setModMilestoneId("");
+                    setNewModuleOpen(true);
+                  }}
+                >
+                  <FolderPlus className="h-3.5 w-3.5" />
+                  <span>新建模块</span>
+                </Button>
+              </div>
+            ) : canWrite ? (
+              <Button
+                variant="primary"
+                size="sm"
+                onClick={() =>
+                  openQuickTaskModal({
+                    moduleId: null,
+                    parentId: null,
+                    label: project.name,
+                  })
+                }
+              >
+                <Plus className="h-3.5 w-3.5" />
+                <span>新建任务</span>
+              </Button>
+            ) : undefined
+          }
+        />
+      ) : (
       <Card className="overflow-hidden">
         {milestones.map((ms) => {
           const msMods = modules.filter((m) => m.milestoneId === ms.id);
@@ -438,7 +535,7 @@ export function HierarchyView({
                               size="xs"
                               className="h-6 px-2"
                               onClick={() =>
-                                setQuickTaskTarget({
+                                openQuickTaskModal({
                                   moduleId: mod.id,
                                   parentId: null,
                                   label: `模块「${mod.name}」`,
@@ -504,7 +601,7 @@ export function HierarchyView({
                       size="xs"
                       className="h-6 px-2"
                       onClick={() =>
-                        setQuickTaskTarget({
+                        openQuickTaskModal({
                           moduleId: mod.id,
                           parentId: null,
                           label: `模块「${mod.name}」`,
@@ -543,11 +640,14 @@ export function HierarchyView({
           </div>
         )}
       </Card>
+      )}
 
       {/* Modals */}
       <Modal
         open={newMilestoneOpen}
-        onClose={() => setNewMilestoneOpen(false)}
+        onClose={() => {
+          if (!creatingMilestone) setNewMilestoneOpen(false);
+        }}
         title="新建阶段里程碑"
       >
         <form onSubmit={handleCreateMilestone} className="space-y-3.5">
@@ -578,17 +678,27 @@ export function HierarchyView({
             </Field>
           </div>
           <div className="flex justify-end gap-2 border-t border-hairline pt-3.5">
-            <Button variant="secondary" onClick={() => setNewMilestoneOpen(false)}>
+            <Button
+              variant="secondary"
+              disabled={creatingMilestone}
+              onClick={() => setNewMilestoneOpen(false)}
+            >
               取消
             </Button>
-            <Button type="submit" variant="primary">
+            <Button type="submit" variant="primary" loading={creatingMilestone}>
               创建
             </Button>
           </div>
         </form>
       </Modal>
 
-      <Modal open={newModuleOpen} onClose={() => setNewModuleOpen(false)} title="新建功能模块">
+      <Modal
+        open={newModuleOpen}
+        onClose={() => {
+          if (!creatingModule) setNewModuleOpen(false);
+        }}
+        title="新建功能模块"
+      >
         <form onSubmit={handleCreateModule} className="space-y-3.5">
           <Field label="模块名称" required>
             <Input
@@ -622,10 +732,14 @@ export function HierarchyView({
             </Field>
           </div>
           <div className="flex justify-end gap-2 border-t border-hairline pt-3.5">
-            <Button variant="secondary" onClick={() => setNewModuleOpen(false)}>
+            <Button
+              variant="secondary"
+              disabled={creatingModule}
+              onClick={() => setNewModuleOpen(false)}
+            >
               取消
             </Button>
-            <Button type="submit" variant="primary">
+            <Button type="submit" variant="primary" loading={creatingModule}>
               创建
             </Button>
           </div>
@@ -634,7 +748,9 @@ export function HierarchyView({
 
       <Modal
         open={Boolean(quickTaskTarget)}
-        onClose={() => setQuickTaskTarget(null)}
+        onClose={() => {
+          if (!creatingTask) setQuickTaskTarget(null);
+        }}
         title={`新建任务 · ${quickTaskTarget?.label ?? ""}`}
       >
         <form onSubmit={handleQuickCreateTask} className="space-y-3.5">
@@ -650,10 +766,14 @@ export function HierarchyView({
           <div className="grid grid-cols-3 gap-2.5">
             <Field label="负责人">
               <Select
-                value={taskAssigneeId}
+                value={isMember ? currentUser.id : taskAssigneeId}
+                disabled={isMember}
                 onChange={(e) => setTaskAssigneeId(e.target.value)}
               >
-                <option value="">未指派</option>
+                {!isMember && <option value="">未指派</option>}
+                {!hasCurrentUserInList && isMember && (
+                  <option value={currentUser.id}>{currentUser.name}</option>
+                )}
                 {users.map((u) => (
                   <option key={u.id} value={u.id}>
                     {u.name}
@@ -682,10 +802,14 @@ export function HierarchyView({
             </Field>
           </div>
           <div className="flex justify-end gap-2 border-t border-hairline pt-3.5">
-            <Button variant="secondary" onClick={() => setQuickTaskTarget(null)}>
+            <Button
+              variant="secondary"
+              disabled={creatingTask}
+              onClick={() => setQuickTaskTarget(null)}
+            >
               取消
             </Button>
-            <Button type="submit" variant="primary">
+            <Button type="submit" variant="primary" loading={creatingTask}>
               创建任务
             </Button>
           </div>
@@ -694,7 +818,9 @@ export function HierarchyView({
 
       <Modal
         open={Boolean(splitTarget)}
-        onClose={() => setSplitTarget(null)}
+        onClose={() => {
+          if (!splittingSubtasks) setSplitTarget(null);
+        }}
         title={`一键按角色拆分子任务 · ${splitTarget?.key ?? ""}`}
         subtitle="将自动生成各角色子任务并按顺序串联前后置依赖（后端 → 前端 → 联调 → 测试）"
         maxWidth="max-w-2xl"
@@ -731,14 +857,18 @@ export function HierarchyView({
                 <div className="col-span-3">
                   <Select
                     size="sm"
-                    value={row.assigneeId}
+                    value={isMember ? currentUser.id : row.assigneeId}
+                    disabled={isMember}
                     onChange={(e) =>
                       setSplitRows((prev) =>
                         prev.map((r, i) => (i === idx ? { ...r, assigneeId: e.target.value } : r))
                       )
                     }
                   >
-                    <option value="">未指派</option>
+                    {!isMember && <option value="">未指派</option>}
+                    {!hasCurrentUserInList && isMember && (
+                      <option value={currentUser.id}>{currentUser.name}</option>
+                    )}
                     {users.map((u) => (
                       <option key={u.id} value={u.id}>
                         {u.name}
@@ -758,7 +888,7 @@ export function HierarchyView({
                     onChange={(e) =>
                       setSplitRows((prev) =>
                         prev.map((r, i) =>
-                          i === idx ? { ...r, estimatedHours: Number(e.target.value) } : r
+                          i === idx ? { ...r, estimatedHours: e.target.value } : r
                         )
                       )
                     }
@@ -774,10 +904,14 @@ export function HierarchyView({
               自动按序建立 FS 甘特依赖链
             </span>
             <div className="flex gap-2">
-              <Button variant="secondary" onClick={() => setSplitTarget(null)}>
+              <Button
+                variant="secondary"
+                disabled={splittingSubtasks}
+                onClick={() => setSplitTarget(null)}
+              >
                 取消
               </Button>
-              <Button type="submit" variant="primary">
+              <Button type="submit" variant="primary" loading={splittingSubtasks}>
                 确认一键拆分
               </Button>
             </div>

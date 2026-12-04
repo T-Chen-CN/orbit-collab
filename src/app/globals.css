@@ -22,7 +22,6 @@
     font-family: var(--font-sans);
     font-size: 0.84375rem; /* 13.5px at standard 1rem = 16px, matches --text-body */
     line-height: 1.5;
-    font-feature-settings: "cv02", "cv03", "cv04", "cv11";
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
   }
@@ -42,15 +41,11 @@
   }
 }
 
-.font-mono-code {
+@utility font-mono-code {
   font-family: var(--font-mono);
 }
 
-.tabular-nums {
-  font-variant-numeric: tabular-nums;
-}
-
-.orbit-dot-grid {
+@utility orbit-dot-grid {
   background-image: radial-gradient(var(--grid-dot) 1px, transparent 1px);
   background-size: 24px 24px;
 }

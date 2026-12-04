@@ -1,22 +1,9 @@
-import bcrypt from "bcryptjs";
+import { assertValidPassword, hashPassword } from "@/server/auth/password";
 import { AppError } from "@/server/auth/types";
 import { prisma } from "@/server/prisma";
 
 // Deterministic 64-bit PostgreSQL advisory lock key dedicated to first-run admin setup
 const SETUP_ADVISORY_LOCK_KEY = 7465737401n;
-
-const FORBIDDEN_WEAK_PASSWORDS = new Set([
-  "orbit123",
-  "12345678",
-  "123456789",
-  "1234567890",
-  "password",
-  "password123",
-  "admin123",
-  "admin123456",
-  "qwerty123",
-  "replace_with_strong_admin_password",
-]);
 
 export async function getSetupStatus(): Promise<{ needsSetup: boolean }> {
   const userCount = await prisma.user.count();
@@ -50,12 +37,7 @@ export async function initializeFirstAdmin(input: InitializeAdminInput) {
   if (!name || name.length > 60) {
     throw new AppError("管理员姓名不能为空且不超过 60 个字符。", 400, "INVALID_NAME");
   }
-  if (password.length < 8 || password.length > 128) {
-    throw new AppError("管理员密码长度需在 8 ~ 128 个字符之间。", 400, "WEAK_PASSWORD");
-  }
-  if (FORBIDDEN_WEAK_PASSWORDS.has(password.toLowerCase())) {
-    throw new AppError("请勿使用常见弱密码或示例占位密码。", 400, "WEAK_PASSWORD");
-  }
+  assertValidPassword(password, { fieldLabel: "管理员密码" });
   if (!Number.isFinite(capacity) || capacity < 0.5 || capacity > 24) {
     throw new AppError("每日标准工时产能需在 0.5 ~ 24 小时之间。", 400, "INVALID_CAPACITY");
   }
@@ -70,7 +52,7 @@ export async function initializeFirstAdmin(input: InitializeAdminInput) {
     );
   }
 
-  const passwordHash = await bcrypt.hash(password, 12);
+  const passwordHash = await hashPassword(password);
 
   const created = await prisma.$transaction(async (tx) => {
     // Serialize concurrent first-run setup calls at the PostgreSQL level

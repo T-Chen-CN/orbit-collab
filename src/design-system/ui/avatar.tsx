@@ -15,15 +15,16 @@ function getAvatarInitials(name: string): string {
   return trimmed.slice(0, 2).toUpperCase();
 }
 
-const avatarVariants = cva(
-  "inline-flex shrink-0 items-center justify-center whitespace-nowrap rounded-pill font-semibold leading-none select-none",
+export const avatarVariants = cva(
+  "inline-flex shrink-0 items-center justify-center whitespace-nowrap rounded-pill font-semibold select-none",
   {
     variants: {
       size: {
-        xs: "h-5 w-5 text-micro",
-        sm: "h-6 w-6 text-caption",
-        md: "h-7 w-7 text-label",
-        lg: "h-9 w-9 text-body",
+        // Place leading-none AFTER text-* token so tailwind-merge v3 preserves line-height: 1
+        xs: "h-5 w-5 text-micro leading-none",
+        sm: "h-6 w-6 text-caption leading-none",
+        md: "h-7 w-7 text-label leading-none",
+        lg: "h-9 w-9 text-body leading-none",
       },
     },
     defaultVariants: {
@@ -45,10 +46,11 @@ export function Avatar({ name, color, size = "sm", className }: AvatarProps) {
   return (
     <span
       title={name}
+      aria-label={name}
       style={{
-        backgroundColor: `${tint}1c`,
+        backgroundColor: `color-mix(in srgb, ${tint} 11%, transparent)`,
         color: `color-mix(in srgb, ${tint} 82%, var(--text-primary))`,
-        boxShadow: `inset 0 0 0 1px ${tint}40`,
+        boxShadow: `inset 0 0 0 1px color-mix(in srgb, ${tint} 25%, transparent)`,
       }}
       className={cn(avatarVariants({ size }), className)}
     >

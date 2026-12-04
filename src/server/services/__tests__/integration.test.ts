@@ -77,7 +77,9 @@ import {
   deleteWorkflowStatus,
   getProjectWorkspace,
   listProjects,
+  reorderWorkflowStatuses,
 } from "@/server/services/project.service";
+import { clearRateLimitStoreForTests } from "@/server/security/rate-limit";
 import { getTimeReport } from "@/server/services/report.service";
 import { POST as postSetupRoute } from "@/app/api/auth/setup/route";
 import {
@@ -147,6 +149,7 @@ async function resetTestDatabase() {
       "OAuthAuthCode",
       "OAuthDeviceCode",
       "OAuthClient",
+      "OAuthRefreshTokenHistory",
       "McpToken",
       "User"
     RESTART IDENTITY CASCADE;
@@ -215,10 +218,11 @@ beforeAll(async () => {
   const rows = await prisma.$queryRawUnsafe<Array<{ db: string }>>(
     `SELECT current_database() AS db`
   );
-  expect(rows[0]?.db).toBe("orbit_test");
+  expect(rows[0]?.db).toMatch(/_test$/);
 });
 
 beforeEach(async () => {
+  clearRateLimitStoreForTests();
   await resetTestDatabase();
 });
 
@@ -243,7 +247,7 @@ describe("PostgreSQL Integration: Auth, Password Lifecycle & Soft-Disable", () =
     // Issue a valid JWT at tokenVersion 0
     const oldJwt = await createSessionToken(memberA.id, memberA.tokenVersion);
     const verifiedOld = await verifySessionToken(oldJwt);
-    expect(verifiedOld).toEqual({ userId: memberA.id, tokenVersion: 0 });
+    expect(verifiedOld).toMatchObject({ userId: memberA.id, tokenVersion: 0 });
 
     // Personal password change increments tokenVersion
     const changed = await changeMyPassword(memberAActor, {
@@ -397,10 +401,31 @@ describe("PostgreSQL Integration: Tasks, Mandatory estimatedHours, DAG & RBAC", 
     });
     const restrictedAgent = await resolveActorFromBearerToken(restrictedPat.rawToken);
 
+    // Policy 2A: Even as HUMAN MEMBER, cannot edit/delete tasks assigned to another member or unassigned
+    const bobTask = await createTask(adminActor, {
+      projectIdOrKey: projA.id,
+      title: "鲍勃的专属任务",
+      assigneeId: memberB.id,
+      estimatedHours: 4,
+    });
+    await expect(updateTask(memberAActor, bobTask.id, { title: "越权篡改" })).rejects.toThrow(
+      PermissionError
+    );
+    await expect(deleteTask(memberAActor, bobTask.id)).rejects.toThrow(PermissionError);
+    // MEMBER creating a task without assigneeId auto-assigns to self under Policy 2A
+    const aliceAutoAssigned = await createTask(memberAActor, {
+      projectIdOrKey: projA.id,
+      title: "爱丽丝自建任务",
+      estimatedHours: 3,
+    });
+    expect(aliceAutoAssigned.assigneeId).toBe(memberA.id);
+    await deleteTask(memberAActor, aliceAutoAssigned.id);
+    await deleteTask(adminActor, bobTask.id);
+
     // DB-level allowedProjectIds filtering
     const visibleProjects = await listProjects(restrictedAgent);
     expect(visibleProjects.map((p) => p.id)).toEqual([projA.id]);
-    await expect(getProjectWorkspace(restrictedAgent, projB.id)).rejects.toThrow(PermissionError);
+    await expect(getProjectWorkspace(restrictedAgent, projB.id)).rejects.toThrow(AppError);
 
     // Cannot delete parent task when a child subtask belongs to memberB!
     await expect(deleteTask(restrictedAgent, parent.id)).rejects.toThrow(PermissionError);
@@ -455,6 +480,11 @@ describe("PostgreSQL Integration: Tasks, Mandatory estimatedHours, DAG & RBAC", 
       onPrOpenStatusId: statuses[1].id,
       onPrMergeStatusId: statuses[2].id,
     });
+
+    // Atomic status reorder reverses status positions cleanly without collisions
+    const reversedIds = statuses.map((s) => s.id).reverse();
+    const reordered = await reorderWorkflowStatuses(adminActor, proj.id, reversedIds);
+    expect(reordered.map((s) => s.id)).toEqual(reversedIds);
 
     // Delete all statuses except the last one
     for (let i = 0; i < statuses.length - 1; i++) {
@@ -540,12 +570,14 @@ describe("PostgreSQL Integration: OAuth 2.1, Atomic Refresh Rotation & Device Fl
     const rotated = await refreshOAuthToken(issued.refresh_token, client.client_id);
     expect(rotated.access_token).not.toBe(issued.access_token);
     expect(rotated.refresh_token).not.toBe(issued.refresh_token);
-    // Reusing old refresh token fails
+    // Rotate a second time (RT2 -> RT3), then replay RT1 -> must revoke the entire token family via OAuthRefreshTokenHistory!
+    const rotated2 = await refreshOAuthToken(rotated.refresh_token, client.client_id);
     await expect(refreshOAuthToken(issued.refresh_token, client.client_id)).rejects.toThrow(
       OAuthProtocolError
     );
+    await expect(resolveActorFromBearerToken(rotated2.access_token)).rejects.toThrow(PermissionError);
 
-    // Replaying the already-consumed auth code revokes the issued OAuth session (RFC OAuth 2.1 §4.1.3)
+    // Replaying the already-consumed auth code also rejects with replay error (RFC OAuth 2.1 §4.1.3)
     await expect(
       exchangeAuthorizationCode({
         code,
@@ -991,6 +1023,13 @@ describe("PostgreSQL Integration: MCP Server Protocol & Role-Scoped Tools", () =
     });
     expect(gitUpdateCall.isError).not.toBe(true);
     expect(JSON.stringify(gitUpdateCall.content)).not.toContain("orb_wh_");
+
+    // Policy 1A: Even ADMIN AGENT cannot rotate webhook secret or receive plaintext secret via updateProjectGitConfig
+    await expect(
+      updateProjectGitConfig(adminAgent, proj.id, { rotateSecret: true })
+    ).rejects.toThrow(PermissionError);
+    const updatedByHumanAdmin = await updateProjectGitConfig(adminActor, proj.id, { enabled: true });
+    expect(updatedByHumanAdmin.webhookSecret).not.toContain("orb_wh_");
 
     const delStatusCall = await adminClient.callTool({
       name: "delete_workflow_status",

@@ -29,7 +29,7 @@ import {
   Text,
 } from "@/design-system";
 import type { TimeReportData } from "@/shared/types/orbit";
-import { cn } from "@/shared/utils";
+import { cn, formatLocalIsoDate } from "@/shared/utils";
 
 type SegmentMode = "modules" | "members" | "tasks";
 
@@ -80,23 +80,46 @@ export function TimeReportView({
     onNotifyRef.current = onNotify;
   }, [onNotify]);
 
+  const abortControllerRef = useRef<AbortController | null>(null);
+  const reqSeqRef = useRef(0);
+
   const loadReport = useCallback(async () => {
+    abortControllerRef.current?.abort();
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
+    const seq = ++reqSeqRef.current;
+
     setLoading(true);
     try {
-      const data = await reportsApi.getTimeReport(reportQuery);
+      const data = await reportsApi.getTimeReport(reportQuery, {
+        signal: controller.signal,
+      });
+      if (seq !== reqSeqRef.current) return;
       setReport(data);
     } catch (err) {
+      if (
+        controller.signal.aborted ||
+        seq !== reqSeqRef.current ||
+        (err instanceof Error && err.name === "AbortError")
+      ) {
+        return;
+      }
       onNotifyRef.current(
         err instanceof Error ? err.message : "网络异常，无法获取工时复盘数据",
         "error"
       );
     } finally {
-      setLoading(false);
+      if (seq === reqSeqRef.current) {
+        setLoading(false);
+      }
     }
   }, [reportQuery]);
 
   useEffect(() => {
     void loadReport();
+    return () => {
+      abortControllerRef.current?.abort();
+    };
   }, [loadReport, refreshSignal]);
 
   async function handleExportCsv() {
@@ -107,11 +130,11 @@ export function TimeReportView({
       const a = document.createElement("a");
       const tag = scope === "project" ? projectKey : "ALL";
       a.href = url;
-      a.download = `orbit-time-report-${tag}-${new Date().toISOString().slice(0, 10)}.csv`;
+      a.download = `orbit-time-report-${tag}-${formatLocalIsoDate()}.csv`;
       document.body.appendChild(a);
       a.click();
       a.remove();
-      URL.revokeObjectURL(url);
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
       onNotify("已导出 UTF-8 CSV 报表（可直接用 Excel 打开）", "success");
     } catch (err) {
       onNotify(err instanceof Error ? err.message : "导出 CSV 失败", "error");
@@ -226,7 +249,7 @@ export function TimeReportView({
       </div>
 
       {/* Unified 4-Column KPI Metric Strip */}
-      <Card className="grid grid-cols-1 divide-y divide-hairline overflow-hidden sm:grid-cols-2 sm:divide-y-0 lg:grid-cols-4 lg:divide-x">
+      <Card className="grid grid-cols-1 divide-y divide-hairline overflow-hidden sm:grid-cols-2 lg:grid-cols-4 lg:divide-x lg:divide-y-0">
         <div className="p-4">
           <div className="flex items-center justify-between text-caption text-fg-secondary">
             <span>总预估工时（叶子）</span>
@@ -359,7 +382,7 @@ export function TimeReportView({
               </div>
             ) : (
               report.byModule.map((m) => {
-                const over = m.estimatedHours > 0 && m.loggedHours > m.estimatedHours;
+                const over = m.varianceHours > 0;
                 return (
                   <div
                     key={m.moduleId}
@@ -454,7 +477,7 @@ export function TimeReportView({
               <div className="p-10 text-center text-caption text-fg-muted">暂无研发成员工时数据</div>
             ) : (
               report.byMember.map((u) => {
-                const over = u.estimatedHours > 0 && u.loggedHours > u.estimatedHours;
+                const over = u.varianceHours > 0;
                 return (
                   <div
                     key={u.userId}
@@ -588,6 +611,10 @@ export function TimeReportView({
                       <td className="whitespace-nowrap px-4 py-2.5 text-right font-mono-code tabular-nums">
                         {t.isOverBudget ? (
                           <Badge tone="danger" size="sm" className="font-mono-code">
+                            {formatVariance(t.varianceHours, t.variancePercent)}
+                          </Badge>
+                        ) : t.varianceHours > 0 ? (
+                          <Badge tone="warning" size="sm" className="font-mono-code">
                             {formatVariance(t.varianceHours, t.variancePercent)}
                           </Badge>
                         ) : (

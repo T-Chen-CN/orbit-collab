@@ -21,12 +21,13 @@ function jsonResult(data: unknown) {
 }
 
 function errorResult(err: unknown) {
-  const message =
-    err instanceof AppError
-      ? `[${err.code}] ${err.message}`
-      : err instanceof Error
-        ? err.message
-        : String(err);
+  let message: string;
+  if (err instanceof AppError) {
+    message = `[${err.code}] ${err.message}`;
+  } else {
+    console.error("[MCP Tool Error]", err);
+    message = "[INTERNAL_ERROR] 服务端内部错误，请查看服务端日志。";
+  }
   return {
     isError: true,
     content: [
@@ -301,8 +302,8 @@ export function createOrbitMcpServer(
     },
     async ({ project }) =>
       safeTool(async () => {
-        const ws = await projectService.getProjectWorkspace(actor, project);
-        return gitWebhookService.getProjectGitIntegration(actor, ws.project.id, origin);
+        const proj = await projectService.resolveProjectId(actor, project);
+        return gitWebhookService.getProjectGitIntegration(actor, proj.id, origin);
       })
   );
 
@@ -325,7 +326,7 @@ export function createOrbitMcpServer(
         roleTag: z.string().optional().describe("角色标签，如 后端 / 前端 / 联调 / 测试"),
         startDate: z.string().optional().describe("开始日期 YYYY-MM-DD"),
         dueDate: z.string().optional().describe("截止日期 YYYY-MM-DD"),
-        estimatedHours: z.number().positive().max(10000).describe("必填：预估工时（大于 0 的小时数）"),
+        estimatedHours: z.number().min(0.1).max(10000).describe("必填：预估工时（0.1~10000 小时）"),
       },
       async (args) =>
         safeTool(() =>
@@ -362,10 +363,11 @@ export function createOrbitMcpServer(
               assigneeId: z.string().optional(),
               startDate: z.string().optional(),
               dueDate: z.string().optional(),
-              estimatedHours: z.number().positive().max(10000).describe("必填：预估工时（小时）"),
+              estimatedHours: z.number().min(0.1).max(10000).describe("必填：预估工时（小时）"),
             })
           )
-          .min(1),
+          .min(1)
+          .max(50),
       },
       async ({ parentTask, subtasks, chainDependencies }) =>
         safeTool(() =>
@@ -388,7 +390,7 @@ export function createOrbitMcpServer(
         roleTag: z.string().nullable().optional(),
         startDate: z.string().nullable().optional().describe("YYYY-MM-DD"),
         dueDate: z.string().nullable().optional().describe("YYYY-MM-DD"),
-        estimatedHours: z.number().positive().max(10000).optional(),
+        estimatedHours: z.number().min(0.1).max(10000).optional(),
       },
       async ({ task, ...patch }) => safeTool(() => taskService.updateTask(actor, task, patch))
     );
@@ -472,7 +474,7 @@ export function createOrbitMcpServer(
       "为指定任务补录实际耗时（小时）及工作说明。",
       {
         task: z.string().describe("任务 ID 或编号（例如 CORE-8）"),
-        hours: z.number().positive().max(200).describe("实际投入小时数，例如 3.5"),
+        hours: z.number().min(0.1).max(200).describe("实际投入小时数，例如 3.5"),
         note: z.string().optional().describe("简短工作说明"),
         loggedDate: z.string().optional().describe("记录日期 YYYY-MM-DD（默认今天）"),
       },
@@ -491,6 +493,7 @@ export function createOrbitMcpServer(
               taskId: z.string().describe("任务 ID"),
               startDate: z.string().nullable().describe("原开始日期 YYYY-MM-DD 或 null"),
               dueDate: z.string().nullable().describe("原截止日期 YYYY-MM-DD 或 null"),
+              expectedUpdatedAt: z.string().nullable().optional().describe("可选：乐观并发校验时间戳"),
             })
           )
           .min(1)
@@ -498,8 +501,8 @@ export function createOrbitMcpServer(
       },
       async ({ project, items }) =>
         safeTool(async () => {
-          const ws = await projectService.getProjectWorkspace(actor, project);
-          return taskService.restoreTaskScheduleBatch(actor, ws.project.id, items);
+          const proj = await projectService.resolveProjectId(actor, project);
+          return taskService.restoreTaskScheduleBatch(actor, proj.id, items);
         })
     );
   }
@@ -535,8 +538,8 @@ export function createOrbitMcpServer(
       },
       async ({ project, ...rest }) =>
         safeTool(async () => {
-          const ws = await projectService.getProjectWorkspace(actor, project);
-          return projectService.createMilestone(actor, ws.project.id, rest);
+          const proj = await projectService.resolveProjectId(actor, project);
+          return projectService.createMilestone(actor, proj.id, rest);
         })
     );
 
@@ -552,8 +555,8 @@ export function createOrbitMcpServer(
       },
       async ({ project, ...rest }) =>
         safeTool(async () => {
-          const ws = await projectService.getProjectWorkspace(actor, project);
-          return projectService.createModule(actor, ws.project.id, rest);
+          const proj = await projectService.resolveProjectId(actor, project);
+          return projectService.createModule(actor, proj.id, rest);
         })
     );
 
@@ -611,8 +614,8 @@ export function createOrbitMcpServer(
       },
       async ({ project, ...rest }) =>
         safeTool(async () => {
-          const ws = await projectService.getProjectWorkspace(actor, project);
-          return projectService.createWorkflowStatus(actor, ws.project.id, rest);
+          const proj = await projectService.resolveProjectId(actor, project);
+          return projectService.createWorkflowStatus(actor, proj.id, rest);
         })
     );
 
@@ -632,8 +635,8 @@ export function createOrbitMcpServer(
       },
       async ({ project, statusId, ...patch }) =>
         safeTool(async () => {
-          const ws = await projectService.getProjectWorkspace(actor, project);
-          return projectService.updateWorkflowStatus(actor, ws.project.id, statusId, patch);
+          const proj = await projectService.resolveProjectId(actor, project);
+          return projectService.updateWorkflowStatus(actor, proj.id, statusId, patch);
         })
     );
 
@@ -646,8 +649,8 @@ export function createOrbitMcpServer(
       },
       async ({ project, statusId }) =>
         safeTool(async () => {
-          const ws = await projectService.getProjectWorkspace(actor, project);
-          return projectService.deleteWorkflowStatus(actor, ws.project.id, statusId);
+          const proj = await projectService.resolveProjectId(actor, project);
+          return projectService.deleteWorkflowStatus(actor, proj.id, statusId);
         })
     );
 
@@ -675,13 +678,13 @@ export function createOrbitMcpServer(
       },
       async ({ project, ...patch }) =>
         safeTool(async () => {
-          const ws = await projectService.getProjectWorkspace(actor, project);
-          const updated = await gitWebhookService.updateProjectGitConfig(actor, ws.project.id, {
+          const proj = await projectService.resolveProjectId(actor, project);
+          const updated = await gitWebhookService.updateProjectGitConfig(actor, proj.id, {
             ...patch,
             rotateSecret: false,
           });
           return {
-            projectKey: ws.project.key,
+            projectKey: proj.key,
             enabled: updated.enabled,
             onCommitStatusId: updated.onCommitStatusId,
             onPrOpenStatusId: updated.onPrOpenStatusId,

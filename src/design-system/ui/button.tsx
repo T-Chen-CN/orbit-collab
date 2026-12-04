@@ -9,6 +9,7 @@ export const buttonVariants = cva(
   [
     "inline-flex shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-control font-medium select-none",
     "transition-[background-color,border-color,color,box-shadow,transform,opacity] duration-[var(--duration-fast)] ease-[var(--ease-standard)]",
+    "focus-visible:outline-2 focus-visible:outline-transparent focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-1 focus-visible:ring-offset-canvas",
     "active:not-disabled:translate-y-[0.5px]",
     "disabled:opacity-50",
   ],
@@ -16,7 +17,7 @@ export const buttonVariants = cva(
     variants: {
       variant: {
         primary: "bg-action text-action-fg shadow-ds-xs hover:not-disabled:bg-action-hover",
-        accent: "bg-accent text-white shadow-ds-xs hover:not-disabled:bg-accent-hover",
+        accent: "bg-btn-accent text-white shadow-ds-xs hover:not-disabled:bg-btn-accent-hover",
         secondary:
           "border border-strong bg-surface text-fg shadow-ds-xs hover:not-disabled:bg-hover",
         subtle:
@@ -64,7 +65,7 @@ export const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(
         className={cn(buttonVariants({ variant, size, fullWidth }), className)}
         {...props}
       >
-        {loading && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+        {loading && <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />}
         {children}
       </button>
     );
@@ -76,6 +77,7 @@ export const iconButtonVariants = cva(
   [
     "inline-flex shrink-0 items-center justify-center rounded-control select-none",
     "transition-[background-color,border-color,color,transform] duration-[var(--duration-fast)] ease-[var(--ease-standard)]",
+    "focus-visible:outline-2 focus-visible:outline-transparent focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-1 focus-visible:ring-offset-canvas",
     "active:not-disabled:scale-[0.96] disabled:opacity-45",
   ],
   {
@@ -104,11 +106,13 @@ export interface IconButtonProps
     VariantProps<typeof iconButtonVariants> {}
 
 export const IconButton = React.forwardRef<HTMLButtonElement, IconButtonProps>(
-  ({ className, variant, size, type = "button", ...props }, ref) => {
+  ({ className, variant, size, type = "button", title, "aria-label": ariaLabel, ...props }, ref) => {
     return (
       <button
         ref={ref}
         type={type}
+        title={title}
+        aria-label={ariaLabel ?? title}
         className={cn(iconButtonVariants({ variant, size }), className)}
         {...props}
       />

@@ -15,7 +15,10 @@ export interface DeviceTokenPollResult {
 }
 
 export const oauthApi = {
-  verifyAuthorizeRequest(params: { clientId: string; redirectUri: string }) {
+  verifyAuthorizeRequest(
+    params: { clientId: string; redirectUri: string },
+    options?: { signal?: AbortSignal }
+  ) {
     const qs = new URLSearchParams({
       client_id: params.clientId,
       redirect_uri: params.redirectUri,
@@ -23,8 +26,12 @@ export const oauthApi = {
     return apiFetch<{
       client: { clientId: string; clientName: string } | null;
       redirectUriValid: boolean;
+      isExternalHttps?: boolean;
       reason: string | null;
-    }>(`/api/oauth/authorize?${qs.toString()}`);
+    }>(`/api/oauth/authorize?${qs.toString()}`, {
+      signal: options?.signal,
+      skipUnauthorizedHook: true,
+    });
   },
 
   approveAuthorize(input: {
@@ -54,9 +61,10 @@ export const oauthApi = {
     });
   },
 
-  lookupDevice(userCode: string) {
+  lookupDevice(userCode: string, options?: { signal?: AbortSignal }) {
     return apiFetch<{ device: OAuthDeviceInfo }>(
-      `/api/oauth/device?code=${encodeURIComponent(userCode.trim().toUpperCase())}`
+      `/api/oauth/device?code=${encodeURIComponent(userCode.trim().toUpperCase())}`,
+      { signal: options?.signal, skipUnauthorizedHook: true }
     );
   },
 
@@ -83,6 +91,7 @@ export const oauthApi = {
   async pollDeviceToken(deviceCode: string): Promise<DeviceTokenPollResult> {
     const res = await apiFetchRaw("/api/oauth/token", {
       method: "POST",
+      skipUnauthorizedHook: true,
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         grant_type: "urn:ietf:params:oauth:grant-type:device_code",

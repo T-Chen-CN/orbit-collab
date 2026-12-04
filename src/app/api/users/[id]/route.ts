@@ -7,7 +7,7 @@ const patchSchema = z.object({
   name: z.string().min(1).max(60).optional(),
   title: z.string().max(60).optional(),
   role: z.enum(["ADMIN", "MEMBER", "VIEWER"]).optional(),
-  dailyCapacityHours: z.number().positive().max(24).optional(),
+  dailyCapacityHours: z.number().min(0.5, "每日标准工时产能至少 0.5 小时").max(24).optional(),
   disabled: z.boolean().optional(),
 });
 

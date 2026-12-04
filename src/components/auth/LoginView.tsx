@@ -46,6 +46,7 @@ export function LoginView({
   useEffect(() => setMounted(true), []);
 
   async function doLogin(targetEmail: string, targetPassword: string) {
+    if (loading) return;
     setLoading(true);
     setError("");
     try {

@@ -9,6 +9,7 @@ import {
   GitCommitHorizontal,
   GitPullRequest,
   Link2,
+  Lock,
   Plus,
   Trash2,
   X,
@@ -33,7 +34,7 @@ import {
   Textarea,
 } from "@/design-system";
 import type { TaskDetailData, ToastItem, UserSummary } from "@/shared/types/orbit";
-import { cn } from "@/shared/utils";
+import { canRoleEditTask, cn } from "@/shared/utils";
 
 export function TaskDetailDrawer({
   taskId,
@@ -60,6 +61,10 @@ export function TaskDetailDrawer({
   const [loading, setLoading] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
+  const [addingSubtask, setAddingSubtask] = useState(false);
+  const [addingDep, setAddingDep] = useState(false);
+  const [removingDepId, setRemovingDepId] = useState<string | null>(null);
+  const [loggingTime, setLoggingTime] = useState(false);
 
   // Editable draft fields
   const [title, setTitle] = useState("");
@@ -69,20 +74,36 @@ export function TaskDetailDrawer({
   const [roleTagInput, setRoleTagInput] = useState("");
   const [newSubTitle, setNewSubTitle] = useState("");
   const [newSubRole, setNewSubRole] = useState("后端");
-  const [newSubAssignee, setNewSubAssignee] = useState("");
+  const [newSubAssignee, setNewSubAssignee] = useState(
+    currentUser.role === "MEMBER" ? currentUser.id : ""
+  );
   const [newSubHours, setNewSubHours] = useState("4");
   const [selectedPredId, setSelectedPredId] = useState("");
   const [logHours, setLogHours] = useState("2");
   const [logNote, setLogNote] = useState("");
 
   const reqSeqRef = useRef(0);
+  const abortRef = useRef<AbortController | null>(null);
+  const activeTaskIdRef = useRef<string | null>(taskId);
+  activeTaskIdRef.current = taskId;
+  const prevRefreshSignalRef = useRef(refreshSignal);
   const focusedFieldRef = useRef<string | null>(null);
   const onToastRef = useRef(onToast);
   useEffect(() => {
     onToastRef.current = onToast;
   }, [onToast]);
 
-  const canWrite = currentUser.role !== "VIEWER";
+  const isAdmin = currentUser.role === "ADMIN";
+  const canEdit = detail
+    ? canRoleEditTask(currentUser.role, currentUser.id, detail.assigneeId)
+    : false;
+  const canReassign = canEdit && isAdmin;
+
+  useEffect(() => {
+    if (currentUser.role === "MEMBER") {
+      setNewSubAssignee(currentUser.id);
+    }
+  }, [currentUser.role, currentUser.id]);
 
   const syncDraftFields = useCallback((task: TaskDetailData, forceAll: boolean) => {
     if (forceAll || focusedFieldRef.current !== "title") setTitle(task.title);
@@ -96,15 +117,19 @@ export function TaskDetailDrawer({
 
   const loadDetail = useCallback(
     async (id: string, isBackgroundRefresh = false) => {
+      abortRef.current?.abort();
+      const controller = new AbortController();
+      abortRef.current = controller;
       const seq = ++reqSeqRef.current;
       if (!isBackgroundRefresh) setLoading(true);
       try {
-        const res = await tasksApi.getDetail(id);
-        if (seq !== reqSeqRef.current) return;
+        const res = await tasksApi.getDetail(id, { signal: controller.signal });
+        if (seq !== reqSeqRef.current || controller.signal.aborted) return;
         setDetail(res.task);
         syncDraftFields(res.task, !isBackgroundRefresh);
       } catch (err) {
-        if (seq !== reqSeqRef.current) return;
+        if (seq !== reqSeqRef.current || controller.signal.aborted) return;
+        if (err instanceof DOMException && err.name === "AbortError") return;
         if (!isBackgroundRefresh) {
           onToastRef.current({
             title: err instanceof Error ? err.message : "加载任务详情失败",
@@ -112,7 +137,9 @@ export function TaskDetailDrawer({
           });
         }
       } finally {
-        if (seq === reqSeqRef.current && !isBackgroundRefresh) setLoading(false);
+        if (seq === reqSeqRef.current) {
+          setLoading(false);
+        }
       }
     },
     [syncDraftFields]
@@ -122,55 +149,78 @@ export function TaskDetailDrawer({
     if (taskId) {
       void loadDetail(taskId, false);
     } else {
+      abortRef.current?.abort();
+      setLoading(false);
       setDeleteConfirmOpen(false);
     }
+    return () => {
+      abortRef.current?.abort();
+    };
   }, [taskId, loadDetail]);
 
-  // Keep open drawer synchronized with live SSE updates
+  // Keep open drawer synchronized with live SSE updates without double-fetching on open
   useEffect(() => {
-    if (taskId && refreshSignal > 0) {
-      void loadDetail(taskId, true);
+    if (refreshSignal !== prevRefreshSignalRef.current) {
+      prevRefreshSignalRef.current = refreshSignal;
+      if (taskId) {
+        void loadDetail(taskId, true);
+      }
     }
   }, [taskId, refreshSignal, loadDetail]);
 
   async function patchField(patch: Record<string, unknown>) {
-    if (!detail || !canWrite) return;
+    if (!detail || !canEdit) return;
+    const targetTaskId = detail.id;
+    const projId = detail.projectId;
     try {
-      const res = await tasksApi.update(detail.id, patch);
-      setDetail(res.task);
-      syncDraftFields(res.task, true);
+      const res = await tasksApi.update(targetTaskId, patch);
+      if (activeTaskIdRef.current === res.task.id) {
+        setDetail(res.task);
+        syncDraftFields(res.task, false);
+      }
       await onRefresh();
 
       if (res.cascaded && res.cascaded.length > 0) {
         const snapshot = res.undoSnapshot;
-        const projId = detail.projectId;
-        const tid = detail.id;
         onToast({
           title: `已自动级联顺延 ${res.cascaded.length} 条下游依赖任务`,
           description: res.cascaded.map((c) => `${c.key} → ${c.newDueDate}`).join("，"),
           variant: "warning",
           actionLabel: "撤销本次顺延",
           onAction: async () => {
-            await tasksApi.restoreSchedule({ projectId: projId, items: snapshot });
-            await onRefresh();
-            await loadDetail(tid, true);
+            try {
+              await tasksApi.restoreSchedule({ projectId: projId, items: snapshot });
+              await onRefresh();
+              if (activeTaskIdRef.current === targetTaskId) {
+                await loadDetail(targetTaskId, true);
+              }
+              onToastRef.current({ title: "已撤销本次排期顺延", variant: "success" });
+            } catch (err) {
+              onToastRef.current({
+                title: err instanceof Error ? err.message : "撤销顺延失败",
+                variant: "error",
+              });
+            }
           },
         });
       }
     } catch (err) {
       onToast({ title: err instanceof Error ? err.message : "更新失败", variant: "error" });
-      if (detail) syncDraftFields(detail, true);
+      if (detail && activeTaskIdRef.current === targetTaskId) {
+        syncDraftFields(detail, true);
+      }
     }
   }
 
   async function handleAddSubtask(e: React.FormEvent) {
     e.preventDefault();
-    if (!detail || !newSubTitle.trim()) return;
+    if (!detail || !canEdit || addingSubtask || !newSubTitle.trim()) return;
     const hoursNum = Number(newSubHours);
     if (!Number.isFinite(hoursNum) || hoursNum <= 0) {
       onToast({ title: "子任务预估工时为必填项，且必须大于 0", variant: "error" });
       return;
     }
+    setAddingSubtask(true);
     try {
       await tasksApi.create({
         projectId: detail.projectId,
@@ -178,7 +228,7 @@ export function TaskDetailDrawer({
         parentId: detail.id,
         title: newSubTitle.trim(),
         roleTag: newSubRole || null,
-        assigneeId: newSubAssignee || null,
+        assigneeId: isAdmin ? newSubAssignee || null : currentUser.id,
         startDate: detail.startDate,
         dueDate: detail.dueDate,
         estimatedHours: hoursNum,
@@ -189,12 +239,15 @@ export function TaskDetailDrawer({
       await onRefresh();
     } catch (err) {
       onToast({ title: err instanceof Error ? err.message : "创建子任务失败", variant: "error" });
+    } finally {
+      setAddingSubtask(false);
     }
   }
 
   async function handleAddDependency(e: React.FormEvent) {
     e.preventDefault();
-    if (!detail || !selectedPredId) return;
+    if (!detail || !canEdit || addingDep || !selectedPredId) return;
+    setAddingDep(true);
     try {
       await tasksApi.addDependency({ predecessorId: selectedPredId, successorId: detail.id });
       setSelectedPredId("");
@@ -203,36 +256,49 @@ export function TaskDetailDrawer({
       onToast({ title: "已添加前置依赖", variant: "success" });
     } catch (err) {
       onToast({ title: err instanceof Error ? err.message : "添加依赖失败", variant: "error" });
+    } finally {
+      setAddingDep(false);
     }
   }
 
   async function handleRemoveDependency(depId: string) {
-    if (!detail) return;
+    if (!detail || !canEdit || removingDepId) return;
+    setRemovingDepId(depId);
     try {
       await tasksApi.removeDependency(depId);
       await loadDetail(detail.id, true);
       await onRefresh();
     } catch (err) {
       onToast({ title: err instanceof Error ? err.message : "移除失败", variant: "error" });
+    } finally {
+      setRemovingDepId(null);
     }
   }
 
   async function handleLogTime(e: React.FormEvent) {
     e.preventDefault();
-    if (!detail) return;
+    if (!detail || !canEdit || loggingTime) return;
+    const hoursNum = Number(logHours);
+    if (!Number.isFinite(hoursNum) || hoursNum < 0.1) {
+      onToast({ title: "工时必须至少为 0.1 小时", variant: "error" });
+      return;
+    }
+    setLoggingTime(true);
     try {
-      await tasksApi.logTime(detail.id, { hours: Number(logHours), note: logNote });
+      await tasksApi.logTime(detail.id, { hours: hoursNum, note: logNote });
       setLogNote("");
       await loadDetail(detail.id, true);
       await onRefresh();
-      onToast({ title: `已补录实际耗时 ${logHours}h`, variant: "success" });
+      onToast({ title: `已补录实际耗时 ${hoursNum}h`, variant: "success" });
     } catch (err) {
       onToast({ title: err instanceof Error ? err.message : "记录耗时失败", variant: "error" });
+    } finally {
+      setLoggingTime(false);
     }
   }
 
   async function handleConfirmDelete() {
-    if (!detail) return;
+    if (!detail || !canEdit) return;
     setDeleting(true);
     try {
       await tasksApi.delete(detail.id);
@@ -251,18 +317,19 @@ export function TaskDetailDrawer({
     (t) => t.id !== detail?.id && !detail?.predecessors.some((p) => p.taskId === t.id)
   );
 
-  // Include current assignee in dropdown if it was a historically disabled user
+  // Exclude VIEWER from assignable candidates, while retaining current assignee if historically assigned
+  const assignableUsers = users.filter((u) => u.role !== "VIEWER");
   const assigneeOptions =
-    detail?.assignee && !users.some((u) => u.id === detail.assignee!.id)
+    detail?.assignee && !assignableUsers.some((u) => u.id === detail.assignee!.id)
       ? [
-          ...users,
+          ...assignableUsers,
           {
             id: detail.assignee.id,
-            name: `${detail.assignee.name}（已停用）`,
+            name: `${detail.assignee.name}（当前）`,
             title: detail.assignee.title,
           },
         ]
-      : users;
+      : assignableUsers;
 
   // Keep previous detail only during close exit transition; avoid flashing stale task when switching/reopening
   const visibleDetail = taskId ? (detail && detail.id === taskId ? detail : null) : detail;
@@ -274,6 +341,7 @@ export function TaskDetailDrawer({
         open={Boolean(taskId)}
         onClose={onClose}
         disableEscape={deleteConfirmOpen || disableEscape}
+        ariaLabel={visibleDetail ? `任务详情 ${visibleDetail.key}` : "任务详情"}
         widthClass="w-full max-w-[560px]"
         className="bg-elevated"
       >
@@ -304,7 +372,13 @@ export function TaskDetailDrawer({
           </div>
 
           <div className="flex items-center gap-1">
-            {canWrite && visibleDetail && !showLoading && (
+            {visibleDetail && !showLoading && !canEdit && (
+              <Badge tone="neutral" size="xs" className="mr-1 gap-1">
+                <Lock className="h-3 w-3" />
+                {currentUser.role === "VIEWER" ? "只读权限" : "仅负责人或管理员可编辑"}
+              </Badge>
+            )}
+            {canEdit && visibleDetail && !showLoading && (
               <IconButton
                 variant="danger"
                 size="sm"
@@ -332,7 +406,8 @@ export function TaskDetailDrawer({
               {/* Title & Description */}
               <div className="space-y-2.5">
                 <input
-                  disabled={!canWrite}
+                  disabled={!canEdit}
+                  aria-label="任务标题"
                   value={title}
                   onFocus={() => {
                     focusedFieldRef.current = "title";
@@ -346,10 +421,11 @@ export function TaskDetailDrawer({
                       setTitle(detail.title);
                     }
                   }}
-                  className="w-full rounded-control bg-transparent text-section-title font-semibold text-fg outline-none transition-shadow duration-[var(--duration-fast)] focus:ring-2 focus:ring-accent-soft"
+                  className="w-full rounded-control bg-transparent text-section-title font-semibold text-fg outline-none transition-shadow duration-[var(--duration-fast)] focus:ring-2 focus:ring-accent-soft disabled:opacity-70"
                 />
                 <Textarea
-                  disabled={!canWrite}
+                  disabled={!canEdit}
+                  aria-label="任务描述"
                   rows={3}
                   value={description}
                   onFocus={() => {
@@ -387,7 +463,7 @@ export function TaskDetailDrawer({
                   <Button
                     variant={detail.isBlocked ? "danger" : "secondary"}
                     size="xs"
-                    disabled={!canWrite}
+                    disabled={!canEdit}
                     onClick={() =>
                       void patchField({
                         isBlocked: !detail.isBlocked,
@@ -402,7 +478,8 @@ export function TaskDetailDrawer({
                   <div className="mt-2.5 flex gap-2">
                     <Input
                       size="sm"
-                      disabled={!canWrite}
+                      disabled={!canEdit}
+                      aria-label="阻塞原因"
                       value={blockReason}
                       onFocus={() => {
                         focusedFieldRef.current = "blockReason";
@@ -425,7 +502,7 @@ export function TaskDetailDrawer({
                 <Field label="工作流状态">
                   <Select
                     size="sm"
-                    disabled={!canWrite}
+                    disabled={!canEdit}
                     value={detail.statusId}
                     onChange={(e) => void patchField({ statusId: e.target.value })}
                   >
@@ -437,10 +514,10 @@ export function TaskDetailDrawer({
                   </Select>
                 </Field>
 
-                <Field label="负责人">
+                <Field label={isAdmin ? "负责人" : "负责人（仅管理员可改派）"}>
                   <Select
                     size="sm"
-                    disabled={!canWrite}
+                    disabled={!canReassign}
                     value={detail.assigneeId ?? ""}
                     onChange={(e) => void patchField({ assigneeId: e.target.value || null })}
                   >
@@ -456,7 +533,7 @@ export function TaskDetailDrawer({
                 <Field label="优先级">
                   <Select
                     size="sm"
-                    disabled={!canWrite}
+                    disabled={!canEdit}
                     value={detail.priority}
                     onChange={(e) => void patchField({ priority: e.target.value })}
                   >
@@ -470,7 +547,7 @@ export function TaskDetailDrawer({
                 <Field label={`所属模块${detail.parentId ? "（跟随父任务）" : ""}`}>
                   <Select
                     size="sm"
-                    disabled={!canWrite || Boolean(detail.parentId)}
+                    disabled={!canEdit || Boolean(detail.parentId)}
                     value={detail.moduleId ?? ""}
                     onChange={(e) => void patchField({ moduleId: e.target.value || null })}
                   >
@@ -486,7 +563,7 @@ export function TaskDetailDrawer({
                 <Field label="开始日期">
                   <Input
                     size="sm"
-                    disabled={!canWrite}
+                    disabled={!canEdit}
                     type="date"
                     value={detail.startDate ?? ""}
                     onChange={(e) => void patchField({ startDate: e.target.value || null })}
@@ -497,7 +574,7 @@ export function TaskDetailDrawer({
                 <Field label="截止日期（改晚自动顺延）">
                   <Input
                     size="sm"
-                    disabled={!canWrite}
+                    disabled={!canEdit}
                     type="date"
                     value={detail.dueDate ?? ""}
                     onChange={(e) => void patchField({ dueDate: e.target.value || null })}
@@ -508,7 +585,7 @@ export function TaskDetailDrawer({
                 <Field label="预估工时 (h)" required>
                   <Input
                     size="sm"
-                    disabled={!canWrite}
+                    disabled={!canEdit}
                     required
                     type="number"
                     min="0.5"
@@ -538,7 +615,7 @@ export function TaskDetailDrawer({
                 <Field label="角色标签">
                   <Input
                     size="sm"
-                    disabled={!canWrite}
+                    disabled={!canEdit}
                     value={roleTagInput}
                     onFocus={() => {
                       focusedFieldRef.current = "roleTag";
@@ -614,10 +691,11 @@ export function TaskDetailDrawer({
                         </Card>
                       )}
 
-                      {canWrite && (
+                      {canEdit && (
                         <form onSubmit={handleAddSubtask} className="flex flex-wrap gap-1.5">
                           <Input
                             size="sm"
+                            aria-label="子任务角色标签"
                             value={newSubRole}
                             onChange={(e) => setNewSubRole(e.target.value)}
                             className="w-14"
@@ -625,6 +703,7 @@ export function TaskDetailDrawer({
                           />
                           <Input
                             size="sm"
+                            aria-label="子任务标题"
                             required
                             value={newSubTitle}
                             onChange={(e) => setNewSubTitle(e.target.value)}
@@ -633,6 +712,7 @@ export function TaskDetailDrawer({
                           />
                           <Input
                             size="sm"
+                            aria-label="子任务预估工时"
                             required
                             type="number"
                             min="0.5"
@@ -646,19 +726,29 @@ export function TaskDetailDrawer({
                           />
                           <Select
                             size="sm"
-                            value={newSubAssignee}
+                            aria-label="子任务负责人"
+                            disabled={!isAdmin}
+                            value={isAdmin ? newSubAssignee : currentUser.id}
                             onChange={(e) => setNewSubAssignee(e.target.value)}
                             className="w-20 px-1.5"
                           >
-                            <option value="">负责人</option>
-                            {users.map((u) => (
+                            {isAdmin && <option value="">负责人</option>}
+                            {assignableUsers.map((u) => (
                               <option key={u.id} value={u.id}>
                                 {u.name}
                               </option>
                             ))}
                           </Select>
-                          <Button type="submit" variant="primary" size="sm" title="添加子任务" className="px-2.5">
-                            <Plus className="h-3.5 w-3.5" />
+                          <Button
+                            type="submit"
+                            variant="primary"
+                            size="sm"
+                            loading={addingSubtask}
+                            title="添加子任务"
+                            aria-label="添加子任务"
+                            className="px-2.5"
+                          >
+                            {!addingSubtask && <Plus className="h-3.5 w-3.5" />}
                           </Button>
                         </form>
                       )}
@@ -694,14 +784,15 @@ export function TaskDetailDrawer({
                             </Text>
                             <span className="truncate">{p.title}</span>
                           </button>
-                          {canWrite && (
+                          {canEdit && (
                             <Button
                               variant="ghost"
                               size="xs"
+                              disabled={removingDepId === p.dependencyId}
                               onClick={() => void handleRemoveDependency(p.dependencyId)}
                               className="h-6 px-2 text-fg-muted hover:text-danger"
                             >
-                              移除
+                              {removingDepId === p.dependencyId ? "移除中" : "移除"}
                             </Button>
                           )}
                         </div>
@@ -740,10 +831,11 @@ export function TaskDetailDrawer({
                   </div>
                 )}
 
-                {canWrite && (
+                {canEdit && (
                   <form onSubmit={handleAddDependency} className="flex gap-2">
                     <Select
                       size="sm"
+                      aria-label="选择前置任务"
                       value={selectedPredId}
                       onChange={(e) => setSelectedPredId(e.target.value)}
                       className="flex-1"
@@ -755,7 +847,13 @@ export function TaskDetailDrawer({
                         </option>
                       ))}
                     </Select>
-                    <Button type="submit" variant="secondary" size="sm" disabled={!selectedPredId}>
+                    <Button
+                      type="submit"
+                      variant="secondary"
+                      size="sm"
+                      loading={addingDep}
+                      disabled={!selectedPredId}
+                    >
                       建立前置
                     </Button>
                   </form>
@@ -774,10 +872,11 @@ export function TaskDetailDrawer({
                   </Text>
                 </div>
 
-                {canWrite && (
+                {canEdit && (
                   <form onSubmit={handleLogTime} className="flex gap-1.5">
                     <Input
                       size="sm"
+                      aria-label="工时（小时）"
                       type="number"
                       step="0.5"
                       min="0.5"
@@ -788,12 +887,13 @@ export function TaskDetailDrawer({
                     />
                     <Input
                       size="sm"
+                      aria-label="工时说明"
                       value={logNote}
                       onChange={(e) => setLogNote(e.target.value)}
                       placeholder="简短说明（可选）..."
                       className="flex-1"
                     />
-                    <Button type="submit" variant="primary" size="sm">
+                    <Button type="submit" variant="primary" size="sm" loading={loggingTime}>
                       登记
                     </Button>
                   </form>

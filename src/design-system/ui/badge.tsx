@@ -3,7 +3,7 @@ import { cva, type VariantProps } from "class-variance-authority";
 import { cn } from "@/shared/utils";
 
 export const badgeVariants = cva(
-  "inline-flex shrink-0 items-center gap-1 whitespace-nowrap font-medium leading-none select-none",
+  "inline-flex shrink-0 items-center gap-1 whitespace-nowrap font-medium select-none",
   {
     variants: {
       tone: {
@@ -16,9 +16,10 @@ export const badgeVariants = cva(
         info: "border-info-border bg-info-soft text-info",
       },
       size: {
-        xs: "px-1.5 py-0.5 text-micro",
-        sm: "px-1.5 py-0.5 text-caption",
-        md: "px-2 py-1 text-caption",
+        // Place leading-none AFTER text-* token so tailwind-merge v3 preserves line-height: 1
+        xs: "px-1.5 py-0.5 text-micro leading-none",
+        sm: "px-1.5 py-0.5 text-caption leading-none",
+        md: "px-2 py-1 text-caption leading-none",
       },
       shape: {
         rounded: "rounded-md border",
@@ -52,6 +53,7 @@ export function Badge({
     <span className={cn(badgeVariants({ tone, size, shape }), className)} {...props}>
       {dotColor && (
         <span
+          aria-hidden="true"
           className="h-1.5 w-1.5 shrink-0 rounded-pill"
           style={{ backgroundColor: dotColor }}
         />

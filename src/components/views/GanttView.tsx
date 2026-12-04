@@ -19,7 +19,15 @@ import {
 } from "lucide-react";
 import { Avatar, Badge, Button, IconButton, SegmentedControl, Text } from "@/design-system";
 import { reportsApi, tasksApi } from "@/client/api";
-import { addDays, cn, diffDays, formatIsoDate, startOfUtcDay } from "@/shared/utils";
+import {
+  addDays,
+  canRoleEditTask,
+  cn,
+  diffDays,
+  formatIsoDate,
+  startOfUtcDay,
+  todayLocalAsUtcDate,
+} from "@/shared/utils";
 import {
   ProjectWorkspaceData,
   TaskItem,
@@ -62,8 +70,6 @@ interface DragState {
   targetAssigneeKey: string;
   overAssigneeHeader: boolean;
   deltaDays: number;
-  clientX: number;
-  clientY: number;
 }
 
 type FlatRow =
@@ -129,14 +135,14 @@ export function GanttView({
   onToast: (t: Omit<ToastItem, "id">) => void;
 }) {
   const { project, modules, tasks, dependencies } = workspace;
-  const canWrite = currentUser.role !== "VIEWER";
+  const isAdmin = currentUser.role === "ADMIN";
 
   const [groupBy, setGroupBy] = useState<GanttGroupMode>(() => navTarget?.groupBy ?? "module");
   const [zoom, setZoom] = useState<ZoomMode>("day");
   const [hoveredTaskId, setHoveredTaskId] = useState<string | null>(null);
   const [dragState, setDragState] = useState<DragState | null>(null);
   const [pendingPatch, setPendingPatch] = useState<
-    Record<string, { start: string; due: string; assigneeId?: string | null }>
+    Record<string, { start: string; due: string; assigneeId?: string | null; seq: number }>
   >({});
 
   // Independent collapse states for modules, parent tasks (WBS), and assignees (By-Person)
@@ -147,6 +153,7 @@ export function GanttView({
   // Cross-view highlight & scroll target
   const [highlightedRowKey, setHighlightedRowKey] = useState<string | null>(null);
   const pendingScrollRowKeyRef = useRef<{ rowKey: string; focusDate?: string | null } | null>(null);
+  const lastHandledNonceRef = useRef<number | null>(null);
 
   // Live cross-project overload counts (loaded silently when viewing By-Assignee mode)
   const [overloadByUserId, setOverloadByUserId] = useState<Record<string, number>>({});
@@ -155,6 +162,17 @@ export function GanttView({
   const hasAutoScrolledProject = useRef<string | null>(null);
   const dragCleanupRef = useRef<(() => void) | null>(null);
   const highlightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const floatingPillRef = useRef<HTMLDivElement | null>(null);
+  const lastPointerPosRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
+  const patchSeqRef = useRef(0);
+
+  const setFloatingPillNode = useCallback((el: HTMLDivElement | null) => {
+    floatingPillRef.current = el;
+    if (el) {
+      const { x, y } = lastPointerPosRef.current;
+      el.style.transform = `translate3d(${x + 14}px, ${y - 22}px, 0)`;
+    }
+  }, []);
 
   useEffect(() => {
     return () => {
@@ -166,14 +184,17 @@ export function GanttView({
   // Fetch true cross-project overload summary when in By-Assignee mode so badges stay consistent with WorkloadView
   useEffect(() => {
     if (groupBy !== "assignee") return;
-    let cancelled = false;
+    const controller = new AbortController();
     reportsApi
-      .getWorkload({
-        startDate: formatIsoDate(addDays(new Date(), -2)),
-        days: 21,
-      })
+      .getWorkload(
+        {
+          startDate: formatIsoDate(addDays(todayLocalAsUtcDate(), -2)),
+          days: 21,
+        },
+        { signal: controller.signal }
+      )
       .then((res) => {
-        if (cancelled) return;
+        if (controller.signal.aborted) return;
         const map: Record<string, number> = {};
         for (const r of res.rows) {
           map[r.user.id] = r.overloadedDays;
@@ -181,10 +202,10 @@ export function GanttView({
         setOverloadByUserId(map);
       })
       .catch(() => {
-        // Non-blocking enrichment; ignore transient failures
+        // Non-blocking enrichment; ignore abort & transient failures
       });
     return () => {
-      cancelled = true;
+      controller.abort();
     };
   }, [groupBy, tasks]);
 
@@ -201,6 +222,17 @@ export function GanttView({
   const taskById = useMemo(() => {
     const map = new Map<string, TaskItem>();
     for (const t of tasks) map.set(t.id, t);
+    return map;
+  }, [tasks]);
+
+  const subtasksByParentId = useMemo(() => {
+    const map = new Map<string, TaskItem[]>();
+    for (const t of tasks) {
+      if (!t.parentId) continue;
+      const list = map.get(t.parentId);
+      if (list) list.push(t);
+      else map.set(t.parentId, [t]);
+    }
     return map;
   }, [tasks]);
 
@@ -222,7 +254,8 @@ export function GanttView({
 
   // Apply external navigation target (e.g. jump from WorkloadView -> Gantt By-Assignee focused on a member)
   useEffect(() => {
-    if (!navTarget) return;
+    if (!navTarget || lastHandledNonceRef.current === navTarget.nonce) return;
+    lastHandledNonceRef.current = navTarget.nonce;
     setGroupBy(navTarget.groupBy);
     if (navTarget.groupBy === "assignee" && navTarget.focusAssigneeId) {
       const targetKey = navTarget.focusAssigneeId;
@@ -260,6 +293,8 @@ export function GanttView({
     }
   }, [navTarget, taskById, flashRowHighlight]);
 
+  const isDragging = dragState !== null;
+
   // Compute ordered flat rows for either By-Module (WBS) or By-Assignee (Leaf execution tasks)
   const { rows, allCollapsibleKeys, isAllCollapsed } = useMemo(() => {
     const out: FlatRow[] = [];
@@ -273,6 +308,14 @@ export function GanttView({
 
     if (groupBy === "module") {
       const seenTaskIds = new Set<string>();
+      const topTasksByModuleId = new Map<string, TaskItem[]>();
+      for (const t of tasks) {
+        if (t.moduleId && !t.parentId) {
+          const list = topTasksByModuleId.get(t.moduleId);
+          if (list) list.push(t);
+          else topTasksByModuleId.set(t.moduleId, [t]);
+        }
+      }
 
       const appendModuleGroup = (
         modId: string,
@@ -285,8 +328,9 @@ export function GanttView({
         const groupAllTasks: TaskItem[] = [];
         for (const t of topTasks) {
           groupAllTasks.push(t);
-          for (const s of tasks) {
-            if (s.parentId === t.id) groupAllTasks.push(s);
+          const subs = subtasksByParentId.get(t.id);
+          if (subs) {
+            for (const s of subs) groupAllTasks.push(s);
           }
         }
         let minS: string | null = null;
@@ -322,7 +366,7 @@ export function GanttView({
 
         for (const t of topTasks) {
           seenTaskIds.add(t.id);
-          const subs = tasks.filter((s) => s.parentId === t.id);
+          const subs = subtasksByParentId.get(t.id) ?? [];
           for (const s of subs) seenTaskIds.add(s.id);
 
           if (isModCollapsed) continue;
@@ -364,7 +408,7 @@ export function GanttView({
       };
 
       for (const mod of modules) {
-        const topTasks = tasks.filter((t) => t.moduleId === mod.id && !t.parentId);
+        const topTasks = topTasksByModuleId.get(mod.id) ?? [];
         appendModuleGroup(mod.id, mod.name, mod.color, mod.progress.percent, topTasks);
       }
 
@@ -434,7 +478,7 @@ export function GanttView({
     });
 
     const unassignedList = tasksByAssignee.get(UNASSIGNED_KEY) ?? [];
-    if (unassignedList.length > 0 || dragState !== null) {
+    if (unassignedList.length > 0 || (isDragging && isAdmin)) {
       memberInfoMap.set(UNASSIGNED_KEY, {
         userId: null,
         name: "未指派",
@@ -533,28 +577,33 @@ export function GanttView({
     tasks,
     users,
     taskById,
+    subtasksByParentId,
     moduleById,
     collapsedModules,
     collapsedParents,
     collapsedAssignees,
     overloadByUserId,
     pendingPatch,
-    dragState,
+    isDragging,
+    isAdmin,
   ]);
 
   // Compute timeline date bounds + clean merged month spans
   const { timelineStart, days, monthSpans, todayIndex } = useMemo(() => {
-    const today = startOfUtcDay(new Date());
+    const today = todayLocalAsUtcDate();
     let minD = addDays(today, -14);
     let maxD = addDays(today, 48);
 
     for (const t of tasks) {
-      if (t.startDate) {
-        const s = startOfUtcDay(t.startDate);
+      const pending = pendingPatch[t.id];
+      const effStart = pending?.start ?? t.startDate;
+      const effDue = pending?.due ?? t.dueDate;
+      if (effStart) {
+        const s = startOfUtcDay(effStart);
         if (s < minD) minD = s;
       }
-      if (t.dueDate) {
-        const e = startOfUtcDay(t.dueDate);
+      if (effDue) {
+        const e = startOfUtcDay(effDue);
         if (e > maxD) maxD = e;
       }
     }
@@ -592,7 +641,7 @@ export function GanttView({
       monthSpans: spans,
       todayIndex: diffDays(paddedStart, today),
     };
-  }, [tasks]);
+  }, [tasks, pendingPatch]);
 
   const totalWidth = days.length * dayWidth;
   const totalBodyHeight = Math.max(ROW_HEIGHT, rows.length * ROW_HEIGHT);
@@ -708,7 +757,7 @@ export function GanttView({
   }
 
   function getVisibleStartDateForWorkload(): string {
-    if (!scrollRef.current) return formatIsoDate(addDays(new Date(), -2));
+    if (!scrollRef.current) return formatIsoDate(addDays(todayLocalAsUtcDate(), -2));
     const leftDays = Math.floor(scrollRef.current.scrollLeft / dayWidth);
     return formatIsoDate(addDays(timelineStart, Math.max(0, leftDays)));
   }
@@ -717,7 +766,15 @@ export function GanttView({
   const taskGeometry = useMemo(() => {
     const map = new Map<
       string,
-      { rowIdx: number; left: number; width: number; centerY: number; start: string; due: string }
+      {
+        rowIdx: number;
+        left: number;
+        width: number;
+        dateWidth: number;
+        centerY: number;
+        start: string;
+        due: string;
+      }
     >();
 
     rows.forEach((row, idx) => {
@@ -751,10 +808,12 @@ export function GanttView({
 
       const startOffset = diffDays(timelineStart, startStr);
       const span = Math.max(1, diffDays(startStr, dueStr) + 1);
+      const dateWidth = Math.max(dayWidth, span * dayWidth);
       map.set(t.id, {
         rowIdx: idx,
         left: startOffset * dayWidth,
         width: Math.max(Math.max(24, dayWidth), span * dayWidth),
+        dateWidth,
         centerY: idx * ROW_HEIGHT + ROW_HEIGHT / 2,
         start: startStr,
         due: dueStr,
@@ -771,20 +830,22 @@ export function GanttView({
     fromAssigneeKey: string
   ) {
     if (e.button !== 0) return;
-    const origStart = task.startDate ?? task.dueDate;
-    const origDue = task.dueDate ?? task.startDate;
+    const pending = pendingPatch[task.id];
+    const origStart = pending?.start ?? task.startDate ?? task.dueDate;
+    const origDue = pending?.due ?? task.dueDate ?? task.startDate;
     if (!origStart || !origDue) return;
 
     e.stopPropagation();
 
-    if (!canWrite) {
+    if (!canRoleEditTask(currentUser.role, currentUser.id, task.assigneeId)) {
       onSelectTask(task.id);
       return;
     }
 
     const startX = e.clientX;
     const startY = e.clientY;
-    const allowReassign = groupBy === "assignee" && mode === "move";
+    const startScrollLeft = scrollRef.current?.scrollLeft ?? 0;
+    const allowReassign = isAdmin && groupBy === "assignee" && mode === "move";
     let maxMovedPx = 0;
     let latestDelta = 0;
     let latestTargetAssignee = fromAssigneeKey;
@@ -811,6 +872,7 @@ export function GanttView({
     }
 
     e.preventDefault();
+    lastPointerPosRef.current = { x: e.clientX, y: e.clientY };
     setDragState({
       taskId: task.id,
       key: task.key,
@@ -824,33 +886,43 @@ export function GanttView({
       targetAssigneeKey: fromAssigneeKey,
       overAssigneeHeader: false,
       deltaDays: 0,
-      clientX: e.clientX,
-      clientY: e.clientY,
     });
 
     function onMove(ev: PointerEvent) {
-      const dx = ev.clientX - startX;
+      const currentScrollLeft = scrollRef.current?.scrollLeft ?? startScrollLeft;
+      const dx = (ev.clientX - startX) + (currentScrollLeft - startScrollLeft);
       const dy = ev.clientY - startY;
       maxMovedPx = Math.max(maxMovedPx, Math.hypot(dx, dy));
+
+      lastPointerPosRef.current = { x: ev.clientX, y: ev.clientY };
+      if (floatingPillRef.current) {
+        floatingPillRef.current.style.transform = `translate3d(${ev.clientX + 14}px, ${ev.clientY - 22}px, 0)`;
+      }
+
       const { hitKey, hitHeader } = resolveAssigneeHit(ev.clientX, ev.clientY);
       const dDays = hitHeader ? 0 : Math.round(dx / dayWidth);
+
+      const changed =
+        dDays !== latestDelta ||
+        hitKey !== latestTargetAssignee ||
+        hitHeader !== latestOverHeader;
 
       latestDelta = dDays;
       latestTargetAssignee = hitKey;
       latestOverHeader = hitHeader;
 
-      setDragState((prev) =>
-        prev
-          ? {
-              ...prev,
-              deltaDays: dDays,
-              targetAssigneeKey: hitKey,
-              overAssigneeHeader: hitHeader,
-              clientX: ev.clientX,
-              clientY: ev.clientY,
-            }
-          : null
-      );
+      if (changed) {
+        setDragState((prev) =>
+          prev
+            ? {
+                ...prev,
+                deltaDays: dDays,
+                targetAssigneeKey: hitKey,
+                overAssigneeHeader: hitHeader,
+              }
+            : null
+        );
+      }
     }
 
     const cleanupListeners = () => {
@@ -869,6 +941,11 @@ export function GanttView({
       cleanupListeners();
       setDragState(null);
 
+      const currentScrollLeft = scrollRef.current?.scrollLeft ?? startScrollLeft;
+      const finalDx = (ev.clientX - startX) + (currentScrollLeft - startScrollLeft);
+      const finalDy = ev.clientY - startY;
+      maxMovedPx = Math.max(maxMovedPx, Math.hypot(finalDx, finalDy));
+
       // Single click without drag -> open detail drawer cleanly!
       if (maxMovedPx < 5 && mode === "move") {
         onSelectTask(task.id);
@@ -877,15 +954,15 @@ export function GanttView({
 
       const { hitKey, hitHeader } = resolveAssigneeHit(ev.clientX, ev.clientY);
       const finalTargetAssignee = hitKey || latestTargetAssignee;
-      const finalDelta = hitHeader || latestOverHeader ? 0 : latestDelta;
+      const finalDelta = hitHeader ? 0 : Math.round(finalDx / dayWidth);
       const reassigned = allowReassign && finalTargetAssignee !== fromAssigneeKey;
 
       if (finalDelta === 0 && !reassigned) return;
 
-      const origS = startOfUtcDay(origStart!);
-      const origE = startOfUtcDay(origDue!);
-      let nextStart = origStart!;
-      let nextDue = origDue!;
+      const origS = startOfUtcDay(origStart);
+      const origE = startOfUtcDay(origDue);
+      let nextStart = origStart;
+      let nextDue = origDue;
 
       if (mode === "move") {
         nextStart = formatIsoDate(addDays(origS, finalDelta));
@@ -914,12 +991,14 @@ export function GanttView({
       }
 
       // Hold bar at its dropped position while PATCH + refresh completes (no snap-back flicker)
+      const seq = ++patchSeqRef.current;
       setPendingPatch((prev) => ({
         ...prev,
         [task.id]: {
           start: nextStart,
           due: nextDue,
-          ...(reassigned ? { assigneeId: nextAssigneeId } : {}),
+          assigneeId: reassigned ? nextAssigneeId : prev[task.id]?.assigneeId,
+          seq,
         },
       }));
 
@@ -936,8 +1015,15 @@ export function GanttView({
             variant: "warning",
             actionLabel: "撤销本次顺延",
             onAction: async () => {
-              await tasksApi.restoreSchedule({ projectId: project.id, items: snapshot });
-              await onRefresh();
+              try {
+                await tasksApi.restoreSchedule({ projectId: project.id, items: snapshot });
+                await onRefresh();
+              } catch (undoErr) {
+                onToast({
+                  title: undoErr instanceof Error ? undoErr.message : "撤销排期顺延失败",
+                  variant: "error",
+                });
+              }
             },
           });
         } else if (reassigned) {
@@ -961,6 +1047,8 @@ export function GanttView({
         });
       } finally {
         setPendingPatch((prev) => {
+          const current = prev[task.id];
+          if (!current || current.seq !== seq) return prev;
           const next = { ...prev };
           delete next[task.id];
           return next;
@@ -1583,14 +1671,14 @@ export function GanttView({
                   const to = taskGeometry.get(dep.successorId);
                   if (!from || !to) return null;
 
-                  const x1 = from.left + from.width;
+                  const x1 = from.left + from.dateWidth;
                   const y1 = from.centerY;
                   const x2 = to.left;
                   const y2 = to.centerY;
                   const highlighted =
                     hoveredTaskId === dep.predecessorId || hoveredTaskId === dep.successorId;
 
-                  const elbow = 12;
+                  const elbow = Math.min(12, Math.max(6, Math.floor(dayWidth / 2)));
                   let pathD: string;
                   if (x2 >= x1 + elbow) {
                     const midX = x1 + (x2 - x1) / 2;
@@ -1623,7 +1711,8 @@ export function GanttView({
 
                 const isDone = t.status.category === "DONE";
                 const isTodo = t.status.category === "BACKLOG" || t.status.category === "TODO";
-                const isDragging = dragState?.taskId === t.id;
+                const isBarDragging = dragState?.taskId === t.id;
+                const canEdit = canRoleEditTask(currentUser.role, currentUser.id, t.assigneeId);
 
                 const barSurface = t.isBlocked
                   ? "bg-surface border-danger-border text-fg"
@@ -1658,23 +1747,25 @@ export function GanttView({
                     onMouseLeave={() => setHoveredTaskId(null)}
                     onPointerDown={(e) => beginDrag(e, t, "move", row.assigneeKey)}
                     title={`${t.key} ${t.title}（${t.status.name} · ${geo.start} ~ ${geo.due}）· ${
-                      groupBy === "assignee"
-                        ? "单击看详情 / 左右拖调期 / 上下拖改派负责人"
-                        : "单击看详情 / 拖动调期"
+                      !canEdit
+                        ? "单击看详情（只读）"
+                        : groupBy === "assignee" && isAdmin
+                          ? "单击看详情 / 左右拖调期 / 上下拖改派负责人"
+                          : "单击看详情 / 拖动调期"
                     }`}
                     className={cn(
                       "group absolute z-10 flex select-none items-center overflow-hidden rounded-md border px-2 text-caption font-medium shadow-ds-xs transition-shadow duration-[var(--duration-fast)]",
-                      canWrite ? "cursor-grab active:cursor-grabbing" : "cursor-pointer",
+                      canEdit ? "cursor-grab active:cursor-grabbing" : "cursor-pointer",
                       barSurface,
                       leftCapColor && "pl-2.5",
-                      isDragging && "z-[15] shadow-ds-popover ring-2 ring-accent"
+                      isBarDragging && "z-[15] shadow-ds-popover ring-2 ring-accent"
                     )}
                   >
                     {leftCapColor && (
                       <span className={cn("absolute inset-y-0 left-0 w-[3px]", leftCapColor)} />
                     )}
 
-                    {canWrite && (
+                    {canEdit && (
                       <div
                         onPointerDown={(e) => beginDrag(e, t, "resize-start", row.assigneeKey)}
                         className="absolute bottom-0 left-0 top-0 w-2 cursor-ew-resize hover:bg-black/10 dark:hover:bg-white/20"
@@ -1686,7 +1777,7 @@ export function GanttView({
                       {t.title}
                     </span>
 
-                    {canWrite && (
+                    {canEdit && (
                       <div
                         onPointerDown={(e) => beginDrag(e, t, "resize-end", row.assigneeKey)}
                         className="absolute bottom-0 right-0 top-0 w-2 cursor-ew-resize hover:bg-black/10 dark:hover:bg-white/20"
@@ -1707,11 +1798,8 @@ export function GanttView({
         (dragState.targetAssigneeKey !== dragState.fromAssigneeKey ||
           dragState.deltaDays !== 0) && (
           <div
-            style={{
-              left: dragState.clientX + 14,
-              top: dragState.clientY + 12,
-            }}
-            className="pointer-events-none fixed z-modal flex items-center gap-2 rounded-control border border-accent-border bg-elevated px-3 py-1.5 text-caption font-medium text-fg shadow-ds-popover"
+            ref={setFloatingPillNode}
+            className="pointer-events-none fixed left-0 top-0 z-modal flex items-center gap-2 rounded-control border border-accent-border bg-elevated px-3 py-1.5 text-caption font-medium text-fg shadow-ds-popover"
           >
             <Text as="span" variant="mono" tone="accent">
               {dragState.key}

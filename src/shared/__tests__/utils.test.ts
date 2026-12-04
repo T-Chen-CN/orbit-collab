@@ -1,5 +1,15 @@
 import { describe, expect, it } from "vitest";
-import { cn } from "@/shared/utils";
+import {
+  canRoleEditTask,
+  cn,
+  formatIsoDate,
+  formatLocalIsoDate,
+  generateEvenRanks,
+  generateRankBetween,
+  isValidSortOrder,
+  parseDateInput,
+  todayLocalAsUtcDate,
+} from "@/shared/utils";
 
 describe("cn() custom design-system tailwind-merge integration", () => {
   it("keeps both semantic font-size tokens and semantic text color tokens", () => {
@@ -34,5 +44,66 @@ describe("cn() custom design-system tailwind-merge integration", () => {
     expect(cn("hover:not-disabled:bg-hover", "hover:not-disabled:bg-surface")).toBe(
       "hover:not-disabled:bg-surface"
     );
+  });
+});
+
+describe("Shared RBAC helper (Policy 2A), Date Parsing & Fractional Indexing", () => {
+  it("enforces Policy 2A in canRoleEditTask across ADMIN, MEMBER, and VIEWER", () => {
+    expect(canRoleEditTask("ADMIN", "u-admin", "u-other")).toBe(true);
+    expect(canRoleEditTask("ADMIN", "u-admin", null)).toBe(true);
+    expect(canRoleEditTask("MEMBER", "u-alice", "u-alice")).toBe(true);
+    expect(canRoleEditTask("MEMBER", "u-alice", "u-bob")).toBe(false);
+    expect(canRoleEditTask("MEMBER", "u-alice", null)).toBe(false);
+    expect(canRoleEditTask("VIEWER", "u-viewer", "u-viewer")).toBe(false);
+  });
+
+  it("formats local calendar dates consistently between formatLocalIsoDate and todayLocalAsUtcDate", () => {
+    const sample = new Date(2026, 11, 5, 0, 30, 0); // local 2026-12-05 00:30
+    expect(formatLocalIsoDate(sample)).toBe("2026-12-05");
+    expect(formatIsoDate(todayLocalAsUtcDate(sample))).toBe("2026-12-05");
+  });
+
+  it("rejects ISO date rollovers, timezone-naive datetimes, and bare numbers in parseDateInput", () => {
+    expect(formatIsoDate(parseDateInput("2026-12-05"))).toBe("2026-12-05");
+    expect(formatIsoDate(parseDateInput("2026-12-05T10:30:00Z"))).toBe("2026-12-05");
+    expect(formatIsoDate(parseDateInput("2026-12-05T10:30:00+08:00"))).toBe("2026-12-05");
+    expect(parseDateInput("2026-02-31T00:00:00Z")).toBeNull();
+    expect(parseDateInput("2026-04-31T12:00:00Z")).toBeNull();
+    expect(parseDateInput("2026-12-05T12:00:00")).toBeNull();
+    expect(parseDateInput("1")).toBeNull();
+    expect(parseDateInput("   ")).toBeNull();
+  });
+
+  it("validates sortOrder bounds and sustains 80+ repeated head & midpoint insertions without inversion", () => {
+    expect(isValidSortOrder("V")).toBe(true);
+    expect(isValidSortOrder("a1Z")).toBe(true);
+    expect(isValidSortOrder("")).toBe(false);
+    expect(isValidSortOrder("a0")).toBe(false);
+    expect(isValidSortOrder("a-b")).toBe(false);
+
+    const even = generateEvenRanks(25);
+    expect(even).toHaveLength(25);
+    for (let i = 1; i < even.length; i++) {
+      expect(even[i - 1] < even[i]).toBe(true);
+      expect(isValidSortOrder(even[i])).toBe(true);
+    }
+
+    let head = generateRankBetween(null, null);
+    for (let i = 0; i < 80; i++) {
+      const prev = generateRankBetween(null, head);
+      expect(prev < head).toBe(true);
+      expect(isValidSortOrder(prev)).toBe(true);
+      head = prev;
+    }
+
+    let left = "a1";
+    const right = "a2";
+    for (let i = 0; i < 80; i++) {
+      const mid = generateRankBetween(left, right);
+      expect(left < mid).toBe(true);
+      expect(mid < right).toBe(true);
+      expect(isValidSortOrder(mid)).toBe(true);
+      left = mid;
+    }
   });
 });

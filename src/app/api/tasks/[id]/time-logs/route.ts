@@ -4,8 +4,8 @@ import { handleApiError, ok } from "@/server/http";
 import * as taskService from "@/server/services/task.service";
 
 const schema = z.object({
-  hours: z.number().positive().max(200),
-  note: z.string().optional(),
+  hours: z.number().min(0.1, "耗时至少需要 0.1 小时").max(200),
+  note: z.string().max(500).optional(),
   loggedDate: z.string().nullable().optional(),
 });
 

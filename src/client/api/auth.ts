@@ -2,14 +2,18 @@ import { apiFetch } from "@/client/api/http";
 import type { SessionInfo, UserSummary } from "@/shared/types/orbit";
 
 export const authApi = {
-  getSession() {
-    return apiFetch<SessionInfo>("/api/auth/me");
+  getSession(options?: { signal?: AbortSignal }) {
+    return apiFetch<SessionInfo>("/api/auth/me", {
+      signal: options?.signal,
+      skipUnauthorizedHook: true,
+    });
   },
 
   login(input: { email: string; password: string }) {
     return apiFetch<{ user: UserSummary }>("/api/auth/login", {
       method: "POST",
       body: JSON.stringify(input),
+      skipUnauthorizedHook: true,
     });
   },
 
@@ -17,12 +21,14 @@ export const authApi = {
     return apiFetch<{ user: UserSummary }>("/api/auth/setup", {
       method: "POST",
       body: JSON.stringify(input),
+      skipUnauthorizedHook: true,
     });
   },
 
   logout() {
     return apiFetch<{ ok: boolean }>("/api/auth/logout", {
       method: "POST",
+      skipUnauthorizedHook: true,
     });
   },
 

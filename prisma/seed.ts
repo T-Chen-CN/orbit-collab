@@ -470,7 +470,7 @@ async function main() {
     dueOffset: 17,
     estimatedHours: 24,
     isBlocked: true,
-    blockReason: "依赖 CORE-8 调度日志流式推送接口定稿",
+    blockReason: "依赖 CORE-9 调度日志流式推送接口定稿",
   });
 
   const t9Sub4 = await createCoreTask({

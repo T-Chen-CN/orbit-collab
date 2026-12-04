@@ -8,18 +8,19 @@ const splitSchema = z.object({
   subtasks: z
     .array(
       z.object({
-        title: z.string().min(1),
-        roleTag: z.string().optional(),
+        title: z.string().min(1).max(200),
+        roleTag: z.string().max(40).optional(),
         assigneeId: z.string().nullable().optional(),
         startDate: z.string().nullable().optional(),
         dueDate: z.string().nullable().optional(),
         estimatedHours: z
           .number({ required_error: "子任务预估工时不能为空" })
-          .positive("预估工时必须大于 0")
+          .min(0.1, "预估工时至少需要 0.1 小时")
           .max(10000),
       })
     )
-    .min(1),
+    .min(1)
+    .max(50, "单次最多拆分 50 条子任务"),
 });
 
 export async function POST(

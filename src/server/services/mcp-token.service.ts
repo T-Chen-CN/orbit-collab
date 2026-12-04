@@ -33,7 +33,7 @@ function serializeMcpToken(
     source: t.source as "PAT" | "OAUTH" | "DEVICE",
     tokenPrefix: t.tokenPrefix,
     scopes: effectiveScopes,
-    onlyAssignedToSelf: t.onlyAssignedToSelf,
+    onlyAssignedToSelf: ownerRole !== "ADMIN",
     allowedProjectIds:
       Array.isArray(parsedProjects) && parsedProjects.length > 0 ? parsedProjects : null,
     lastUsedAt: t.lastUsedAt?.toISOString() ?? null,
@@ -111,11 +111,18 @@ export async function createMcpToken(
   const name = input.name.trim();
   if (!name) throw new AppError("Token 名称不能为空。", 400);
 
+  const activeCount = await prisma.mcpToken.count({
+    where: { userId: actor.userId, revokedAt: null },
+  });
+  if (activeCount >= 50) {
+    throw new AppError("每个账号最多同时持有 50 个活跃 MCP Token，请先吊销不再使用的旧令牌。", 400, "TOKEN_LIMIT_REACHED");
+  }
+
   // Strictly clamp scopes to the user's role ceiling
   const scopes = normalizeTokenScopes(actor.role, input.scopes);
   const allowedIds =
     input.allowedProjectIds && input.allowedProjectIds.length > 0
-      ? Array.from(new Set(input.allowedProjectIds))
+      ? Array.from(new Set(input.allowedProjectIds)).slice(0, 100)
       : null;
 
   const expiresAt =
@@ -123,6 +130,7 @@ export async function createMcpToken(
       ? new Date(Date.now() + input.expiresInDays * 24 * 60 * 60 * 1000)
       : null;
 
+  const effectiveOnlyAssignedToSelf = actor.role !== "ADMIN";
   const { rawToken, prefix, hash } = generateRawMcpToken();
 
   const record = await prisma.mcpToken.create({
@@ -132,7 +140,7 @@ export async function createMcpToken(
       tokenPrefix: prefix,
       tokenHash: hash,
       scopesJson: JSON.stringify(scopes),
-      onlyAssignedToSelf: Boolean(input.onlyAssignedToSelf),
+      onlyAssignedToSelf: effectiveOnlyAssignedToSelf,
       allowedProjectIdsJson: allowedIds ? JSON.stringify(allowedIds) : null,
       expiresAt,
     },

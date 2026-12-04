@@ -7,6 +7,7 @@ import {
   ExternalLink,
   GitCommitHorizontal,
   GitPullRequest,
+  Info,
   RefreshCw,
   RotateCcw,
   Save,
@@ -15,6 +16,7 @@ import {
 } from "lucide-react";
 import { StatusPill } from "@/components/domain";
 import {
+  Alert,
   Badge,
   Button,
   Card,
@@ -106,16 +108,37 @@ export function GitIntegrationView({
 
   const formDirtyRef = useRef(formDirty);
   const onToastRef = useRef(onToast);
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const abortControllerRef = useRef<AbortController | null>(null);
+  const reqSeqRef = useRef(0);
+  const prevRefreshSignalRef = useRef(refreshSignal);
+
   useEffect(() => {
     formDirtyRef.current = formDirty;
     onToastRef.current = onToast;
   }, [formDirty, onToast]);
 
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current) {
+        clearTimeout(copyTimerRef.current);
+      }
+    };
+  }, []);
+
   const loadConfig = useCallback(
     async (forceSyncForm = false) => {
+      abortControllerRef.current?.abort();
+      const controller = new AbortController();
+      abortControllerRef.current = controller;
+      const seq = ++reqSeqRef.current;
+
       setLoading(true);
       try {
-        const res = await projectsApi.getGitConfig(workspace.project.id);
+        const res = await projectsApi.getGitConfig(workspace.project.id, {
+          signal: controller.signal,
+        });
+        if (seq !== reqSeqRef.current) return;
         setData(res);
         if (forceSyncForm || !formDirtyRef.current) {
           setEnabled(res.config.enabled);
@@ -125,42 +148,69 @@ export function GitIntegrationView({
           setFormDirty(false);
         }
       } catch (err) {
+        if (
+          controller.signal.aborted ||
+          seq !== reqSeqRef.current ||
+          (err instanceof Error && err.name === "AbortError")
+        ) {
+          return;
+        }
         onToastRef.current({
           title: err instanceof Error ? err.message : "加载 Git 联动配置失败",
           variant: "error",
         });
       } finally {
-        setLoading(false);
+        if (seq === reqSeqRef.current) {
+          setLoading(false);
+        }
       }
     },
     [workspace.project.id]
   );
 
-  // Reset form on project switch
+  // Reset cached credentials & form on mount / project switch so previous project's secret never flashes
   useEffect(() => {
+    setData(null);
     setFormDirty(false);
     void loadConfig(true);
+    return () => {
+      abortControllerRef.current?.abort();
+    };
   }, [loadConfig]);
 
-  // Background refresh on SSE without clobbering unsaved form edits
+  // Background refresh ONLY when refreshSignal actually increments (no duplicate mount fetch)
   useEffect(() => {
-    if (refreshSignal > 0) {
-      void loadConfig(false);
+    if (refreshSignal !== prevRefreshSignalRef.current) {
+      prevRefreshSignalRef.current = refreshSignal;
+      if (refreshSignal > 0) {
+        void loadConfig(false);
+      }
     }
   }, [refreshSignal, loadConfig]);
 
   async function copyText(key: string, value: string) {
     try {
       await navigator.clipboard.writeText(value);
+      if (copyTimerRef.current) {
+        clearTimeout(copyTimerRef.current);
+      }
       setCopiedField(key);
-      setTimeout(() => setCopiedField((prev) => (prev === key ? null : prev)), 1800);
+      copyTimerRef.current = setTimeout(() => {
+        setCopiedField((prev) => (prev === key ? null : prev));
+        copyTimerRef.current = null;
+      }, 1800);
     } catch {
       onToast({ title: "复制失败，请手动选中复制", variant: "error" });
     }
   }
 
+  // Gate rendering to matching project so stale cross-project credentials never appear
+  const activeData = data && data.projectKey === workspace.project.key ? data : null;
+  const isUnconfigured = activeData?.config.configured === false;
+
   async function handleSaveConfig(rotateSecret = false) {
-    if (!isAdmin) return;
+    if (!isAdmin || saving) return;
+    const wasUnconfigured = isUnconfigured;
     setSaving(true);
     try {
       await projectsApi.updateGitConfig(workspace.project.id, {
@@ -173,7 +223,11 @@ export function GitIntegrationView({
       setRotateConfirmOpen(false);
       await loadConfig(true);
       onToast({
-        title: rotateSecret ? "已轮换 Webhook 密钥" : "已保存 Git 自动流转规则",
+        title: rotateSecret
+          ? wasUnconfigured
+            ? "已初始化 Webhook 密钥"
+            : "已轮换 Webhook 密钥"
+          : "已保存 Git 自动流转规则",
         variant: "success",
       });
     } catch (err) {
@@ -217,26 +271,41 @@ export function GitIntegrationView({
               项目级 Webhook 接入凭据
             </div>
             <Badge
-              tone={data?.config.enabled ? "success" : "neutral"}
+              tone={activeData?.config.enabled ? "success" : "neutral"}
               shape="pill"
               size="md"
               className="gap-1.5"
             >
               <ShieldCheck className="h-3 w-3" />
-              {data?.config.enabled ? "验签监听中" : "已暂停监听"}
+              {!activeData
+                ? "加载中..."
+                : isUnconfigured
+                  ? "未初始化"
+                  : activeData.config.enabled
+                    ? "验签监听中"
+                    : "已暂停监听"}
             </Badge>
           </div>
+
+          {isUnconfigured && (
+            <Alert tone="info" icon={<Info className="h-4 w-4" />}>
+              {isAdmin
+                ? "当前项目尚未初始化 Webhook 密钥。保存右侧自动流转规则或点击下方「生成密钥」即可自动初始化项目专属密钥。"
+                : "当前项目尚未初始化 Git Webhook 配置，请联系管理员保存规则或生成密钥。"}
+            </Alert>
+          )}
 
           <div className="space-y-3">
             <Field label="Webhook Payload URL">
               <div className="flex items-center gap-2">
                 <code className="font-mono-code flex-1 truncate rounded-control border border-hairline bg-subtle px-3 py-2 text-caption text-fg">
-                  {data?.webhookUrl ?? "加载中..."}
+                  {activeData?.webhookUrl ?? "加载中..."}
                 </code>
                 <Button
                   variant="secondary"
                   size="sm"
-                  onClick={() => data && void copyText("url", data.webhookUrl)}
+                  disabled={!activeData}
+                  onClick={() => activeData && void copyText("url", activeData.webhookUrl)}
                 >
                   {copiedField === "url" ? (
                     <Check className="h-3.5 w-3.5 text-success" />
@@ -257,32 +326,44 @@ export function GitIntegrationView({
               </div>
               <div className="flex items-center gap-2">
                 <code className="font-mono-code flex-1 truncate rounded-control border border-hairline bg-subtle px-3 py-2 text-caption text-fg">
-                  {data?.config.webhookSecret ?? "••••••••••••••••••••••••"}
+                  {!activeData
+                    ? "加载中..."
+                    : isUnconfigured
+                      ? "尚未初始化密钥（保存规则或生成密钥后显示）"
+                      : activeData.config.webhookSecret}
                 </code>
-                {isAdmin && data && (
+                {isAdmin && activeData && (
                   <>
-                    <Button
-                      variant="secondary"
-                      size="sm"
-                      onClick={() => void copyText("secret", data.config.webhookSecret)}
-                    >
-                      {copiedField === "secret" ? (
-                        <Check className="h-3.5 w-3.5 text-success" />
-                      ) : (
-                        <Copy className="h-3.5 w-3.5" />
-                      )}
-                      <span>复制</span>
-                    </Button>
+                    {!isUnconfigured && Boolean(activeData.config.webhookSecret) && (
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        onClick={() => void copyText("secret", activeData.config.webhookSecret)}
+                      >
+                        {copiedField === "secret" ? (
+                          <Check className="h-3.5 w-3.5 text-success" />
+                        ) : (
+                          <Copy className="h-3.5 w-3.5" />
+                        )}
+                        <span>复制</span>
+                      </Button>
+                    )}
                     <Button
                       variant="secondary"
                       size="sm"
                       disabled={saving}
-                      title="轮换密钥"
-                      onClick={() => setRotateConfirmOpen(true)}
-                      className="text-warning hover:border-warning-border"
+                      title={isUnconfigured ? "初始化项目 Webhook 密钥" : "轮换密钥"}
+                      onClick={() =>
+                        isUnconfigured ? void handleSaveConfig(true) : setRotateConfirmOpen(true)
+                      }
+                      className={cn(
+                        isUnconfigured
+                          ? "text-accent hover:border-accent-border"
+                          : "text-warning hover:border-warning-border"
+                      )}
                     >
                       <RotateCcw className="h-3.5 w-3.5" />
-                      <span>重置</span>
+                      <span>{isUnconfigured ? "生成密钥" : "重置"}</span>
                     </Button>
                   </>
                 )}
@@ -431,20 +512,22 @@ export function GitIntegrationView({
       <Card className="overflow-hidden">
         <div className="flex items-center justify-between border-b border-hairline px-5 py-3">
           <Text variant="label" className="font-semibold">
-            最近关联的代码提交与 PR/MR ({data?.recentLinks.length ?? 0})
+            最近关联的代码提交与 PR/MR ({activeData?.recentLinks.length ?? 0})
           </Text>
           <Text as="span" variant="caption" tone="muted">
             点击任务编号直达详情
           </Text>
         </div>
 
-        {!data || data.recentLinks.length === 0 ? (
+        {!activeData || activeData.recentLinks.length === 0 ? (
           <div className="p-10 text-center text-caption text-fg-muted">
-            暂无代码关联记录，在 GitHub / GitLab / Gitee 配置上述 Webhook 即可自动接收提交与合并事件。
+            {!activeData && loading
+              ? "正在加载代码关联动态..."
+              : "暂无代码关联记录，在 GitHub / GitLab / Gitee 配置上述 Webhook 即可自动接收提交与合并事件。"}
           </div>
         ) : (
           <div className="divide-y divide-hairline">
-            {data.recentLinks.map((link) => {
+            {activeData.recentLinks.map((link) => {
               const pMeta = PROVIDER_META[link.provider] ?? PROVIDER_META.GITHUB;
               const stateBadgeTone =
                 link.state === "MERGED"

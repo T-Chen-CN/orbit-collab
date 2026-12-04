@@ -1,3 +1,4 @@
+import crypto from "crypto";
 import {
   assertProjectAccess,
   assertScope,
@@ -10,6 +11,7 @@ import { formatIsoDate, parseDateInput, startOfUtcDay } from "@/shared/utils";
 import { emitRealtime, recordActivity, writeActivityLog } from "./activity.service";
 
 const HEX_COLOR_RE = /^#[0-9a-fA-F]{6}$/;
+const PROJECT_KEY_RE = /^[A-Z][A-Z0-9]{1,9}$/;
 
 function normalizeHexColor(input: string | undefined, fallback: string): string {
   if (!input) return fallback;
@@ -39,6 +41,31 @@ const DEFAULT_PROJECT_STATUSES = [
   { name: "测试中", category: "REVIEW", color: "#06b6d4", position: 4, isDefault: false },
   { name: "已完成", category: "DONE", color: "#10b981", position: 5, isDefault: false },
 ];
+
+/**
+ * Lightweight project ID/Key resolution respecting `allowedProjectIds` inside the SQL predicate
+ * so restricted tokens cannot distinguish unauthorized keys from non-existent keys (uniform 404).
+ */
+export async function resolveProjectId(
+  actor: ActorContext,
+  projectIdOrKey: string
+): Promise<{ id: string; key: string; name: string }> {
+  assertScope(actor, "read", "查询项目");
+
+  const project = await prisma.project.findFirst({
+    where: {
+      OR: [{ id: projectIdOrKey }, { key: projectIdOrKey.toUpperCase() }],
+      ...(actor.allowedProjectIds ? { id: { in: actor.allowedProjectIds } } : {}),
+    },
+    select: { id: true, key: true, name: true },
+  });
+
+  if (!project) {
+    throw new AppError(`未找到目标项目或无权访问（${projectIdOrKey}）。`, 404, "PROJECT_NOT_FOUND");
+  }
+  assertProjectAccess(actor, project.id);
+  return project;
+}
 
 export async function listProjects(actor: ActorContext) {
   assertScope(actor, "read", "查看项目列表");
@@ -111,6 +138,7 @@ export async function getProjectWorkspace(actor: ActorContext, projectIdOrKey: s
   const project = await prisma.project.findFirst({
     where: {
       OR: [{ id: projectIdOrKey }, { key: projectIdOrKey.toUpperCase() }],
+      ...(actor.allowedProjectIds ? { id: { in: actor.allowedProjectIds } } : {}),
     },
     include: {
       statuses: { orderBy: { position: "asc" } },
@@ -134,9 +162,6 @@ export async function getProjectWorkspace(actor: ActorContext, projectIdOrKey: s
           creator: {
             select: { id: true, name: true, avatarColor: true },
           },
-          timeLogs: {
-            select: { id: true, hours: true },
-          },
           predecessors: {
             select: { id: true, predecessorId: true, successorId: true, type: true },
           },
@@ -157,9 +182,24 @@ export async function getProjectWorkspace(actor: ActorContext, projectIdOrKey: s
   });
 
   if (!project) {
-    throw new AppError(`未找到目标项目（${projectIdOrKey}）。`, 404, "PROJECT_NOT_FOUND");
+    throw new AppError(`未找到目标项目或无权访问（${projectIdOrKey}）。`, 404, "PROJECT_NOT_FOUND");
   }
   assertProjectAccess(actor, project.id);
+
+  // Aggregate TimeLog hours in PostgreSQL via groupBy instead of hydrating every TimeLog row
+  const taskIds = project.tasks.map((t) => t.id);
+  const timeSums =
+    taskIds.length > 0
+      ? await prisma.timeLog.groupBy({
+          by: ["taskId"],
+          where: { taskId: { in: taskIds } },
+          _sum: { hours: true },
+        })
+      : [];
+  const loggedHoursByTaskId = new Map<string, number>();
+  for (const row of timeSums) {
+    loggedHoursByTaskId.set(row.taskId, Math.round((row._sum.hours ?? 0) * 10) / 10);
+  }
 
   const progress = computeHierarchyProgress(
     project.tasks.map((t) => ({
@@ -192,8 +232,7 @@ export async function getProjectWorkspace(actor: ActorContext, projectIdOrKey: s
   );
 
   const tasks = project.tasks.map((t) => {
-    const loggedHours =
-      Math.round(t.timeLogs.reduce((acc, item) => acc + item.hours, 0) * 10) / 10;
+    const loggedHours = loggedHoursByTaskId.get(t.id) ?? 0;
     const isOverdue = Boolean(
       t.status.category !== "DONE" &&
         t.dueDate &&
@@ -325,11 +364,11 @@ export async function createProject(
   }
 
   const key = input.key.trim().toUpperCase().replace(/[^A-Z0-9]/g, "");
-  if (key.length < 2 || key.length > 10) {
-    throw new AppError("项目标识 Key 需为 2~10 位大写字母或数字（如 CORE）。", 400);
+  if (!PROJECT_KEY_RE.test(key)) {
+    throw new AppError("项目标识 Key 需以大写字母开头，共 2~10 位大写字母或数字（如 CORE）。", 400);
   }
   const name = input.name.trim();
-  if (!name) throw new AppError("项目名称不能为空。", 400);
+  if (!name || name.length > 100) throw new AppError("项目名称不能为空且不超过 100 字符。", 400);
 
   const color = normalizeHexColor(input.color, "#6366f1");
   const startDate = parseDateInput(input.startDate);
@@ -350,20 +389,38 @@ export async function createProject(
       data: {
         key,
         name,
-        description: input.description?.trim() ?? "",
+        description: (input.description?.trim() ?? "").slice(0, 2000),
         color,
         startDate,
         targetDate,
       },
     });
 
-    await Promise.all(
+    const createdStatuses = await Promise.all(
       DEFAULT_PROJECT_STATUSES.map((s) =>
         tx.workflowStatus.create({
           data: { ...s, projectId: project.id },
         })
       )
     );
+    createdStatuses.sort((a, b) => a.position - b.position);
+
+    // Pre-initialize GitWebhookConfig on project creation so GET/Webhook never need to write on read
+    const inProg = createdStatuses.find((s) => s.category === "IN_PROGRESS")?.id ?? null;
+    const reviews = createdStatuses.filter((s) => s.category === "REVIEW");
+    const prOpen = reviews[0]?.id ?? inProg;
+    const prMerge = reviews[1]?.id ?? createdStatuses.find((s) => s.category === "DONE")?.id ?? null;
+
+    await tx.gitWebhookConfig.create({
+      data: {
+        projectId: project.id,
+        enabled: true,
+        webhookSecret: `orb_wh_${crypto.randomBytes(16).toString("hex")}`,
+        onCommitStatusId: inProg,
+        onPrOpenStatusId: prOpen,
+        onPrMergeStatusId: prMerge,
+      },
+    });
 
     await writeActivityLog(tx, actor, {
       projectId: project.id,
@@ -393,7 +450,7 @@ export async function createMilestone(
   await assertProjectExists(projectId);
 
   const name = input.name.trim();
-  if (!name) throw new AppError("里程碑名称不能为空。", 400);
+  if (!name || name.length > 100) throw new AppError("里程碑名称不能为空且不超过 100 字符。", 400);
 
   const startDate = parseDateInput(input.startDate);
   const dueDate = parseDateInput(input.dueDate);
@@ -403,15 +460,18 @@ export async function createMilestone(
     throw new AppError("里程碑截止日期不能早于开始日期。", 400);
   }
 
-  const count = await prisma.milestone.count({ where: { projectId } });
+  const maxPos = await prisma.milestone.aggregate({
+    where: { projectId },
+    _max: { position: true },
+  });
   const milestone = await prisma.milestone.create({
     data: {
       projectId,
       name,
-      description: input.description?.trim() ?? "",
+      description: (input.description?.trim() ?? "").slice(0, 2000),
       startDate,
       dueDate,
-      position: count,
+      position: (maxPos._max.position ?? -1) + 1,
     },
   });
 
@@ -435,7 +495,7 @@ export async function createModule(
   await assertProjectExists(projectId);
 
   const name = input.name.trim();
-  if (!name) throw new AppError("模块名称不能为空。", 400);
+  if (!name || name.length > 100) throw new AppError("模块名称不能为空且不超过 100 字符。", 400);
   const color = normalizeHexColor(input.color, "#6366f1");
 
   if (input.milestoneId) {
@@ -448,15 +508,18 @@ export async function createModule(
     }
   }
 
-  const count = await prisma.module.count({ where: { projectId } });
+  const maxPos = await prisma.module.aggregate({
+    where: { projectId },
+    _max: { position: true },
+  });
   const mod = await prisma.module.create({
     data: {
       projectId,
       milestoneId: input.milestoneId || null,
       name,
-      description: input.description?.trim() ?? "",
+      description: (input.description?.trim() ?? "").slice(0, 2000),
       color,
-      position: count,
+      position: (maxPos._max.position ?? -1) + 1,
     },
   });
 
@@ -480,7 +543,7 @@ export async function createWorkflowStatus(
   await assertProjectExists(projectId);
 
   const name = input.name.trim();
-  if (!name) throw new AppError("状态名称不能为空。", 400);
+  if (!name || name.length > 40) throw new AppError("状态名称不能为空且不超过 40 字符。", 400);
   const validCategories = ["BACKLOG", "TODO", "IN_PROGRESS", "REVIEW", "DONE"];
   if (!validCategories.includes(input.category)) {
     throw new AppError("无效的状态类别。", 400);
@@ -527,12 +590,18 @@ export async function updateWorkflowStatus(
   });
   if (!existing) throw new AppError("状态列不存在。", 404);
 
-  if (input.name !== undefined && !input.name.trim()) {
-    throw new AppError("状态名称不能为空。", 400);
+  if (input.name !== undefined && (!input.name.trim() || input.name.trim().length > 40)) {
+    throw new AppError("状态名称不能为空且不超过 40 字符。", 400);
   }
   const validCategories = ["BACKLOG", "TODO", "IN_PROGRESS", "REVIEW", "DONE"];
   if (input.category !== undefined && !validCategories.includes(input.category)) {
     throw new AppError("无效的状态类别。", 400);
+  }
+  if (
+    input.position !== undefined &&
+    (!Number.isInteger(input.position) || input.position < 0 || input.position > 1000)
+  ) {
+    throw new AppError("排序序号须为 0 ~ 1000 的非负整数。", 400);
   }
   const color =
     input.color !== undefined ? normalizeHexColor(input.color, existing.color) : existing.color;
@@ -557,6 +626,65 @@ export async function updateWorkflowStatus(
   return updated;
 }
 
+/**
+ * Atomically reorders all workflow statuses in a project inside a single transaction,
+ * eliminating duplicate-position corruption from concurrent double-PATCH swaps.
+ */
+export async function reorderWorkflowStatuses(
+  actor: ActorContext,
+  projectId: string,
+  orderedStatusIds: string[]
+) {
+  assertScope(actor, "admin", "调整看板状态列顺序");
+  assertProjectAccess(actor, projectId);
+
+  const uniqueIds = Array.from(new Set(orderedStatusIds));
+  if (uniqueIds.length !== orderedStatusIds.length) {
+    throw new AppError("状态列排序列表中包含重复 ID。", 400);
+  }
+
+  const statuses = await prisma.$transaction(async (tx) => {
+    await tx.$executeRaw`SELECT id FROM "Project" WHERE id = ${projectId} FOR UPDATE`;
+
+    const existing = await tx.workflowStatus.findMany({
+      where: { projectId },
+      orderBy: { position: "asc" },
+    });
+    if (existing.length === 0) throw new AppError("项目不存在或无工作流状态列。", 404);
+
+    const existingIds = new Set(existing.map((s) => s.id));
+    if (uniqueIds.length !== existing.length || uniqueIds.some((id) => !existingIds.has(id))) {
+      throw new AppError("状态列排序列表必须完整包含当前项目的全部状态列 ID。", 400);
+    }
+
+    for (let idx = 0; idx < uniqueIds.length; idx++) {
+      await tx.workflowStatus.update({
+        where: { id: uniqueIds[idx] },
+        data: { position: idx },
+      });
+    }
+
+    await writeActivityLog(tx, actor, {
+      projectId,
+      action: "STATUS_COLUMNS_REORDERED",
+      summary: "调整了看板工作流状态列顺序",
+    });
+
+    return tx.workflowStatus.findMany({
+      where: { projectId },
+      orderBy: { position: "asc" },
+    });
+  });
+
+  emitRealtime(actor, {
+    projectId,
+    summary: "调整了看板工作流状态列顺序",
+    realtimeType: "PROJECT_UPDATED",
+  });
+
+  return statuses;
+}
+
 export async function deleteWorkflowStatus(
   actor: ActorContext,
   projectId: string,
@@ -565,26 +693,33 @@ export async function deleteWorkflowStatus(
   assertScope(actor, "admin", "删除看板状态列");
   assertProjectAccess(actor, projectId);
 
-  const existing = await prisma.workflowStatus.findFirst({
-    where: { id: statusId, projectId },
-  });
-  if (!existing) throw new AppError("状态列不存在。", 404);
+  const deletedName = await prisma.$transaction(async (tx) => {
+    // Serialize status deletion against concurrent task creations and status deletions
+    await tx.$executeRaw`SELECT id FROM "Project" WHERE id = ${projectId} FOR UPDATE`;
 
-  const totalStatuses = await prisma.workflowStatus.count({ where: { projectId } });
-  if (totalStatuses <= 1) {
-    throw new AppError("项目至少必须保留 1 个工作流状态列，无法删除最后一个状态。", 409, "LAST_STATUS_REQUIRED");
-  }
+    const existing = await tx.workflowStatus.findFirst({
+      where: { id: statusId, projectId },
+    });
+    if (!existing) throw new AppError("状态列不存在。", 404);
 
-  const taskCount = await prisma.task.count({ where: { statusId } });
-  if (taskCount > 0) {
-    throw new AppError(
-      `该状态列下仍有 ${taskCount} 条任务，请先迁移任务后再删除状态列。`,
-      409,
-      "STATUS_IN_USE"
-    );
-  }
+    const totalStatuses = await tx.workflowStatus.count({ where: { projectId } });
+    if (totalStatuses <= 1) {
+      throw new AppError(
+        "项目至少必须保留 1 个工作流状态列，无法删除最后一个状态。",
+        409,
+        "LAST_STATUS_REQUIRED"
+      );
+    }
 
-  await prisma.$transaction(async (tx) => {
+    const taskCount = await tx.task.count({ where: { statusId } });
+    if (taskCount > 0) {
+      throw new AppError(
+        `该状态列下仍有 ${taskCount} 条任务，请先迁移任务后再删除状态列。`,
+        409,
+        "STATUS_IN_USE"
+      );
+    }
+
     // Clear any GitWebhookConfig rules referencing this status
     const gitCfg = await tx.gitWebhookConfig.findUnique({ where: { projectId } });
     if (gitCfg) {
@@ -617,11 +752,13 @@ export async function deleteWorkflowStatus(
       action: "STATUS_COLUMN_DELETED",
       summary: `删除看板状态列「${existing.name}」`,
     });
+
+    return existing.name;
   });
 
   emitRealtime(actor, {
     projectId,
-    summary: `删除看板状态列「${existing.name}」`,
+    summary: `删除看板状态列「${deletedName}」`,
     realtimeType: "PROJECT_UPDATED",
   });
 

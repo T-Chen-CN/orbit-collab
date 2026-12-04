@@ -436,6 +436,7 @@ export interface ScheduleSnapshotItem {
   taskId: string;
   startDate: string | null;
   dueDate: string | null;
+  expectedUpdatedAt?: string | null;
 }
 
 export interface GitIntegrationPayload {
@@ -443,6 +444,7 @@ export interface GitIntegrationPayload {
   webhookUrl: string;
   config: {
     enabled: boolean;
+    configured?: boolean;
     webhookSecret: string;
     secretVisible: boolean;
     onCommitStatusId: string | null;

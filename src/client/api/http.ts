@@ -1,4 +1,25 @@
 const API_BASE_URL = (process.env.NEXT_PUBLIC_API_BASE_URL ?? "").replace(/\/+$/, "");
+const DEFAULT_TIMEOUT_MS = 20_000;
+
+type UnauthorizedListener = () => void;
+const unauthorizedListeners = new Set<UnauthorizedListener>();
+
+export function subscribeUnauthorized(listener: UnauthorizedListener): () => void {
+  unauthorizedListeners.add(listener);
+  return () => {
+    unauthorizedListeners.delete(listener);
+  };
+}
+
+function notifyUnauthorized(): void {
+  for (const listener of unauthorizedListeners) {
+    try {
+      listener();
+    } catch {
+      // isolate listener errors
+    }
+  }
+}
 
 export function buildApiUrl(path: string): string {
   if (/^https?:\/\//i.test(path)) {
@@ -24,18 +45,64 @@ export class ApiClientError extends Error {
   }
 }
 
-export async function apiFetch<T>(path: string, options?: RequestInit): Promise<T> {
-  const headers = new Headers(options?.headers);
-  if (options?.body && !headers.has("Content-Type")) {
+export interface ApiRequestOptions extends RequestInit {
+  timeoutMs?: number;
+  skipUnauthorizedHook?: boolean;
+}
+
+function withTimeoutSignal(
+  callerSignal: AbortSignal | null | undefined,
+  timeoutMs: number
+): { signal: AbortSignal; cleanup: () => void } {
+  const controller = new AbortController();
+  const timer = setTimeout(() => {
+    controller.abort(new DOMException("请求超时，请检查网络连接后重试。", "TimeoutError"));
+  }, timeoutMs);
+
+  const onCallerAbort = () => {
+    controller.abort(callerSignal?.reason);
+  };
+
+  if (callerSignal) {
+    if (callerSignal.aborted) {
+      clearTimeout(timer);
+      controller.abort(callerSignal.reason);
+    } else {
+      callerSignal.addEventListener("abort", onCallerAbort, { once: true });
+    }
+  }
+
+  return {
+    signal: controller.signal,
+    cleanup: () => {
+      clearTimeout(timer);
+      callerSignal?.removeEventListener("abort", onCallerAbort);
+    },
+  };
+}
+
+export async function apiFetch<T>(path: string, options?: ApiRequestOptions): Promise<T> {
+  const { timeoutMs = DEFAULT_TIMEOUT_MS, skipUnauthorizedHook = false, signal: callerSignal, ...rest } =
+    options ?? {};
+  const headers = new Headers(rest.headers);
+  const isFormData = typeof FormData !== "undefined" && rest.body instanceof FormData;
+  if (rest.body && !isFormData && !headers.has("Content-Type")) {
     headers.set("Content-Type", "application/json");
   }
 
-  const res = await fetch(buildApiUrl(path), {
-    ...options,
-    headers,
-    credentials: options?.credentials ?? getApiCredentialsMode(),
-    cache: "no-store",
-  });
+  const { signal, cleanup } = withTimeoutSignal(callerSignal, timeoutMs);
+  let res: Response;
+  try {
+    res = await fetch(buildApiUrl(path), {
+      ...rest,
+      headers,
+      signal,
+      credentials: rest.credentials ?? getApiCredentialsMode(),
+      cache: "no-store",
+    });
+  } finally {
+    cleanup();
+  }
 
   const text = await res.text();
   let data: Record<string, unknown> = {};
@@ -48,6 +115,9 @@ export async function apiFetch<T>(path: string, options?: RequestInit): Promise<
   }
 
   if (!res.ok) {
+    if (res.status === 401 && !skipUnauthorizedHook) {
+      notifyUnauthorized();
+    }
     throw new ApiClientError(
       (typeof data.error === "string" && data.error) || `请求失败 (${res.status})`,
       res.status,
@@ -58,14 +128,26 @@ export async function apiFetch<T>(path: string, options?: RequestInit): Promise<
   return data as T;
 }
 
-export async function apiFetchBlob(path: string, options?: RequestInit): Promise<Blob> {
-  const res = await fetch(buildApiUrl(path), {
-    ...options,
-    credentials: options?.credentials ?? getApiCredentialsMode(),
-    cache: "no-store",
-  });
+export async function apiFetchBlob(path: string, options?: ApiRequestOptions): Promise<Blob> {
+  const { timeoutMs = DEFAULT_TIMEOUT_MS, skipUnauthorizedHook = false, signal: callerSignal, ...rest } =
+    options ?? {};
+  const { signal, cleanup } = withTimeoutSignal(callerSignal, timeoutMs);
+  let res: Response;
+  try {
+    res = await fetch(buildApiUrl(path), {
+      ...rest,
+      signal,
+      credentials: rest.credentials ?? getApiCredentialsMode(),
+      cache: "no-store",
+    });
+  } finally {
+    cleanup();
+  }
 
   if (!res.ok) {
+    if (res.status === 401 && !skipUnauthorizedHook) {
+      notifyUnauthorized();
+    }
     const text = await res.text();
     let errData: Record<string, unknown> = {};
     try {
@@ -85,13 +167,21 @@ export async function apiFetchBlob(path: string, options?: RequestInit): Promise
 
 export async function apiFetchRaw(
   path: string,
-  options?: RequestInit
+  options?: ApiRequestOptions
 ): Promise<{ ok: boolean; status: number; text: string }> {
-  const res = await fetch(buildApiUrl(path), {
-    ...options,
-    credentials: options?.credentials ?? getApiCredentialsMode(),
-    cache: "no-store",
-  });
+  const { timeoutMs = DEFAULT_TIMEOUT_MS, signal: callerSignal, ...rest } = options ?? {};
+  const { signal, cleanup } = withTimeoutSignal(callerSignal, timeoutMs);
+  let res: Response;
+  try {
+    res = await fetch(buildApiUrl(path), {
+      ...rest,
+      signal,
+      credentials: rest.credentials ?? getApiCredentialsMode(),
+      cache: "no-store",
+    });
+  } finally {
+    cleanup();
+  }
   const text = await res.text();
   return { ok: res.ok, status: res.status, text };
 }

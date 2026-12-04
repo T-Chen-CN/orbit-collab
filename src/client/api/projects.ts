@@ -13,15 +13,20 @@ export type CreatedModuleDto = Omit<ModuleItem, "progress">;
 export type UpdatedGitConfigDto = Omit<GitIntegrationPayload["config"], "secretVisible"> & {
   id: string;
   projectId: string;
+  secretVisible?: boolean;
 };
 
+const enc = encodeURIComponent;
+
 export const projectsApi = {
-  list() {
-    return apiFetch<{ projects: ProjectSummary[] }>("/api/projects");
+  list(options?: { signal?: AbortSignal }) {
+    return apiFetch<{ projects: ProjectSummary[] }>("/api/projects", { signal: options?.signal });
   },
 
-  getWorkspace(projectId: string) {
-    return apiFetch<ProjectWorkspaceData>(`/api/projects/${projectId}`);
+  getWorkspace(projectId: string, options?: { signal?: AbortSignal }) {
+    return apiFetch<ProjectWorkspaceData>(`/api/projects/${enc(projectId)}`, {
+      signal: options?.signal,
+    });
   },
 
   create(input: { key: string; name: string; description?: string; color?: string }) {
@@ -35,17 +40,20 @@ export const projectsApi = {
     projectId: string,
     input: { name: string; startDate?: string | null; dueDate?: string | null }
   ) {
-    return apiFetch<{ milestone: CreatedMilestoneDto }>(`/api/projects/${projectId}/milestones`, {
-      method: "POST",
-      body: JSON.stringify(input),
-    });
+    return apiFetch<{ milestone: CreatedMilestoneDto }>(
+      `/api/projects/${enc(projectId)}/milestones`,
+      {
+        method: "POST",
+        body: JSON.stringify(input),
+      }
+    );
   },
 
   createModule(
     projectId: string,
     input: { name: string; milestoneId?: string | null; color?: string }
   ) {
-    return apiFetch<{ module: CreatedModuleDto }>(`/api/projects/${projectId}/modules`, {
+    return apiFetch<{ module: CreatedModuleDto }>(`/api/projects/${enc(projectId)}/modules`, {
       method: "POST",
       body: JSON.stringify(input),
     });
@@ -55,7 +63,7 @@ export const projectsApi = {
     projectId: string,
     input: { name: string; category: WorkflowStatusItem["category"]; color: string }
   ) {
-    return apiFetch<{ status: WorkflowStatusItem }>(`/api/projects/${projectId}/statuses`, {
+    return apiFetch<{ status: WorkflowStatusItem }>(`/api/projects/${enc(projectId)}/statuses`, {
       method: "POST",
       body: JSON.stringify(input),
     });
@@ -72,7 +80,7 @@ export const projectsApi = {
     }
   ) {
     return apiFetch<{ status: WorkflowStatusItem }>(
-      `/api/projects/${projectId}/statuses/${statusId}`,
+      `/api/projects/${enc(projectId)}/statuses/${enc(statusId)}`,
       {
         method: "PATCH",
         body: JSON.stringify(input),
@@ -80,14 +88,29 @@ export const projectsApi = {
     );
   },
 
-  deleteStatus(projectId: string, statusId: string) {
-    return apiFetch<{ ok: boolean }>(`/api/projects/${projectId}/statuses/${statusId}`, {
-      method: "DELETE",
-    });
+  reorderStatuses(projectId: string, statusIds: string[]) {
+    return apiFetch<{ statuses: WorkflowStatusItem[] }>(
+      `/api/projects/${enc(projectId)}/statuses/reorder`,
+      {
+        method: "PUT",
+        body: JSON.stringify({ statusIds }),
+      }
+    );
   },
 
-  getGitConfig(projectId: string) {
-    return apiFetch<GitIntegrationPayload>(`/api/projects/${projectId}/git-config`);
+  deleteStatus(projectId: string, statusId: string) {
+    return apiFetch<{ ok: boolean }>(
+      `/api/projects/${enc(projectId)}/statuses/${enc(statusId)}`,
+      {
+        method: "DELETE",
+      }
+    );
+  },
+
+  getGitConfig(projectId: string, options?: { signal?: AbortSignal }) {
+    return apiFetch<GitIntegrationPayload>(`/api/projects/${enc(projectId)}/git-config`, {
+      signal: options?.signal,
+    });
   },
 
   updateGitConfig(
@@ -100,9 +123,12 @@ export const projectsApi = {
       rotateSecret?: boolean;
     }
   ) {
-    return apiFetch<{ config: UpdatedGitConfigDto }>(`/api/projects/${projectId}/git-config`, {
-      method: "PATCH",
-      body: JSON.stringify(input),
-    });
+    return apiFetch<{ config: UpdatedGitConfigDto }>(
+      `/api/projects/${enc(projectId)}/git-config`,
+      {
+        method: "PATCH",
+        body: JSON.stringify(input),
+      }
+    );
   },
 };

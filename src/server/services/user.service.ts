@@ -1,10 +1,11 @@
-import bcrypt from "bcryptjs";
-import { assertScope } from "@/server/auth/permissions";
+import { assertValidPassword, hashPassword, verifyPassword } from "@/server/auth/password";
+import { assertScope, hasScope } from "@/server/auth/permissions";
 import { ActorContext, AppError, PermissionError } from "@/server/auth/types";
 import { prisma } from "@/server/prisma";
 import { emitRealtime, recordActivity, writeActivityLog } from "./activity.service";
 
 const HEX_COLOR_RE = /^#[0-9a-fA-F]{6}$/;
+const ADMIN_ROLE_LOCK_KEY = 7465737402n;
 
 function normalizeHexColor(input: string | undefined, fallback: string): string {
   if (!input) return fallback;
@@ -21,7 +22,8 @@ export async function listTeamUsers(
 ) {
   assertScope(actor, "read", "查看团队成员");
 
-  const includeDisabled = Boolean(options?.includeDisabled);
+  const isAdmin = hasScope(actor, "admin");
+  const includeDisabled = Boolean(options?.includeDisabled) && isAdmin;
   const users = await prisma.user.findMany({
     where: includeDisabled ? undefined : { disabledAt: null },
     orderBy: [{ disabledAt: "asc" }, { createdAt: "asc" }],
@@ -62,7 +64,7 @@ export async function listTeamUsers(
       dailyCapacityHours: u.dailyCapacityHours,
       disabledAt: u.disabledAt?.toISOString() ?? null,
       isDisabled: Boolean(u.disabledAt),
-      canDelete: !hasHistory && u.id !== actor.userId,
+      canDelete: isAdmin && !hasHistory && u.id !== actor.userId,
       createdAt: u.createdAt.toISOString(),
     };
   });
@@ -84,15 +86,19 @@ export async function createTeamUser(
 
   const email = input.email.trim().toLowerCase();
   const name = input.name.trim();
-  if (!email || !name) throw new AppError("邮箱和姓名不能为空。", 400);
+  if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    throw new AppError("请输入有效的成员邮箱地址。", 400);
+  }
+  if (!name || name.length > 60) {
+    throw new AppError("成员姓名不能为空且不超过 60 个字符。", 400);
+  }
   if (!["ADMIN", "MEMBER", "VIEWER"].includes(input.role)) {
     throw new AppError("无效的角色类型。", 400);
   }
-  if (!input.password || input.password.length < 8 || input.password.length > 128) {
-    throw new AppError("初始密码长度需在 8 ~ 128 位之间。", 400);
-  }
+  assertValidPassword(input.password, { fieldLabel: "初始密码" });
+
   const capacity = input.dailyCapacityHours ?? 8;
-  if (!Number.isFinite(capacity) || capacity <= 0 || capacity > 24) {
+  if (!Number.isFinite(capacity) || capacity < 0.5 || capacity > 24) {
     throw new AppError("每日标准工时产能需在 0.5 ~ 24 小时之间。", 400);
   }
   const avatarColor = normalizeHexColor(input.avatarColor, "#6366f1");
@@ -100,12 +106,12 @@ export async function createTeamUser(
   const dup = await prisma.user.findUnique({ where: { email } });
   if (dup) throw new AppError("该邮箱已被使用。", 409, "CONFLICT");
 
-  const passwordHash = await bcrypt.hash(input.password, 10);
+  const passwordHash = await hashPassword(input.password);
   const user = await prisma.user.create({
     data: {
       email,
       name,
-      title: input.title?.trim() || "研发工程师",
+      title: input.title?.trim().slice(0, 60) || "研发工程师",
       role: input.role,
       passwordHash,
       dailyCapacityHours: capacity,
@@ -150,41 +156,75 @@ export async function updateTeamUser(
 ) {
   assertScope(actor, "admin", "修改成员权限或产能");
 
-  const existing = await prisma.user.findUnique({ where: { id: userId } });
-  if (!existing) throw new AppError("成员不存在。", 404);
-
-  if (existing.id === actor.userId && input.role && input.role !== "ADMIN") {
-    throw new AppError("不能降级自己的管理员角色。", 400);
-  }
-  if (existing.id === actor.userId && input.disabled === true) {
-    throw new AppError("不能停用当前登录的管理员账号。", 400);
-  }
-
-  const nextRole =
-    input.role && ["ADMIN", "MEMBER", "VIEWER"].includes(input.role)
-      ? input.role
-      : existing.role;
-  const roleChanged = nextRole !== existing.role;
-  const isDisabling = input.disabled === true && !existing.disabledAt;
-  const isEnabling = input.disabled === false && Boolean(existing.disabledAt);
-
   if (
     input.dailyCapacityHours !== undefined &&
     (!Number.isFinite(input.dailyCapacityHours) ||
-      input.dailyCapacityHours <= 0 ||
+      input.dailyCapacityHours < 0.5 ||
       input.dailyCapacityHours > 24)
   ) {
     throw new AppError("每日标准工时产能需在 0.5 ~ 24 小时之间。", 400);
   }
 
-  const shouldBumpTokenVersion = roleChanged || isDisabling;
+  let roleChanged = false;
+  let isDisabling = false;
+  let isEnabling = false;
 
   const updated = await prisma.$transaction(async (tx) => {
+    const existing = await tx.user.findUnique({ where: { id: userId } });
+    if (!existing) throw new AppError("成员不存在。", 404);
+
+    if (existing.id === actor.userId && input.role && input.role !== "ADMIN") {
+      throw new AppError("不能降级自己的管理员角色。", 400);
+    }
+    if (existing.id === actor.userId && input.disabled === true) {
+      throw new AppError("不能停用当前登录的管理员账号。", 400);
+    }
+
+    const nextRole =
+      input.role && ["ADMIN", "MEMBER", "VIEWER"].includes(input.role)
+        ? input.role
+        : existing.role;
+    roleChanged = nextRole !== existing.role;
+    isDisabling = input.disabled === true && !existing.disabledAt;
+    isEnabling = input.disabled === false && Boolean(existing.disabledAt);
+
+    // Serialize concurrent admin demotions/disables so at least 1 active ADMIN always remains
+    const removingActiveAdmin =
+      existing.role === "ADMIN" &&
+      !existing.disabledAt &&
+      (nextRole !== "ADMIN" || isDisabling);
+
+    if (removingActiveAdmin) {
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(${ADMIN_ROLE_LOCK_KEY})`;
+      const otherActiveAdmins = await tx.user.count({
+        where: {
+          role: "ADMIN",
+          disabledAt: null,
+          id: { not: existing.id },
+        },
+      });
+      if (otherActiveAdmins === 0) {
+        throw new AppError(
+          "系统至少需要保留 1 名活跃管理员账号，无法停用或降级最后一位管理员。",
+          409,
+          "LAST_ADMIN_REQUIRED"
+        );
+      }
+    }
+
+    const shouldBumpTokenVersion = roleChanged || isDisabling;
+
     const nextUser = await tx.user.update({
       where: { id: userId },
       data: {
-        name: input.name !== undefined ? input.name.trim() || existing.name : existing.name,
-        title: input.title !== undefined ? input.title.trim() || existing.title : existing.title,
+        name:
+          input.name !== undefined
+            ? input.name.trim().slice(0, 60) || existing.name
+            : existing.name,
+        title:
+          input.title !== undefined
+            ? input.title.trim().slice(0, 60) || existing.title
+            : existing.title,
         role: nextRole,
         dailyCapacityHours:
           input.dailyCapacityHours !== undefined
@@ -237,6 +277,13 @@ export async function updateTeamUser(
       summary: `账号「${updated.name}」已停用`,
       realtimeType: "SESSION_REVOKED",
     });
+  } else if (roleChanged) {
+    // Sever active SSE streams holding stale role claims (e.g. demoted ADMIN)
+    emitRealtime(actor, {
+      revokedUserId: userId,
+      summary: `成员「${updated.name}」的角色已变更，旧会话已失效`,
+      realtimeType: "SESSION_REVOKED",
+    });
   }
 
   emitRealtime(actor, {
@@ -261,9 +308,7 @@ export async function changeMyPassword(
   if (!input.currentPassword) {
     throw new AppError("请输入当前密码。", 400);
   }
-  if (!input.newPassword || input.newPassword.length < 8 || input.newPassword.length > 128) {
-    throw new AppError("新密码长度需在 8 ~ 128 位字符之间。", 400);
-  }
+  assertValidPassword(input.newPassword, { fieldLabel: "新密码" });
   if (input.newPassword === input.currentPassword) {
     throw new AppError("新密码不能与当前密码相同。", 400);
   }
@@ -273,12 +318,12 @@ export async function changeMyPassword(
     throw new PermissionError("账号不存在或已停用。", 401);
   }
 
-  const valid = await bcrypt.compare(input.currentPassword, user.passwordHash);
+  const valid = await verifyPassword(input.currentPassword, user.passwordHash);
   if (!valid) {
     throw new AppError("当前密码不正确。", 400, "INVALID_PASSWORD");
   }
 
-  const passwordHash = await bcrypt.hash(input.newPassword, 10);
+  const passwordHash = await hashPassword(input.newPassword);
   const updated = await prisma.user.update({
     where: { id: actor.userId },
     data: {
@@ -286,6 +331,14 @@ export async function changeMyPassword(
       tokenVersion: { increment: 1 },
     },
     select: { id: true, tokenVersion: true },
+  });
+
+  // Sever SSE connections on all OTHER devices/sessions while preserving the current tab's session
+  emitRealtime(actor, {
+    revokedUserId: actor.userId,
+    excludeSessionId: actor.sessionId ?? null,
+    summary: "已修改个人登录密码，其他设备的会话已自动断开",
+    realtimeType: "SESSION_REVOKED",
   });
 
   await recordActivity(prisma, actor, {
@@ -306,15 +359,12 @@ export async function adminResetUserPassword(
     throw new PermissionError("重置成员密码仅支持管理员在网页端操作。", 403);
   }
   assertScope(actor, "admin", "重置成员密码");
-
-  if (!newPassword || newPassword.length < 8 || newPassword.length > 128) {
-    throw new AppError("新密码长度需在 8 ~ 128 位字符之间。", 400);
-  }
+  assertValidPassword(newPassword, { fieldLabel: "新密码" });
 
   const existing = await prisma.user.findUnique({ where: { id: userId } });
   if (!existing) throw new AppError("成员不存在。", 404);
 
-  const passwordHash = await bcrypt.hash(newPassword, 10);
+  const passwordHash = await hashPassword(newPassword);
   const updated = await prisma.user.update({
     where: { id: userId },
     data: {
@@ -324,13 +374,12 @@ export async function adminResetUserPassword(
     select: { id: true, name: true, tokenVersion: true },
   });
 
-  if (userId !== actor.userId) {
-    emitRealtime(actor, {
-      revokedUserId: userId,
-      summary: `成员「${updated.name}」的密码已被管理员重置`,
-      realtimeType: "SESSION_REVOKED",
-    });
-  }
+  emitRealtime(actor, {
+    revokedUserId: userId,
+    excludeSessionId: userId === actor.userId ? (actor.sessionId ?? null) : null,
+    summary: `成员「${updated.name}」的密码已被管理员重置`,
+    realtimeType: "SESSION_REVOKED",
+  });
 
   await recordActivity(prisma, actor, {
     targetUserId: userId,
@@ -353,46 +402,50 @@ export async function deleteTeamUser(actor: ActorContext, userId: string) {
     throw new AppError("不能删除当前登录的管理员账号。", 400);
   }
 
-  const existing = await prisma.user.findUnique({
-    where: { id: userId },
-    include: {
-      _count: {
-        select: {
-          assignedTasks: true,
-          createdTasks: true,
-          timeLogs: true,
-          activities: true,
+  const deletedUser = await prisma.$transaction(async (tx) => {
+    // Lock target user row to prevent TOCTOU race with concurrent task/timelog creation
+    await tx.$executeRaw`SELECT id FROM "User" WHERE id = ${userId} FOR UPDATE`;
+
+    const existing = await tx.user.findUnique({
+      where: { id: userId },
+      include: {
+        _count: {
+          select: {
+            assignedTasks: true,
+            createdTasks: true,
+            timeLogs: true,
+            activities: true,
+          },
         },
       },
-    },
-  });
-  if (!existing) throw new AppError("成员不存在。", 404);
+    });
+    if (!existing) throw new AppError("成员不存在。", 404);
 
-  const historyTotal =
-    existing._count.assignedTasks +
-    existing._count.createdTasks +
-    existing._count.timeLogs +
-    existing._count.activities;
+    const historyTotal =
+      existing._count.assignedTasks +
+      existing._count.createdTasks +
+      existing._count.timeLogs +
+      existing._count.activities;
 
-  if (historyTotal > 0) {
-    throw new AppError(
-      `成员「${existing.name}」已有历史任务、工时或操作记录，禁止物理删除。请使用「停用账号」以保留历史审计数据并吊销其所有权限。`,
-      409,
-      "USER_HAS_HISTORY"
-    );
-  }
+    if (historyTotal > 0) {
+      throw new AppError(
+        `成员「${existing.name}」已有历史任务、工时或操作记录，禁止物理删除。请使用「停用账号」以保留历史审计数据并吊销其所有权限。`,
+        409,
+        "USER_HAS_HISTORY"
+      );
+    }
 
-  await prisma.$transaction(async (tx) => {
     await tx.user.delete({ where: { id: userId } });
     await writeActivityLog(tx, actor, {
       action: "MEMBER_DELETED",
       summary: `物理删除了无历史记录的成员账号「${existing.name}（${existing.email}）」`,
     });
+    return existing;
   });
 
   emitRealtime(actor, {
     disabledUserId: userId,
-    summary: `删除了成员「${existing.name}」`,
+    summary: `删除了成员「${deletedUser.name}」`,
     realtimeType: "TEAM_UPDATED",
   });
 

@@ -1,11 +1,12 @@
 "use client";
 
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import {
   ArrowRight,
   Bot,
   CheckCircle2,
+  ExternalLink,
   LogOut,
   ShieldAlert,
   ShieldCheck,
@@ -57,12 +58,15 @@ export function OAuthConsentCard({
   const [password, setPassword] = useState("");
   const [loginLoading, setLoginLoading] = useState(false);
   const [error, setError] = useState("");
+  const [deviceLookupError, setDeviceLookupError] = useState("");
+  const [lookupLoading, setLookupLoading] = useState(false);
 
   // Request metadata (strictly validated on server before enabling Approve/Deny redirect)
   const [clientName, setClientName] = useState("MCP AI Agent");
   const [pkceValidationChecked, setPkceValidationChecked] = useState(mode !== "pkce");
   const [pkceBlockReason, setPkceBlockReason] = useState<string | null>(null);
   const [verifiedRedirectUri, setVerifiedRedirectUri] = useState<string | null>(null);
+  const [isExternalHttpsRedirect, setIsExternalHttpsRedirect] = useState(false);
 
   const [deviceCodeInput, setDeviceCodeInput] = useState(initialDeviceCode ?? "");
   const [deviceInfo, setDeviceInfo] = useState<{
@@ -80,40 +84,87 @@ export function OAuthConsentCard({
   const [submitting, setSubmitting] = useState(false);
   const [doneState, setDoneState] = useState<"approved" | "denied" | null>(null);
 
-  const loadSessionAndProjects = useCallback(async () => {
-    try {
-      const me = await authApi.getSession();
-      setNeedsSetup(Boolean(me.needsSetup));
-      setUser(me.user);
-      setDemoUsers(me.demoUsers);
-      if (me.user) {
-        setAllowWrite(me.user.role !== "VIEWER");
-        setAllowAdmin(false);
-        setOnlyAssignedToSelf(me.user.role === "MEMBER");
-        const proj = await projectsApi.list();
-        setProjects(proj.projects);
-      }
-    } finally {
-      setLoading(false);
+  const requestedScopes = useMemo(() => {
+    if (mode === "pkce") {
+      return (pkceParams?.scope ?? "")
+        .trim()
+        .split(/\s+/)
+        .map((s) => s.toLowerCase())
+        .filter(Boolean);
     }
-  }, []);
+    return (deviceInfo?.requestedScopes ?? []).map((s) => s.toLowerCase()).filter(Boolean);
+  }, [mode, pkceParams?.scope, deviceInfo?.requestedScopes]);
+
+  const applyInitialConsentDefaults = useCallback(
+    (u: UserSummary, reqScopes: string[]) => {
+      const hasExplicitScopes = reqScopes.length > 0;
+      const wantsWrite = !hasExplicitScopes || reqScopes.includes("write") || reqScopes.includes("admin");
+      const wantsAdmin = reqScopes.includes("admin");
+      setAllowWrite(u.role !== "VIEWER" && wantsWrite);
+      setAllowAdmin(u.role === "ADMIN" && wantsAdmin);
+      // Policy 2A: Non-admins are globally locked to self-assigned tasks; ADMIN is exempt by default.
+      setOnlyAssignedToSelf(u.role !== "ADMIN");
+    },
+    []
+  );
+
+  const requestedScopesRef = React.useRef<string[]>([]);
+  requestedScopesRef.current = requestedScopes;
+
+  const loadSessionAndProjects = useCallback(
+    async (signal?: AbortSignal) => {
+      try {
+        const me = await authApi.getSession({ signal });
+        if (signal?.aborted) return;
+        setNeedsSetup(Boolean(me.needsSetup));
+        setUser(me.user);
+        setDemoUsers(me.demoUsers);
+        if (me.user) {
+          applyInitialConsentDefaults(me.user, requestedScopesRef.current);
+          const proj = await projectsApi.list({ signal });
+          if (signal?.aborted) return;
+          setProjects(proj.projects);
+        }
+      } catch (err) {
+        if (signal?.aborted) return;
+        if (err instanceof DOMException && err.name === "AbortError") return;
+        setError(err instanceof Error ? err.message : "加载账号信息失败，请刷新重试");
+      } finally {
+        if (!signal?.aborted) {
+          setLoading(false);
+        }
+      }
+    },
+    [applyInitialConsentDefaults]
+  );
 
   const lookupDevice = useCallback(async (code: string) => {
     if (!code.trim()) return;
-    setError("");
+    setDeviceLookupError("");
+    setLookupLoading(true);
     try {
       const res = await oauthApi.lookupDevice(code);
       setDeviceInfo(res.device);
       setClientName(res.device.clientName);
     } catch (err) {
       setDeviceInfo(null);
-      setError(err instanceof Error ? err.message : "授权码无效或已过期");
+      setDeviceLookupError(err instanceof Error ? err.message : "授权码无效或已过期");
+    } finally {
+      setLookupLoading(false);
     }
   }, []);
 
   useEffect(() => {
-    void loadSessionAndProjects();
+    const controller = new AbortController();
+    void loadSessionAndProjects(controller.signal);
+    return () => controller.abort();
   }, [loadSessionAndProjects]);
+
+  useEffect(() => {
+    if (user && mode === "device" && deviceInfo) {
+      applyInitialConsentDefaults(user, deviceInfo.requestedScopes.map((s) => s.toLowerCase()));
+    }
+  }, [user, mode, deviceInfo, applyInitialConsentDefaults]);
 
   useEffect(() => {
     if (mode !== "pkce") return;
@@ -122,35 +173,50 @@ export function OAuthConsentCard({
         "OAuth 授权参数不完整（缺少 client_id、redirect_uri 或 PKCE code_challenge）。请由 MCP 客户端自动发起连接。"
       );
       setVerifiedRedirectUri(null);
+      setIsExternalHttpsRedirect(false);
       setPkceValidationChecked(true);
       return;
     }
 
+    const controller = new AbortController();
     oauthApi
-      .verifyAuthorizeRequest({
-        clientId: pkceParams.clientId,
-        redirectUri: pkceParams.redirectUri,
-      })
+      .verifyAuthorizeRequest(
+        {
+          clientId: pkceParams.clientId,
+          redirectUri: pkceParams.redirectUri,
+        },
+        { signal: controller.signal }
+      )
       .then((res) => {
+        if (controller.signal.aborted) return;
         if (res.client && res.redirectUriValid) {
           setClientName(res.client.clientName);
           setVerifiedRedirectUri(pkceParams.redirectUri);
+          setIsExternalHttpsRedirect(Boolean(res.isExternalHttps));
           setPkceBlockReason(null);
         } else {
           setVerifiedRedirectUri(null);
+          setIsExternalHttpsRedirect(false);
           setPkceBlockReason(
             res.reason ||
               "未注册的 MCP 客户端或回调地址不合法，出于防开放重定向与 XSS 安全策略已拒绝本次授权。"
           );
         }
       })
-      .catch(() => {
+      .catch((err) => {
+        if (controller.signal.aborted) return;
+        if (err instanceof DOMException && err.name === "AbortError") return;
         setVerifiedRedirectUri(null);
+        setIsExternalHttpsRedirect(false);
         setPkceBlockReason("无法校验 MCP 客户端注册状态，请稍后重试。");
       })
       .finally(() => {
-        setPkceValidationChecked(true);
+        if (!controller.signal.aborted) {
+          setPkceValidationChecked(true);
+        }
       });
+
+    return () => controller.abort();
   }, [mode, pkceParams?.clientId, pkceParams?.redirectUri, pkceParams?.codeChallenge]);
 
   useEffect(() => {
@@ -160,6 +226,7 @@ export function OAuthConsentCard({
   }, [mode, initialDeviceCode, lookupDevice]);
 
   async function handleLogin(targetEmail: string, targetPassword: string) {
+    if (loginLoading) return;
     setLoginLoading(true);
     setError("");
     try {
@@ -173,19 +240,43 @@ export function OAuthConsentCard({
   }
 
   async function handleSwitchAccount() {
-    await authApi.logout();
-    setUser(null);
+    setError("");
+    try {
+      await authApi.logout();
+    } catch {
+      // Clear local state regardless of network failure
+    } finally {
+      setUser(null);
+      setProjects([]);
+      setSelectedProjectIds([]);
+    }
+  }
+
+  function isSafeRedirectTarget(urlStr: string, expectedRedirectUri: string): boolean {
+    try {
+      const parsed = new URL(urlStr);
+      const expected = new URL(expectedRedirectUri);
+      const proto = parsed.protocol.toLowerCase();
+      if (proto === "javascript:" || proto === "data:" || proto === "vbscript:" || proto === "blob:") {
+        return false;
+      }
+      return proto === expected.protocol.toLowerCase();
+    } catch {
+      return false;
+    }
   }
 
   async function handleApprove() {
-    if (!user) return;
+    if (!user || submitting) return;
     setSubmitting(true);
     setError("");
 
     const scopes: ("read" | "write" | "admin")[] = ["read"];
     if (allowWrite && user.role !== "VIEWER") scopes.push("write");
     if (allowAdmin && user.role === "ADMIN") scopes.push("admin");
+    const effectiveSelfOnly = user.role !== "ADMIN" ? true : onlyAssignedToSelf;
 
+    let navigatingAway = false;
     try {
       if (mode === "pkce" && pkceParams && verifiedRedirectUri) {
         const res = await oauthApi.approveAuthorize({
@@ -195,9 +286,13 @@ export function OAuthConsentCard({
           codeChallengeMethod: pkceParams.codeChallengeMethod || "S256",
           state: pkceParams.state || null,
           scopes,
-          onlyAssignedToSelf,
+          onlyAssignedToSelf: effectiveSelfOnly,
           allowedProjectIds: selectedProjectIds.length > 0 ? selectedProjectIds : null,
         });
+        if (!isSafeRedirectTarget(res.redirectUrl, verifiedRedirectUri)) {
+          throw new Error("回调地址协议异常，已中止重定向。");
+        }
+        navigatingAway = true;
         window.location.href = res.redirectUrl;
         return;
       }
@@ -207,7 +302,7 @@ export function OAuthConsentCard({
           userCode: deviceInfo.userCode,
           approve: true,
           scopes,
-          onlyAssignedToSelf,
+          onlyAssignedToSelf: effectiveSelfOnly,
           allowedProjectIds: selectedProjectIds.length > 0 ? selectedProjectIds : null,
         });
         setDoneState("approved");
@@ -215,25 +310,30 @@ export function OAuthConsentCard({
     } catch (err) {
       setError(err instanceof Error ? err.message : "授权失败");
     } finally {
-      setSubmitting(false);
+      if (!navigatingAway) {
+        setSubmitting(false);
+      }
     }
   }
 
   async function handleDeny() {
+    if (submitting) return;
     setSubmitting(true);
     setError("");
+    let navigatingAway = false;
     try {
       if (mode === "pkce") {
         // ONLY redirect to a server-verified whitelisted redirect_uri (prevents XSS & open redirect)
         if (verifiedRedirectUri) {
           const u = new URL(verifiedRedirectUri);
           const proto = u.protocol.toLowerCase();
-          if (proto === "javascript:" || proto === "data:" || proto === "vbscript:") {
+          if (proto === "javascript:" || proto === "data:" || proto === "vbscript:" || proto === "blob:") {
             setDoneState("denied");
             return;
           }
           u.searchParams.set("error", "access_denied");
           if (pkceParams?.state) u.searchParams.set("state", pkceParams.state);
+          navigatingAway = true;
           window.location.href = u.toString();
           return;
         }
@@ -247,9 +347,21 @@ export function OAuthConsentCard({
     } catch (err) {
       setError(err instanceof Error ? err.message : "操作失败");
     } finally {
-      setSubmitting(false);
+      if (!navigatingAway) {
+        setSubmitting(false);
+      }
     }
   }
+
+  const verifiedRedirectOrigin = useMemo(() => {
+    if (!verifiedRedirectUri) return null;
+    try {
+      const u = new URL(verifiedRedirectUri);
+      return u.origin && u.origin !== "null" ? u.origin : u.protocol;
+    } catch {
+      return null;
+    }
+  }, [verifiedRedirectUri]);
 
   const pkceInvalid = mode === "pkce" && pkceValidationChecked && Boolean(pkceBlockReason);
 
@@ -373,8 +485,9 @@ export function OAuthConsentCard({
                         <button
                           key={u.id}
                           type="button"
+                          disabled={loginLoading}
                           onClick={() => void handleLogin(u.email, "orbit123")}
-                          className="flex items-center gap-2 rounded-control border border-hairline bg-sidebar px-2.5 py-1.5 text-left text-caption transition-colors duration-[var(--duration-fast)] hover:border-strong"
+                          className="flex items-center gap-2 rounded-control border border-hairline bg-sidebar px-2.5 py-1.5 text-left text-caption transition-colors duration-[var(--duration-fast)] hover:border-strong disabled:cursor-not-allowed disabled:opacity-50"
                         >
                           <Avatar name={u.name} color={u.avatarColor} size="xs" />
                           <span className="truncate font-medium text-fg">{u.name}</span>
@@ -429,9 +542,9 @@ export function OAuthConsentCard({
                       className="h-11 text-center font-mono-code text-section-title tracking-widest uppercase"
                     />
                   </Field>
-                  {error && <Alert tone="danger">{error}</Alert>}
-                  <Button type="submit" variant="primary" size="md" fullWidth>
-                    验证授权码
+                  {deviceLookupError && <Alert tone="danger">{deviceLookupError}</Alert>}
+                  <Button type="submit" variant="primary" size="md" fullWidth loading={lookupLoading}>
+                    {lookupLoading ? "校验中..." : "验证授权码"}
                   </Button>
                 </form>
               </div>
@@ -477,7 +590,26 @@ export function OAuthConsentCard({
                   <Text variant="caption" tone="secondary" className="mt-1">
                     Agent 不会获得你的登录密码，仅会获得一个带权限边界的短期 Token，并可在 MCP 中心随时吊销。
                   </Text>
+                  {mode === "pkce" && verifiedRedirectUri && (
+                    <div className="mt-2.5 flex items-start gap-1.5 rounded-control border border-hairline bg-surface px-2.5 py-2 text-micro">
+                      <ExternalLink className="mt-0.5 h-3 w-3 shrink-0 text-fg-muted" />
+                      <div className="min-w-0">
+                        <span className="text-fg-muted">授权后回调至：</span>
+                        <code className="break-all font-mono-code text-fg">
+                          {verifiedRedirectUri}
+                        </code>
+                      </div>
+                    </div>
+                  )}
                 </div>
+
+                {mode === "pkce" && isExternalHttpsRedirect && verifiedRedirectOrigin && (
+                  <Alert tone="warning">
+                    该客户端将通过外部 HTTPS 域名{" "}
+                    <strong className="font-mono-code">{verifiedRedirectOrigin}</strong>{" "}
+                    接收授权回调（适用于云端 Web AI 客户端）。请确认你信任该应用及其域名后再同意授权。
+                  </Alert>
+                )}
 
                 {/* Scope Picker */}
                 <div className="space-y-2 rounded-card border border-hairline bg-sidebar p-3.5">
@@ -520,8 +652,8 @@ export function OAuthConsentCard({
                         className="accent-accent"
                       />
                       <span>
-                        项目管理（<code className="font-mono-code text-accent">admin</code>）—
-                        创建项目、里程碑与功能模块
+                        管理员权限（<code className="font-mono-code text-accent">admin</code>）—
+                        项目/里程碑/模块、成员与角色、自定义工作流与 Git 规则管理
                       </span>
                     </label>
                   )}
@@ -531,17 +663,28 @@ export function OAuthConsentCard({
                 <div className="space-y-2.5 rounded-card border border-hairline bg-sidebar p-3.5">
                   <div className="flex items-center gap-1.5 text-caption font-semibold text-fg">
                     <ShieldAlert className="h-3.5 w-3.5 text-warning" />
-                    安全边界收紧（可选）
+                    安全边界控制
                   </div>
-                  <label className="flex cursor-pointer items-start gap-2 text-fg">
+                  <label
+                    className={cn(
+                      "flex items-start gap-2",
+                      user.role !== "ADMIN"
+                        ? "cursor-not-allowed text-fg-secondary"
+                        : "cursor-pointer text-fg"
+                    )}
+                  >
                     <input
                       type="checkbox"
-                      checked={onlyAssignedToSelf}
+                      disabled={user.role !== "ADMIN"}
+                      checked={user.role !== "ADMIN" ? true : onlyAssignedToSelf}
                       onChange={(e) => setOnlyAssignedToSelf(e.target.checked)}
                       className="mt-0.5 accent-accent"
                     />
                     <span>
-                      <strong>仅限操作本人任务</strong>（禁止 Agent 修改或改派同事的任务）
+                      <strong>仅限操作指派给本人的任务</strong>
+                      {user.role !== "ADMIN"
+                        ? "（非管理员账号全局强制生效，禁止修改或改派他人任务）"
+                        : "（管理员默认可操作全部任务，勾选此项可将该 Agent 令牌收窄为仅改本人任务）"}
                     </span>
                   </label>
 

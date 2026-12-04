@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { requireActor } from "@/server/auth/session";
-import { handleApiError, ok } from "@/server/http";
+import { handleApiError, ok, readBoundedText } from "@/server/http";
 import { enforceRateLimit } from "@/server/security/rate-limit";
 import {
   createDeviceAuthorization,
@@ -16,7 +16,13 @@ const CORS = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Methods": "GET, POST, PATCH, OPTIONS",
   "Access-Control-Allow-Headers": "Content-Type, Authorization",
+  "Cache-Control": "no-store",
 };
+
+const deviceCreateSchema = z.object({
+  client_name: z.string().max(120).optional(),
+  scope: z.string().max(120).optional(),
+});
 
 export async function OPTIONS() {
   return new NextResponse(null, { status: 204, headers: CORS });
@@ -33,20 +39,18 @@ export async function POST(request: Request) {
     let clientName = "AI Agent";
     let scope = "read write";
 
+    const raw = await readBoundedText(request, 32 * 1024);
     if (contentType.includes("application/json")) {
-      const body = (await request.json().catch(() => ({}))) as {
-        client_name?: string;
-        scope?: string;
-      };
+      const parsedJson = raw.trim() ? JSON.parse(raw) : {};
+      const body = deviceCreateSchema.parse(parsedJson);
       if (body.client_name) clientName = body.client_name;
       if (body.scope) scope = body.scope;
-    } else {
-      const text = await request.text();
-      if (text) {
-        const params = new URLSearchParams(text);
-        if (params.get("client_name")) clientName = params.get("client_name")!;
-        if (params.get("scope")) scope = params.get("scope")!;
-      }
+    } else if (raw.trim()) {
+      const params = new URLSearchParams(raw);
+      const cn = params.get("client_name");
+      const sc = params.get("scope");
+      if (cn) clientName = cn.slice(0, 120);
+      if (sc) scope = sc.slice(0, 120);
     }
 
     const origin = getPublicOrigin(request);
@@ -63,7 +67,10 @@ export async function GET(request: Request) {
     const { searchParams } = new URL(request.url);
     const code = searchParams.get("code") ?? "";
     if (!code) {
-      return NextResponse.json({ error: "缺少授权码 code" }, { status: 400 });
+      return NextResponse.json(
+        { error: "缺少授权码 code" },
+        { status: 400, headers: { "Cache-Control": "no-store" } }
+      );
     }
     const info = await lookupDeviceCode(code);
     return ok({ device: info });
@@ -73,15 +80,16 @@ export async function GET(request: Request) {
 }
 
 const decideSchema = z.object({
-  userCode: z.string().min(1),
+  userCode: z.string().min(1).max(32),
   approve: z.boolean(),
   scopes: z.array(z.enum(["read", "write", "admin"])).optional(),
   onlyAssignedToSelf: z.boolean().optional().default(false),
-  allowedProjectIds: z.array(z.string()).nullable().optional(),
+  allowedProjectIds: z.array(z.string().min(1)).max(100).nullable().optional(),
 });
 
 export async function PATCH(request: Request) {
   try {
+    enforceRateLimit(request, "oauth-device-decide", 30, 5 * 60_000);
     const actor = await requireActor(request);
     const body = decideSchema.parse(await request.json());
     const result = await decideDeviceAuthorization(actor, body);

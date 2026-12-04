@@ -12,7 +12,9 @@ const REFRESH_TOKEN_MAX_LIFETIME_MS = 90 * 24 * 60 * 60 * 1000; // 90 days absol
 const AUTH_CODE_TTL_MS = 5 * 60 * 1000; // 5 minutes
 const DEVICE_CODE_TTL_MS = 10 * 60 * 1000; // 10 minutes
 const DEVICE_MIN_POLL_INTERVAL_MS = 2000; // RFC 8628 slow_down guard (advertised interval is 3s)
-const STALE_CLIENT_PRUNE_MS = 90 * 24 * 60 * 60 * 1000; // 90 days
+const STALE_CLIENT_PRUNE_MS = 30 * 24 * 60 * 60 * 1000; // 30 days
+const MAX_OAUTH_CLIENTS = 2000;
+const S256_CHALLENGE_RE = /^[A-Za-z0-9_-]{43}$/;
 
 const USER_CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 
@@ -45,20 +47,74 @@ function getAllowedDesktopSchemes(): Set<string> {
   return new Set([...DEFAULT_DESKTOP_SCHEMES, ...extra]);
 }
 
+function getAllowedExternalRedirectHosts(): string[] {
+  return (process.env.ORBIT_OAUTH_ALLOWED_REDIRECT_HOSTS ?? "")
+    .split(",")
+    .map((h) => h.trim().toLowerCase())
+    .filter(Boolean);
+}
+
+function isLoopbackHost(hostname: string): boolean {
+  const h = hostname.toLowerCase();
+  return h === "localhost" || h === "127.0.0.1" || h === "[::1]" || h === "::1";
+}
+
+function hostMatchesAllowlist(hostname: string, allowlist: string[]): boolean {
+  const h = hostname.toLowerCase();
+  for (const rawRule of allowlist) {
+    const rule = rawRule.startsWith("*.") ? rawRule.slice(1) : rawRule;
+    if (rule.startsWith(".")) {
+      const suffix = rule.slice(1);
+      if (h === suffix || h.endsWith(rule)) return true;
+    } else if (h === rule) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function isExternalHttpsRedirectUri(uri: string): boolean {
+  try {
+    const parsed = new URL(uri);
+    return parsed.protocol === "https:" && Boolean(parsed.hostname) && !isLoopbackHost(parsed.hostname);
+  } catch {
+    return false;
+  }
+}
+
 export function getPublicOrigin(request: Request): string {
   const configured = process.env.ORBIT_PUBLIC_URL?.trim();
   if (configured) {
-    return configured.replace(/\/+$/, "");
+    try {
+      return new URL(configured).origin.replace(/\/+$/, "");
+    } catch {
+      return configured.replace(/\/+$/, "");
+    }
   }
 
-  // Only honor forwarded headers when behind an explicitly trusted reverse proxy
+  // Only honor forwarded headers when behind an explicitly trusted reverse proxy.
+  // Use the rightmost entry appended by the trusted edge proxy rather than client-spoofable leftmost values.
   if (process.env.ORBIT_TRUST_PROXY === "true") {
-    const forwardedProto = request.headers.get("x-forwarded-proto")?.split(",")[0].trim().toLowerCase();
-    const forwardedHost = request.headers.get("x-forwarded-host")?.split(",")[0].trim();
+    const forwardedProto = request.headers
+      .get("x-forwarded-proto")
+      ?.split(",")
+      .pop()
+      ?.trim()
+      .toLowerCase();
+    const forwardedHost = request.headers
+      .get("x-forwarded-host")
+      ?.split(",")
+      .pop()
+      ?.trim();
+    const allowedHosts = (process.env.ORBIT_ALLOWED_HOSTS ?? "")
+      .split(",")
+      .map((h) => h.trim().toLowerCase())
+      .filter(Boolean);
     if (
       (forwardedProto === "http" || forwardedProto === "https") &&
       forwardedHost &&
-      /^[a-zA-Z0-9.-]+(:\d{1,5})?$/.test(forwardedHost)
+      /^[a-zA-Z0-9.-]+(:\d{1,5})?$/.test(forwardedHost) &&
+      (allowedHosts.length === 0 || allowedHosts.includes(forwardedHost.toLowerCase()))
     ) {
       return `${forwardedProto}://${forwardedHost}`;
     }
@@ -82,22 +138,29 @@ export function verifyPkceS256(verifier: string, expectedChallenge: string): boo
   return crypto.timingSafeEqual(a, b);
 }
 
+/**
+ * Policy 3A:
+ * - Rejects fragment components (including bare trailing `#`) per OAuth 2.1 §2.3.1.
+ * - Allows loopback HTTP (`localhost`, `127.0.0.1`, `[::1]`) & allowlisted desktop IDE schemes.
+ * - Allows external `https://` callbacks by default for web AI clients (Claude.ai, ChatGPT, Dify, etc.);
+ *   if `ORBIT_OAUTH_ALLOWED_REDIRECT_HOSTS` is configured, restricts external HTTPS hosts to that allowlist.
+ */
 export function isValidRedirectUri(uri: string): boolean {
-  if (!uri || uri.length > 2048) return false;
+  if (!uri || uri.length > 2048 || uri.includes("#")) return false;
   try {
     const parsed = new URL(uri);
-    // Reject fragment components per OAuth 2.1 §2.3.1
     if (parsed.hash) return false;
 
     if (parsed.protocol === "https:") {
-      return Boolean(parsed.hostname);
+      if (!parsed.hostname) return false;
+      if (isLoopbackHost(parsed.hostname)) return true;
+      const allowlist = getAllowedExternalRedirectHosts();
+      if (allowlist.length > 0) {
+        return hostMatchesAllowlist(parsed.hostname, allowlist);
+      }
+      return true;
     }
-    if (
-      parsed.protocol === "http:" &&
-      (parsed.hostname === "localhost" ||
-        parsed.hostname === "127.0.0.1" ||
-        parsed.hostname === "[::1]")
-    ) {
+    if (parsed.protocol === "http:" && isLoopbackHost(parsed.hostname)) {
       return true;
     }
 
@@ -152,9 +215,11 @@ export async function registerOAuthClient(input: {
   redirect_uris?: string[];
   grant_types?: string[];
 }) {
-  const clientName = (input.client_name?.trim() || "MCP AI Agent").slice(0, 80);
+  const rawName = typeof input.client_name === "string" ? input.client_name.trim() : "";
+  const clientName = (rawName || "MCP AI Agent").slice(0, 80);
+  const rawUris = Array.isArray(input.redirect_uris) ? input.redirect_uris : [];
   const redirectUris = Array.from(
-    new Set((input.redirect_uris ?? []).filter((u) => typeof u === "string" && u.trim()).map((u) => u.trim()))
+    new Set(rawUris.filter((u): u is string => typeof u === "string" && Boolean(u.trim())).map((u) => u.trim()))
   );
 
   if (redirectUris.length > 10) {
@@ -165,7 +230,7 @@ export async function registerOAuthClient(input: {
     if (!isValidRedirectUri(uri)) {
       throw new OAuthProtocolError(
         "invalid_redirect_uri",
-        `不允许的回调地址：${uri}（仅允许 https、localhost/127.0.0.1 或白名单桌面 IDE 协议）`
+        `不允许的回调地址：${uri}（仅允许受许可的 https、localhost/127.0.0.1 或白名单桌面 IDE 协议）`
       );
     }
   }
@@ -175,9 +240,10 @@ export async function registerOAuthClient(input: {
     "refresh_token",
     "urn:ietf:params:oauth:grant-type:device_code",
   ]);
+  const rawGrants = Array.isArray(input.grant_types) ? input.grant_types : [];
   const grantTypes =
-    input.grant_types && input.grant_types.length > 0
-      ? input.grant_types.filter((g) => allowedGrants.has(g))
+    rawGrants.length > 0
+      ? Array.from(new Set(rawGrants.filter((g): g is string => typeof g === "string" && allowedGrants.has(g))))
       : ["authorization_code", "refresh_token"];
 
   if (grantTypes.length === 0) {
@@ -191,9 +257,9 @@ export async function registerOAuthClient(input: {
     );
   }
 
-  // Opportunistically prune stale unused dynamic clients older than 90 days
+  // Prune stale unused dynamic clients older than 30 days & cap total rows to prevent DB exhaustion
   const staleBefore = new Date(Date.now() - STALE_CLIENT_PRUNE_MS);
-  void prisma.oAuthClient
+  await prisma.oAuthClient
     .deleteMany({
       where: {
         createdAt: { lt: staleBefore },
@@ -201,6 +267,15 @@ export async function registerOAuthClient(input: {
       },
     })
     .catch(() => {});
+
+  const totalClients = await prisma.oAuthClient.count();
+  if (totalClients >= MAX_OAUTH_CLIENTS) {
+    throw new OAuthProtocolError(
+      "server_error",
+      "动态注册客户端数量已达上限，请稍后重试或联系管理员清理。",
+      503
+    );
+  }
 
   const clientId = `orb_cli_${crypto.randomBytes(12).toString("hex")}`;
 
@@ -231,23 +306,38 @@ export async function getOAuthClientInfo(clientId: string) {
     clientId: record.clientId,
     clientName: record.clientName,
     redirectUris: safeJsonParse<string[]>(record.redirectUrisJson, []),
+    grantTypes: safeJsonParse<string[]>(record.grantTypesJson, ["authorization_code", "refresh_token"]),
   };
 }
 
 /**
- * Validates both client registration AND exact redirect_uri whitelist match
+ * Validates client registration, grant_types, AND exact redirect_uri whitelist match
  * before rendering the consent UI or allowing Deny redirects.
  */
 export async function validateAuthorizationRequest(clientId: string, redirectUri: string) {
   if (!clientId) {
-    return { client: null, redirectUriValid: false, reason: "缺少 client_id 参数。" };
+    return {
+      client: null,
+      redirectUriValid: false,
+      isExternalHttps: false,
+      reason: "缺少 client_id 参数。",
+    };
   }
   const client = await getOAuthClientInfo(clientId);
   if (!client) {
     return {
       client: null,
       redirectUriValid: false,
+      isExternalHttps: false,
       reason: "未注册的 MCP 客户端，请先完成 /api/oauth/register 注册。",
+    };
+  }
+  if (!client.grantTypes.includes("authorization_code")) {
+    return {
+      client: { clientId: client.clientId, clientName: client.clientName },
+      redirectUriValid: false,
+      isExternalHttps: false,
+      reason: "该客户端未注册 authorization_code 授权模式。",
     };
   }
   const redirectUriValid =
@@ -258,6 +348,7 @@ export async function validateAuthorizationRequest(clientId: string, redirectUri
   return {
     client: { clientId: client.clientId, clientName: client.clientName },
     redirectUriValid,
+    isExternalHttps: redirectUriValid && isExternalHttpsRedirectUri(redirectUri),
     reason: redirectUriValid
       ? null
       : "redirect_uri 不在已注册客户端的白名单内，已拦截潜在开放重定向/XSS 风险。",
@@ -284,8 +375,15 @@ export async function approveAuthorizationCode(
   if (actor.actorType !== "HUMAN") {
     throw new PermissionError("OAuth 授权必须由人工在网页端确认。", 403);
   }
-  if (!input.codeChallenge || input.codeChallengeMethod.toUpperCase() !== "S256") {
-    throw new OAuthProtocolError("invalid_request", "MCP OAuth 2.1 要求使用 PKCE S256 校验。");
+  if (
+    !input.codeChallenge ||
+    input.codeChallengeMethod.toUpperCase() !== "S256" ||
+    !S256_CHALLENGE_RE.test(input.codeChallenge)
+  ) {
+    throw new OAuthProtocolError(
+      "invalid_request",
+      "MCP OAuth 2.1 要求使用合法的 43 位 Base64URL PKCE S256 code_challenge。"
+    );
   }
   if (!isValidRedirectUri(input.redirectUri)) {
     throw new OAuthProtocolError("invalid_request", "无效的 redirect_uri。");
@@ -298,6 +396,9 @@ export async function approveAuthorizationCode(
       "未注册的 MCP 客户端（client_id 无效），请先通过 /api/oauth/register 注册客户端。"
     );
   }
+  if (!client.grantTypes.includes("authorization_code")) {
+    throw new OAuthProtocolError("unauthorized_client", "该客户端未注册 authorization_code 授权模式。");
+  }
   if (client.redirectUris.length === 0 || !client.redirectUris.includes(input.redirectUri)) {
     throw new OAuthProtocolError(
       "invalid_request",
@@ -307,9 +408,10 @@ export async function approveAuthorizationCode(
 
   const clientName = client.clientName;
   const effectiveScopes = normalizeTokenScopes(actor.role, input.scopes);
+  const effectiveOnlyAssignedToSelf = actor.role !== "ADMIN";
   const allowedIds =
     input.allowedProjectIds && input.allowedProjectIds.length > 0
-      ? Array.from(new Set(input.allowedProjectIds))
+      ? Array.from(new Set(input.allowedProjectIds)).slice(0, 100)
       : null;
 
   const rawCode = crypto.randomBytes(32).toString("base64url");
@@ -330,7 +432,7 @@ export async function approveAuthorizationCode(
       codeChallenge: input.codeChallenge,
       codeChallengeMethod: "S256",
       scopesJson: JSON.stringify(effectiveScopes),
-      onlyAssignedToSelf: Boolean(input.onlyAssignedToSelf),
+      onlyAssignedToSelf: effectiveOnlyAssignedToSelf,
       allowedProjectIdsJson: allowedIds ? JSON.stringify(allowedIds) : null,
       expiresAt: new Date(Date.now() + AUTH_CODE_TTL_MS),
     },
@@ -341,6 +443,60 @@ export async function approveAuthorizationCode(
   if (input.state) redirect.searchParams.set("state", input.state);
 
   return { redirectUrl: redirect.toString() };
+}
+
+async function revokeAuthCodeIssuedTokensAndBroadcast(record: {
+  userId: string;
+  clientId: string;
+  createdAt: Date;
+  user: {
+    id: string;
+    email: string;
+    name: string;
+    title: string;
+    avatarColor: string;
+    role: string;
+    dailyCapacityHours: number;
+  };
+}) {
+  const targets = await prisma.mcpToken.findMany({
+    where: {
+      userId: record.userId,
+      oauthClientId: record.clientId,
+      revokedAt: null,
+      createdAt: { gte: record.createdAt },
+    },
+    select: { id: true },
+  });
+
+  if (targets.length === 0) return;
+
+  await prisma.mcpToken.updateMany({
+    where: { id: { in: targets.map((t) => t.id) }, revokedAt: null },
+    data: { revokedAt: new Date() },
+  });
+
+  const actorStub: ActorContext = {
+    userId: record.user.id,
+    email: record.user.email,
+    name: record.user.name,
+    title: record.user.title,
+    avatarColor: record.user.avatarColor,
+    role: (record.user.role as UserRole) || "VIEWER",
+    dailyCapacityHours: record.user.dailyCapacityHours,
+    actorType: "HUMAN",
+    scopes: ["read"],
+    onlyAssignedToSelf: record.user.role !== "ADMIN",
+    allowedProjectIds: null,
+  };
+
+  for (const t of targets) {
+    emitRealtime(actorStub, {
+      revokedTokenId: t.id,
+      summary: "检测到授权码重放，已吊销对应令牌",
+      realtimeType: "SESSION_REVOKED",
+    });
+  }
 }
 
 /**
@@ -374,15 +530,7 @@ export async function exchangeAuthorizationCode(input: {
   }
   if (record.consumedAt) {
     // OAuth 2.1 §4.1.3 replay defense: revoke recently issued tokens for this client + user
-    await prisma.mcpToken.updateMany({
-      where: {
-        userId: record.userId,
-        oauthClientId: record.clientId,
-        revokedAt: null,
-        createdAt: { gte: record.createdAt },
-      },
-      data: { revokedAt: new Date() },
-    });
+    await revokeAuthCodeIssuedTokensAndBroadcast(record);
     throw new OAuthProtocolError("invalid_grant", "检测到授权码重放，已吊销对应令牌。");
   }
   if (record.expiresAt.getTime() < Date.now()) {
@@ -406,6 +554,7 @@ export async function exchangeAuthorizationCode(input: {
     userRole,
     safeJsonParse<string[]>(record.scopesJson, ["read"])
   );
+  const effectiveOnlyAssignedToSelf = userRole !== "ADMIN";
 
   const tokens = generateOAuthTokens();
   const now = Date.now();
@@ -413,13 +562,15 @@ export async function exchangeAuthorizationCode(input: {
   const refreshExpiresAt = new Date(now + REFRESH_TOKEN_SLIDING_TTL_MS);
   const tokenName = `${record.clientName} (OAuth)`;
 
+  let concurrentReplay = false;
   await prisma.$transaction(async (tx) => {
     const marked = await tx.oAuthAuthCode.updateMany({
       where: { id: record.id, consumedAt: null },
       data: { consumedAt: new Date(now) },
     });
     if (marked.count === 0) {
-      throw new OAuthProtocolError("invalid_grant", "授权码已被并发消费。");
+      concurrentReplay = true;
+      return;
     }
 
     await tx.mcpToken.create({
@@ -433,7 +584,7 @@ export async function exchangeAuthorizationCode(input: {
         refreshTokenHash: tokens.refreshHash,
         refreshExpiresAt,
         scopesJson: JSON.stringify(scopes),
-        onlyAssignedToSelf: record.onlyAssignedToSelf,
+        onlyAssignedToSelf: effectiveOnlyAssignedToSelf,
         allowedProjectIdsJson: record.allowedProjectIdsJson,
         expiresAt,
       },
@@ -454,17 +605,22 @@ export async function exchangeAuthorizationCode(input: {
       dailyCapacityHours: record.user.dailyCapacityHours,
       actorType: "HUMAN",
       scopes,
-      onlyAssignedToSelf: record.onlyAssignedToSelf,
+      onlyAssignedToSelf: effectiveOnlyAssignedToSelf,
       allowedProjectIds: safeJsonParse<string[] | null>(record.allowedProjectIdsJson, null),
     };
 
     await writeActivityLog(tx, actorForLog, {
       action: "OAUTH_AUTHORIZED",
       summary: `通过 OAuth 登录授权了 MCP 客户端「${record.clientName}」（权限：${scopes.join("/")}${
-        record.onlyAssignedToSelf ? " · 仅限本人任务" : ""
+        effectiveOnlyAssignedToSelf ? " · 仅限本人任务" : ""
       }）`,
     });
   });
+
+  if (concurrentReplay) {
+    await revokeAuthCodeIssuedTokensAndBroadcast(record);
+    throw new OAuthProtocolError("invalid_grant", "检测到授权码并发重放，已吊销对应令牌。");
+  }
 
   emitRealtime(
     {
@@ -477,7 +633,7 @@ export async function exchangeAuthorizationCode(input: {
       dailyCapacityHours: record.user.dailyCapacityHours,
       actorType: "HUMAN",
       scopes,
-      onlyAssignedToSelf: record.onlyAssignedToSelf,
+      onlyAssignedToSelf: effectiveOnlyAssignedToSelf,
       allowedProjectIds: null,
     },
     {
@@ -498,8 +654,10 @@ export async function exchangeAuthorizationCode(input: {
 }
 
 /**
- * OAuth 2.1 Atomic Refresh Token Rotation with sliding & absolute expiry caps
- * and client_id binding.
+ * OAuth 2.1 Atomic Refresh Token Rotation with:
+ * - Sequential reuse detection via `OAuthRefreshTokenHistory` (revokes entire token family + SSE disconnect)
+ * - Concurrent race detection via atomic conditional `updateMany`
+ * - Sliding & absolute expiry caps and `client_id` binding
  */
 export async function refreshOAuthToken(refreshToken: string, clientId?: string) {
   if (!refreshToken) {
@@ -512,7 +670,66 @@ export async function refreshOAuthToken(refreshToken: string, clientId?: string)
     include: { user: true },
   });
 
-  if (!existing || existing.revokedAt) {
+  if (!existing) {
+    // Check whether this refresh token was already rotated earlier (sequential replay attack!)
+    const replayed = await prisma.oAuthRefreshTokenHistory.findUnique({
+      where: { refreshTokenHash: refreshHash },
+      include: { mcpToken: { include: { user: true } } },
+    });
+    if (replayed) {
+      const tokenRow = replayed.mcpToken;
+      if (!tokenRow.revokedAt) {
+        await prisma.$transaction(async (tx) => {
+          await tx.mcpToken.update({
+            where: { id: tokenRow.id },
+            data: { revokedAt: new Date() },
+          });
+          await tx.activityLog.create({
+            data: {
+              actorUserId: tokenRow.userId,
+              actorType: "AGENT",
+              mcpTokenName: tokenRow.name,
+              action: "OAUTH_REFRESH_REPLAY_REVOKED",
+              summary: `检测到 OAuth 刷新令牌重放，已自动吊销会话「${tokenRow.name}」`,
+            },
+          });
+        });
+      }
+      emitRealtime(
+        {
+          userId: tokenRow.user.id,
+          email: tokenRow.user.email,
+          name: tokenRow.user.name,
+          title: tokenRow.user.title,
+          avatarColor: tokenRow.user.avatarColor,
+          role: (tokenRow.user.role as UserRole) || "VIEWER",
+          dailyCapacityHours: tokenRow.user.dailyCapacityHours,
+          actorType: "HUMAN",
+          scopes: ["read"],
+          onlyAssignedToSelf: tokenRow.user.role !== "ADMIN",
+          allowedProjectIds: null,
+        },
+        {
+          targetUserId: tokenRow.userId,
+          includeAdmins: true,
+          revokedTokenId: tokenRow.id,
+          summary: `检测到 OAuth 刷新令牌重放，已吊销会话「${tokenRow.name}」`,
+          realtimeType: "SESSION_REVOKED",
+        }
+      );
+      throw new OAuthProtocolError(
+        "invalid_grant",
+        "检测到已轮换的刷新令牌被重放，已自动吊销整个令牌家族，请重新登录授权。"
+      );
+    }
+
+    throw new OAuthProtocolError(
+      "invalid_grant",
+      "刷新令牌无效或已被用户吊销，请重新登录授权。"
+    );
+  }
+
+  if (existing.revokedAt) {
     throw new OAuthProtocolError(
       "invalid_grant",
       "刷新令牌无效或已被用户吊销，请重新登录授权。"
@@ -551,29 +768,82 @@ export async function refreshOAuthToken(refreshToken: string, clientId?: string)
     Math.min(now + REFRESH_TOKEN_SLIDING_TTL_MS, absoluteDeadline)
   );
 
-  // Atomic conditional rotation prevents concurrent race conditions and token replay
-  const rotated = await prisma.mcpToken.updateMany({
-    where: {
-      id: existing.id,
-      refreshTokenHash: refreshHash,
-      revokedAt: null,
-    },
-    data: {
-      tokenPrefix: next.accessPrefix,
-      tokenHash: next.accessHash,
-      refreshTokenHash: next.refreshHash,
-      refreshExpiresAt: nextRefreshExpiresAt,
-      scopesJson: JSON.stringify(scopes),
-      expiresAt,
-      lastUsedAt: new Date(now),
-    },
+  // Atomic conditional rotation + record consumed hash for sequential reuse detection
+  const rotatedCount = await prisma.$transaction(async (tx) => {
+    const rotated = await tx.mcpToken.updateMany({
+      where: {
+        id: existing.id,
+        refreshTokenHash: refreshHash,
+        revokedAt: null,
+      },
+      data: {
+        tokenPrefix: next.accessPrefix,
+        tokenHash: next.accessHash,
+        refreshTokenHash: next.refreshHash,
+        refreshExpiresAt: nextRefreshExpiresAt,
+        scopesJson: JSON.stringify(scopes),
+        onlyAssignedToSelf: userRole !== "ADMIN",
+        expiresAt,
+        lastUsedAt: new Date(now),
+      },
+    });
+
+    if (rotated.count === 0) {
+      await tx.mcpToken.update({
+        where: { id: existing.id },
+        data: { revokedAt: new Date(now) },
+      });
+      await tx.activityLog.create({
+        data: {
+          actorUserId: existing.userId,
+          actorType: "AGENT",
+          mcpTokenName: existing.name,
+          action: "OAUTH_REFRESH_REPLAY_REVOKED",
+          summary: `检测到 OAuth 刷新令牌并发冲突，已自动吊销会话「${existing.name}」`,
+        },
+      });
+      return 0;
+    }
+
+    await tx.oAuthRefreshTokenHistory.create({
+      data: {
+        mcpTokenId: existing.id,
+        refreshTokenHash: refreshHash,
+        consumedAt: new Date(now),
+      },
+    });
+
+    // Opportunistically prune history older than max lifetime
+    await tx.oAuthRefreshTokenHistory.deleteMany({
+      where: { consumedAt: { lt: new Date(now - REFRESH_TOKEN_MAX_LIFETIME_MS) } },
+    });
+
+    return rotated.count;
   });
 
-  if (rotated.count === 0) {
-    await prisma.mcpToken.update({
-      where: { id: existing.id },
-      data: { revokedAt: new Date(now) },
-    });
+  if (rotatedCount === 0) {
+    emitRealtime(
+      {
+        userId: existing.user.id,
+        email: existing.user.email,
+        name: existing.user.name,
+        title: existing.user.title,
+        avatarColor: existing.user.avatarColor,
+        role: userRole,
+        dailyCapacityHours: existing.user.dailyCapacityHours,
+        actorType: "HUMAN",
+        scopes,
+        onlyAssignedToSelf: userRole !== "ADMIN",
+        allowedProjectIds: null,
+      },
+      {
+        targetUserId: existing.userId,
+        includeAdmins: true,
+        revokedTokenId: existing.id,
+        summary: `检测到刷新令牌并发冲突，已吊销会话「${existing.name}」`,
+        realtimeType: "SESSION_REVOKED",
+      }
+    );
     throw new OAuthProtocolError(
       "invalid_grant",
       "检测到刷新令牌并发冲突或重放，已自动吊销该会话，请重新登录授权。"
@@ -597,8 +867,8 @@ export async function createDeviceAuthorization(
   origin: string,
   input: { clientName?: string; scope?: string }
 ) {
-  const clientName = (input.clientName?.trim() || "AI Agent").slice(0, 80);
-  const requestedScopes = parseScopeString(input.scope);
+  const clientName = (typeof input.clientName === "string" && input.clientName.trim() ? input.clientName.trim() : "AI Agent").slice(0, 80);
+  const requestedScopes = parseScopeString(typeof input.scope === "string" ? input.scope : undefined);
 
   const rawDeviceCode = `orb_dev_${crypto.randomBytes(24).toString("hex")}`;
   const deviceCodeHash = hashMcpToken(rawDeviceCode);
@@ -671,7 +941,8 @@ export async function decideDeviceAuthorization(
   const normalized = input.userCode.trim().toUpperCase();
   const record = await prisma.oAuthDeviceCode.findUnique({ where: { userCode: normalized } });
   if (!record) throw new AppError("授权码不存在。", 404);
-  if (record.expiresAt.getTime() < Date.now()) {
+  const now = new Date();
+  if (record.expiresAt.getTime() < now.getTime()) {
     throw new AppError("该授权码已过期，请让 Agent 重新发起授权。", 400);
   }
   if (record.status !== "PENDING") {
@@ -679,10 +950,13 @@ export async function decideDeviceAuthorization(
   }
 
   if (!input.approve) {
-    await prisma.oAuthDeviceCode.update({
-      where: { id: record.id },
+    const updated = await prisma.oAuthDeviceCode.updateMany({
+      where: { id: record.id, status: "PENDING", expiresAt: { gt: now } },
       data: { status: "DENIED", userId: actor.userId },
     });
+    if (updated.count === 0) {
+      throw new AppError("该授权码已被处理或已过期。", 400);
+    }
     return { status: "DENIED" };
   }
 
@@ -690,21 +964,26 @@ export async function decideDeviceAuthorization(
     actor.role,
     input.scopes ?? safeJsonParse<string[]>(record.scopesJson, ["read", "write"])
   );
+  const effectiveOnlyAssignedToSelf = actor.role !== "ADMIN";
   const allowedIds =
     input.allowedProjectIds && input.allowedProjectIds.length > 0
-      ? Array.from(new Set(input.allowedProjectIds))
+      ? Array.from(new Set(input.allowedProjectIds)).slice(0, 100)
       : null;
 
-  await prisma.oAuthDeviceCode.update({
-    where: { id: record.id },
+  const updated = await prisma.oAuthDeviceCode.updateMany({
+    where: { id: record.id, status: "PENDING", expiresAt: { gt: now } },
     data: {
       status: "APPROVED",
       userId: actor.userId,
       scopesJson: JSON.stringify(effectiveScopes),
-      onlyAssignedToSelf: Boolean(input.onlyAssignedToSelf),
+      onlyAssignedToSelf: effectiveOnlyAssignedToSelf,
       allowedProjectIdsJson: allowedIds ? JSON.stringify(allowedIds) : null,
     },
   });
+
+  if (updated.count === 0) {
+    throw new AppError("该授权码已被并发处理或已过期。", 400);
+  }
 
   return { status: "APPROVED", scopes: effectiveScopes };
 }
@@ -728,13 +1007,15 @@ export async function pollDeviceToken(deviceCode: string) {
     throw new OAuthProtocolError("expired_token", "授权已超时，请重新发起。");
   }
   if (record.status === "PENDING") {
-    if (record.lastPolledAt && now - record.lastPolledAt.getTime() < DEVICE_MIN_POLL_INTERVAL_MS) {
-      throw new OAuthProtocolError("slow_down", "轮询过于频繁，请至少间隔 3 秒后再试。");
-    }
+    const tooFast =
+      Boolean(record.lastPolledAt) && now - record.lastPolledAt!.getTime() < DEVICE_MIN_POLL_INTERVAL_MS;
     await prisma.oAuthDeviceCode.update({
       where: { id: record.id },
       data: { lastPolledAt: new Date(now) },
     });
+    if (tooFast) {
+      throw new OAuthProtocolError("slow_down", "轮询过于频繁，请至少间隔 3 秒后再试。");
+    }
     throw new OAuthProtocolError("authorization_pending", "等待用户在浏览器完成登录与授权确认...");
   }
   if (record.status === "DENIED") {
@@ -744,7 +1025,8 @@ export async function pollDeviceToken(deviceCode: string) {
     throw new OAuthProtocolError("invalid_grant", "该设备授权码已被消费。");
   }
   if (record.user.disabledAt) {
-    throw new OAuthProtocolError("access_denied", "账号已被停用，拒绝签发令牌。", 403);
+    // RFC 8628 §3.5: token endpoint errors return HTTP 400
+    throw new OAuthProtocolError("access_denied", "账号已被停用，拒绝签发令牌。", 400);
   }
 
   const userRole = (record.user.role as UserRole) || "VIEWER";
@@ -752,6 +1034,7 @@ export async function pollDeviceToken(deviceCode: string) {
     userRole,
     safeJsonParse<string[]>(record.scopesJson, ["read"])
   );
+  const effectiveOnlyAssignedToSelf = userRole !== "ADMIN";
   const tokens = generateOAuthTokens();
   const expiresAt = new Date(now + ACCESS_TOKEN_TTL_SECONDS * 1000);
   const refreshExpiresAt = new Date(now + REFRESH_TOKEN_SLIDING_TTL_MS);
@@ -775,7 +1058,7 @@ export async function pollDeviceToken(deviceCode: string) {
         refreshTokenHash: tokens.refreshHash,
         refreshExpiresAt,
         scopesJson: JSON.stringify(scopes),
-        onlyAssignedToSelf: record.onlyAssignedToSelf,
+        onlyAssignedToSelf: effectiveOnlyAssignedToSelf,
         allowedProjectIdsJson: record.allowedProjectIdsJson,
         expiresAt,
       },
@@ -791,34 +1074,34 @@ export async function pollDeviceToken(deviceCode: string) {
       dailyCapacityHours: record.user!.dailyCapacityHours,
       actorType: "HUMAN",
       scopes,
-      onlyAssignedToSelf: record.onlyAssignedToSelf,
+      onlyAssignedToSelf: effectiveOnlyAssignedToSelf,
       allowedProjectIds: safeJsonParse<string[] | null>(record.allowedProjectIdsJson, null),
     };
 
     await writeActivityLog(tx, actorForLog, {
       action: "OAUTH_DEVICE_AUTHORIZED",
       summary: `通过登录链接授权了 Agent「${record.clientName}」（权限：${scopes.join("/")}${
-        record.onlyAssignedToSelf ? " · 仅限本人任务" : ""
+        effectiveOnlyAssignedToSelf ? " · 仅限本人任务" : ""
       }）`,
     });
   });
 
   emitRealtime(
     {
-      userId: record.user!.id,
-      email: record.user!.email,
-      name: record.user!.name,
-      title: record.user!.title,
-      avatarColor: record.user!.avatarColor,
+      userId: record.user.id,
+      email: record.user.email,
+      name: record.user.name,
+      title: record.user.title,
+      avatarColor: record.user.avatarColor,
       role: userRole,
-      dailyCapacityHours: record.user!.dailyCapacityHours,
+      dailyCapacityHours: record.user.dailyCapacityHours,
       actorType: "HUMAN",
       scopes,
-      onlyAssignedToSelf: record.onlyAssignedToSelf,
+      onlyAssignedToSelf: effectiveOnlyAssignedToSelf,
       allowedProjectIds: null,
     },
     {
-      targetUserId: record.user!.id,
+      targetUserId: record.user.id,
       includeAdmins: true,
       summary: `通过登录链接授权了 Agent「${record.clientName}」`,
       realtimeType: "MCP_TOKEN_UPDATED",

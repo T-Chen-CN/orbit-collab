@@ -46,6 +46,7 @@ const globalForVersionCache = globalThis as unknown as {
         result: ReleaseCheckResult;
       }
     | undefined;
+  orbitReleaseInFlight: Promise<ReleaseCheckResult> | undefined;
 };
 
 export function getAppVersionInfo(): AppVersionInfo {
@@ -55,7 +56,10 @@ export function getAppVersionInfo(): AppVersionInfo {
   const commitSha = rawSha ? rawSha.slice(0, 12) : "dev";
   const buildTime = process.env.ORBIT_BUILD_TIME?.trim() || null;
   const repo = (process.env.ORBIT_GITHUB_REPO || DEFAULT_GITHUB_REPO).trim() || DEFAULT_GITHUB_REPO;
-  const safeRepo = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo) ? repo : DEFAULT_GITHUB_REPO;
+  const safeRepo =
+    /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo) && !repo.includes("..")
+      ? repo
+      : DEFAULT_GITHUB_REPO;
 
   return {
     version,
@@ -136,6 +140,7 @@ function sanitizeGitHubUrl(raw: unknown): string | null {
 
 export function clearReleaseCacheForTests(): void {
   globalForVersionCache.orbitReleaseCache = undefined;
+  globalForVersionCache.orbitReleaseInFlight = undefined;
 }
 
 export async function checkLatestRelease(options?: {
@@ -155,50 +160,96 @@ export async function checkLatestRelease(options?: {
     return { ...cachedEntry.result, cached: true };
   }
 
-  const fetchFn = options?.fetchImpl ?? fetch;
-  const checkedAt = new Date(now).toISOString();
-  const apiUrl = `https://api.github.com/repos/${info.repo}/releases/latest`;
+  // Deduplicate concurrent outbound GitHub release checks when using the default fetch implementation
+  if (!options?.fetchImpl && globalForVersionCache.orbitReleaseInFlight) {
+    return globalForVersionCache.orbitReleaseInFlight;
+  }
 
-  let result: ReleaseCheckResult;
-  let ttl = ERROR_CACHE_TTL_MS;
+  const runCheck = async (): Promise<ReleaseCheckResult> => {
+    const fetchFn = options?.fetchImpl ?? fetch;
+    const checkedAt = new Date(now).toISOString();
+    const apiUrl = `https://api.github.com/repos/${info.repo}/releases/latest`;
 
-  try {
-    const res = await fetchFn(apiUrl, {
-      headers: {
-        Accept: "application/vnd.github+json",
-        "User-Agent": `orbit-collab/${info.version}`,
-        "X-GitHub-Api-Version": "2022-11-28",
-      },
-      signal: AbortSignal.timeout(5000),
-      cache: "no-store",
-    });
+    let result: ReleaseCheckResult;
+    let ttl = ERROR_CACHE_TTL_MS;
 
-    if (res.status === 404) {
-      result = {
-        status: "no_release",
-        checkedAt,
-        cached: false,
-        latestVersion: null,
-        releaseName: null,
-        releaseNotes: null,
-        releaseUrl: `${info.repoUrl}/releases`,
-        publishedAt: null,
-        message: "GitHub 仓库尚未发布正式 Release，可通过 main 分支源码同步更新。",
-      };
-      ttl = SUCCESS_CACHE_TTL_MS;
-    } else if (res.status === 403 || res.status === 429) {
-      result = {
-        status: "rate_limited",
-        checkedAt,
-        cached: false,
-        latestVersion: null,
-        releaseName: null,
-        releaseNotes: null,
-        releaseUrl: `${info.repoUrl}/releases`,
-        publishedAt: null,
-        message: "GitHub API 访问频次暂时受限，请几分钟后再试。",
-      };
-    } else if (!res.ok) {
+    try {
+      const res = await fetchFn(apiUrl, {
+        headers: {
+          Accept: "application/vnd.github+json",
+          "User-Agent": `orbit-collab/${info.version}`,
+          "X-GitHub-Api-Version": "2022-11-28",
+        },
+        signal: AbortSignal.timeout(5000),
+        cache: "no-store",
+      });
+
+      if (res.status === 404) {
+        result = {
+          status: "no_release",
+          checkedAt,
+          cached: false,
+          latestVersion: null,
+          releaseName: null,
+          releaseNotes: null,
+          releaseUrl: `${info.repoUrl}/releases`,
+          publishedAt: null,
+          message: "GitHub 仓库尚未发布正式 Release，可通过 main 分支源码同步更新。",
+        };
+        ttl = SUCCESS_CACHE_TTL_MS;
+      } else if (res.status === 403 || res.status === 429) {
+        result = {
+          status: "rate_limited",
+          checkedAt,
+          cached: false,
+          latestVersion: null,
+          releaseName: null,
+          releaseNotes: null,
+          releaseUrl: `${info.repoUrl}/releases`,
+          publishedAt: null,
+          message: "GitHub API 访问频次暂时受限，请几分钟后再试。",
+        };
+      } else if (!res.ok) {
+        result = {
+          status: "unreachable",
+          checkedAt,
+          cached: false,
+          latestVersion: null,
+          releaseName: null,
+          releaseNotes: null,
+          releaseUrl: `${info.repoUrl}/releases`,
+          publishedAt: null,
+          message: `检查更新失败（GitHub 返回 HTTP ${res.status}）。`,
+        };
+      } else {
+        const data = (await res.json()) as {
+          tag_name?: string;
+          name?: string;
+          body?: string;
+          html_url?: string;
+          published_at?: string;
+        };
+        const rawTag = (data.tag_name ?? "").trim();
+        const normalizedLatest = rawTag.replace(/^v/i, "") || null;
+        const hasUpdate = Boolean(normalizedLatest && isNewerVersion(normalizedLatest, info.version));
+        const notes = typeof data.body === "string" ? data.body.trim().slice(0, 4000) : null;
+
+        result = {
+          status: hasUpdate ? "update_available" : "up_to_date",
+          checkedAt,
+          cached: false,
+          latestVersion: normalizedLatest,
+          releaseName: (data.name || rawTag || "").trim() || null,
+          releaseNotes: notes || null,
+          releaseUrl: sanitizeGitHubUrl(data.html_url) ?? `${info.repoUrl}/releases`,
+          publishedAt: data.published_at ?? null,
+          message: hasUpdate
+            ? `发现新版本 v${normalizedLatest}（当前运行 v${info.version}）`
+            : `当前已是最新版本（v${info.version}）`,
+        };
+        ttl = SUCCESS_CACHE_TTL_MS;
+      }
+    } catch {
       result = {
         status: "unreachable",
         checkedAt,
@@ -208,55 +259,28 @@ export async function checkLatestRelease(options?: {
         releaseNotes: null,
         releaseUrl: `${info.repoUrl}/releases`,
         publishedAt: null,
-        message: `检查更新失败（GitHub 返回 HTTP ${res.status}）。`,
+        message: "暂时无法连接 GitHub Releases API（离线环境或网络超时），不影响本地服务运行。",
       };
-    } else {
-      const data = (await res.json()) as {
-        tag_name?: string;
-        name?: string;
-        body?: string;
-        html_url?: string;
-        published_at?: string;
-      };
-      const rawTag = (data.tag_name ?? "").trim();
-      const normalizedLatest = rawTag.replace(/^v/i, "") || null;
-      const hasUpdate = Boolean(normalizedLatest && isNewerVersion(normalizedLatest, info.version));
-      const notes = typeof data.body === "string" ? data.body.trim().slice(0, 4000) : null;
-
-      result = {
-        status: hasUpdate ? "update_available" : "up_to_date",
-        checkedAt,
-        cached: false,
-        latestVersion: normalizedLatest,
-        releaseName: (data.name || rawTag || "").trim() || null,
-        releaseNotes: notes || null,
-        releaseUrl: sanitizeGitHubUrl(data.html_url) ?? `${info.repoUrl}/releases`,
-        publishedAt: data.published_at ?? null,
-        message: hasUpdate
-          ? `发现新版本 v${normalizedLatest}（当前运行 v${info.version}）`
-          : `当前已是最新版本（v${info.version}）`,
-      };
-      ttl = SUCCESS_CACHE_TTL_MS;
     }
-  } catch {
-    result = {
-      status: "unreachable",
-      checkedAt,
-      cached: false,
-      latestVersion: null,
-      releaseName: null,
-      releaseNotes: null,
-      releaseUrl: `${info.repoUrl}/releases`,
-      publishedAt: null,
-      message: "暂时无法连接 GitHub Releases API（离线环境或网络超时），不影响本地服务运行。",
-    };
-  }
 
-  globalForVersionCache.orbitReleaseCache = {
-    repo: info.repo,
-    expiresAt: now + ttl,
-    result,
+    globalForVersionCache.orbitReleaseCache = {
+      repo: info.repo,
+      expiresAt: now + ttl,
+      result,
+    };
+
+    return result;
   };
 
-  return result;
+  if (options?.fetchImpl) {
+    return runCheck();
+  }
+
+  const promise = runCheck().finally(() => {
+    if (globalForVersionCache.orbitReleaseInFlight === promise) {
+      globalForVersionCache.orbitReleaseInFlight = undefined;
+    }
+  });
+  globalForVersionCache.orbitReleaseInFlight = promise;
+  return promise;
 }

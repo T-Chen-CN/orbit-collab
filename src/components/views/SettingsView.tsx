@@ -1,7 +1,8 @@
 "use client";
 
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
+  AlertCircle,
   ArrowDown,
   ArrowUp,
   Ban,
@@ -22,6 +23,7 @@ import {
   X,
 } from "lucide-react";
 import {
+  Alert,
   Avatar,
   Badge,
   Button,
@@ -78,18 +80,31 @@ export function SettingsView({
   const [role, setRole] = useState<UserRole>("MEMBER");
   const [password, setPassword] = useState("");
   const [capacity, setCapacity] = useState("8");
+  const [addingMember, setAddingMember] = useState(false);
 
   // Controlled per-member capacity drafts so SSE updates stay synchronized
+  // without clobbering the input currently being edited by the admin.
   const [capacityDrafts, setCapacityDrafts] = useState<Record<string, string>>({});
+  const focusedCapacityUserIdRef = useRef<string | null>(null);
   useEffect(() => {
-    const next: Record<string, string> = {};
-    for (const u of users) next[u.id] = String(u.dailyCapacityHours);
-    setCapacityDrafts(next);
+    setCapacityDrafts((prev) => {
+      const next: Record<string, string> = {};
+      const focusedId = focusedCapacityUserIdRef.current;
+      for (const u of users) {
+        if (focusedId && u.id === focusedId && prev[u.id] !== undefined) {
+          next[u.id] = prev[u.id];
+        } else {
+          next[u.id] = String(u.dailyCapacityHours);
+        }
+      }
+      return next;
+    });
   }, [users]);
 
   // Admin reset password modal & delete user modal
   const [resetTarget, setResetTarget] = useState<UserSummary | null>(null);
   const [resetNewPwd, setResetNewPwd] = useState("");
+  const [resettingPwd, setResettingPwd] = useState(false);
   const [deleteUserTarget, setDeleteUserTarget] = useState<UserSummary | null>(null);
   const [deletingUser, setDeletingUser] = useState(false);
 
@@ -97,58 +112,102 @@ export function SettingsView({
   const [stName, setStName] = useState("");
   const [stCat, setStCat] = useState<StatusCategory>("IN_PROGRESS");
   const [stColor, setStColor] = useState("#6366f1");
+  const [addingStatus, setAddingStatus] = useState(false);
   const [editingStatus, setEditingStatus] = useState<{
     id: string;
     name: string;
     category: StatusCategory;
     color: string;
   } | null>(null);
+  const [savingStatusEdit, setSavingStatusEdit] = useState(false);
+  const [reorderingStatus, setReorderingStatus] = useState(false);
   const [deleteStatusTarget, setDeleteStatusTarget] = useState<WorkflowStatusItem | null>(null);
   const [deletingStatus, setDeletingStatus] = useState(false);
 
   // Admin system version & update checker state
   const [versionInfo, setVersionInfo] = useState<SystemVersionPayload | null>(null);
+  const [versionError, setVersionError] = useState<string | null>(null);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [copiedCmd, setCopiedCmd] = useState<string | null>(null);
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const versionAbortRef = useRef<AbortController | null>(null);
+  const versionSeqRef = useRef(0);
+  const onToastRef = useRef(onToast);
+  useEffect(() => {
+    onToastRef.current = onToast;
+  }, [onToast]);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current) {
+        clearTimeout(copyTimerRef.current);
+      }
+    };
+  }, []);
 
   const loadSystemVersion = useCallback(
     async (forceRefresh = false) => {
       if (!isAdmin) return;
+      versionAbortRef.current?.abort();
+      const controller = new AbortController();
+      versionAbortRef.current = controller;
+      const seq = ++versionSeqRef.current;
+
       setCheckingUpdate(true);
+      setVersionError(null);
       try {
-        const res = await systemApi.getVersion({ forceRefresh });
+        const res = await systemApi.getVersion({
+          forceRefresh,
+          signal: controller.signal,
+        });
+        if (seq !== versionSeqRef.current) return;
         setVersionInfo(res);
+        setVersionError(null);
         if (forceRefresh) {
-          onToast({
+          onToastRef.current({
             title: res.release.message,
             variant: res.release.status === "update_available" ? "success" : "default",
           });
         }
       } catch (err) {
+        if (controller.signal.aborted || seq !== versionSeqRef.current) return;
+        const msg = err instanceof Error ? err.message : "检查更新失败";
+        setVersionError(msg);
         if (forceRefresh) {
-          onToast({
-            title: err instanceof Error ? err.message : "检查更新失败",
+          onToastRef.current({
+            title: msg,
             variant: "error",
           });
         }
       } finally {
-        setCheckingUpdate(false);
+        if (seq === versionSeqRef.current) {
+          setCheckingUpdate(false);
+        }
       }
     },
-    [isAdmin, onToast]
+    [isAdmin]
   );
 
   useEffect(() => {
     if (isAdmin) {
       void loadSystemVersion(false);
     }
+    return () => {
+      versionAbortRef.current?.abort();
+    };
   }, [isAdmin, loadSystemVersion]);
 
   async function copyUpgradeCommand(key: string, text: string) {
     try {
       await navigator.clipboard.writeText(text);
+      if (copyTimerRef.current) {
+        clearTimeout(copyTimerRef.current);
+      }
       setCopiedCmd(key);
-      setTimeout(() => setCopiedCmd(null), 2000);
+      copyTimerRef.current = setTimeout(() => {
+        setCopiedCmd(null);
+        copyTimerRef.current = null;
+      }, 2000);
       onToast({ title: "升级命令已复制到剪贴板", variant: "success" });
     } catch {
       onToast({ title: "复制失败，请手动选中命令复制", variant: "error" });
@@ -181,6 +240,8 @@ export function SettingsView({
 
   async function handleAddMember(e: React.FormEvent) {
     e.preventDefault();
+    if (addingMember) return;
+    setAddingMember(true);
     try {
       await usersApi.create({
         email,
@@ -199,6 +260,8 @@ export function SettingsView({
       await onRefreshAll();
     } catch (err) {
       onToast({ title: err instanceof Error ? err.message : "添加失败", variant: "error" });
+    } finally {
+      setAddingMember(false);
     }
   }
 
@@ -219,13 +282,23 @@ export function SettingsView({
       });
       await onRefreshAll();
     } catch (err) {
+      if (patch.dailyCapacityHours !== undefined) {
+        const target = users.find((item) => item.id === userId);
+        if (target) {
+          setCapacityDrafts((prev) => ({
+            ...prev,
+            [userId]: String(target.dailyCapacityHours),
+          }));
+        }
+      }
       onToast({ title: err instanceof Error ? err.message : "更新失败", variant: "error" });
     }
   }
 
   async function handleAdminResetPassword(e: React.FormEvent) {
     e.preventDefault();
-    if (!resetTarget) return;
+    if (!resetTarget || resettingPwd) return;
+    setResettingPwd(true);
     try {
       await usersApi.resetPassword(resetTarget.id, resetNewPwd);
       onToast({
@@ -237,6 +310,8 @@ export function SettingsView({
       setResetNewPwd("");
     } catch (err) {
       onToast({ title: err instanceof Error ? err.message : "重置失败", variant: "error" });
+    } finally {
+      setResettingPwd(false);
     }
   }
 
@@ -257,7 +332,8 @@ export function SettingsView({
 
   async function handleAddStatus(e: React.FormEvent) {
     e.preventDefault();
-    if (!workspace) return;
+    if (!workspace || addingStatus) return;
+    setAddingStatus(true);
     try {
       await projectsApi.createStatus(workspace.project.id, {
         name: stName,
@@ -269,11 +345,14 @@ export function SettingsView({
       await onRefreshAll();
     } catch (err) {
       onToast({ title: err instanceof Error ? err.message : "添加失败", variant: "error" });
+    } finally {
+      setAddingStatus(false);
     }
   }
 
   async function handleSaveStatusEdit() {
-    if (!workspace || !editingStatus) return;
+    if (!workspace || !editingStatus || savingStatusEdit) return;
+    setSavingStatusEdit(true);
     try {
       await projectsApi.updateStatus(workspace.project.id, editingStatus.id, {
         name: editingStatus.name,
@@ -285,23 +364,26 @@ export function SettingsView({
       await onRefreshAll();
     } catch (err) {
       onToast({ title: err instanceof Error ? err.message : "更新失败", variant: "error" });
+    } finally {
+      setSavingStatusEdit(false);
     }
   }
 
   async function handleMoveStatus(index: number, dir: -1 | 1) {
-    if (!workspace) return;
+    if (!workspace || reorderingStatus) return;
     const targetIdx = index + dir;
     if (targetIdx < 0 || targetIdx >= workspace.statuses.length) return;
-    const current = workspace.statuses[index];
-    const swap = workspace.statuses[targetIdx];
+    const nextIds = workspace.statuses.map((s) => s.id);
+    const [moved] = nextIds.splice(index, 1);
+    nextIds.splice(targetIdx, 0, moved);
+    setReorderingStatus(true);
     try {
-      await Promise.all([
-        projectsApi.updateStatus(workspace.project.id, current.id, { position: swap.position }),
-        projectsApi.updateStatus(workspace.project.id, swap.id, { position: current.position }),
-      ]);
+      await projectsApi.reorderStatuses(workspace.project.id, nextIds);
       await onRefreshAll();
     } catch (err) {
       onToast({ title: err instanceof Error ? err.message : "调整顺序失败", variant: "error" });
+    } finally {
+      setReorderingStatus(false);
     }
   }
 
@@ -427,10 +509,16 @@ export function SettingsView({
                     max="24"
                     step="0.5"
                     value={capacityDrafts[u.id] ?? String(u.dailyCapacityHours)}
+                    onFocus={() => {
+                      focusedCapacityUserIdRef.current = u.id;
+                    }}
                     onChange={(e) =>
                       setCapacityDrafts((prev) => ({ ...prev, [u.id]: e.target.value }))
                     }
                     onBlur={() => {
+                      if (focusedCapacityUserIdRef.current === u.id) {
+                        focusedCapacityUserIdRef.current = null;
+                      }
                       const val = Number(capacityDrafts[u.id]);
                       if (Number.isFinite(val) && val > 0 && val <= 24) {
                         if (val !== u.dailyCapacityHours) {
@@ -464,47 +552,49 @@ export function SettingsView({
 
                 {isAdmin && (
                   <div className="flex items-center gap-1.5">
-                    <Button
-                      variant="secondary"
-                      size="sm"
-                      title="重置密码"
-                      onClick={() => {
-                        setResetTarget(u);
-                        setResetNewPwd("");
-                      }}
-                      className="border-hairline px-2.5 text-caption text-fg-secondary"
-                    >
-                      <KeyRound className="h-3 w-3" />
-                      <span>重置密码</span>
-                    </Button>
-
                     {u.id !== currentUser.id && (
-                      <Button
-                        variant="secondary"
-                        size="sm"
-                        onClick={() =>
-                          void handleUpdateMember(u.id, { disabled: !u.isDisabled })
-                        }
-                        title={u.isDisabled ? "重新启用账号" : "停用账号并吊销所有会话和令牌"}
-                        className={cn(
-                          "border-hairline px-2.5 text-caption",
-                          u.isDisabled
-                            ? "text-success hover:border-success-border"
-                            : "text-warning hover:border-warning-border"
-                        )}
-                      >
-                        {u.isDisabled ? (
-                          <>
-                            <RotateCcw className="h-3 w-3" />
-                            <span>启用</span>
-                          </>
-                        ) : (
-                          <>
-                            <Ban className="h-3 w-3" />
-                            <span>停用</span>
-                          </>
-                        )}
-                      </Button>
+                      <>
+                        <Button
+                          variant="secondary"
+                          size="sm"
+                          title="重置密码"
+                          onClick={() => {
+                            setResetTarget(u);
+                            setResetNewPwd("");
+                          }}
+                          className="border-hairline px-2.5 text-caption text-fg-secondary"
+                        >
+                          <KeyRound className="h-3 w-3" />
+                          <span>重置密码</span>
+                        </Button>
+
+                        <Button
+                          variant="secondary"
+                          size="sm"
+                          onClick={() =>
+                            void handleUpdateMember(u.id, { disabled: !u.isDisabled })
+                          }
+                          title={u.isDisabled ? "重新启用账号" : "停用账号并吊销所有会话和令牌"}
+                          className={cn(
+                            "border-hairline px-2.5 text-caption",
+                            u.isDisabled
+                              ? "text-success hover:border-success-border"
+                              : "text-warning hover:border-warning-border"
+                          )}
+                        >
+                          {u.isDisabled ? (
+                            <>
+                              <RotateCcw className="h-3 w-3" />
+                              <span>启用</span>
+                            </>
+                          ) : (
+                            <>
+                              <Ban className="h-3 w-3" />
+                              <span>停用</span>
+                            </>
+                          )}
+                        </Button>
+                      </>
                     )}
 
                     {u.canDelete && (
@@ -582,9 +672,9 @@ export function SettingsView({
               value={password}
               onChange={(e) => setPassword(e.target.value)}
             />
-            <Button type="submit" variant="primary" size="sm">
-              <UserPlus className="h-3.5 w-3.5" />
-              <span>新增成员</span>
+            <Button type="submit" variant="primary" size="sm" loading={addingMember}>
+              {!addingMember && <UserPlus className="h-3.5 w-3.5" />}
+              <span>{addingMember ? "添加中..." : "新增成员"}</span>
             </Button>
           </form>
         )}
@@ -642,14 +732,16 @@ export function SettingsView({
                       <Button
                         variant="primary"
                         size="sm"
+                        loading={savingStatusEdit}
                         onClick={() => void handleSaveStatusEdit()}
                       >
-                        <Check className="h-3.5 w-3.5" />
-                        <span>保存</span>
+                        {!savingStatusEdit && <Check className="h-3.5 w-3.5" />}
+                        <span>{savingStatusEdit ? "保存中..." : "保存"}</span>
                       </Button>
                       <IconButton
                         variant="secondary"
                         size="md"
+                        disabled={savingStatusEdit}
                         onClick={() => setEditingStatus(null)}
                         title="取消编辑"
                       >
@@ -679,7 +771,7 @@ export function SettingsView({
                         <div className="flex items-center gap-1">
                           <IconButton
                             size="xs"
-                            disabled={idx === 0}
+                            disabled={reorderingStatus || idx === 0}
                             onClick={() => void handleMoveStatus(idx, -1)}
                             title="上移"
                           >
@@ -687,7 +779,7 @@ export function SettingsView({
                           </IconButton>
                           <IconButton
                             size="xs"
-                            disabled={idx === workspace.statuses.length - 1}
+                            disabled={reorderingStatus || idx === workspace.statuses.length - 1}
                             onClick={() => void handleMoveStatus(idx, 1)}
                             title="下移"
                           >
@@ -755,9 +847,9 @@ export function SettingsView({
                 onChange={(e) => setStColor(e.target.value)}
                 className="h-9 w-10 cursor-pointer rounded-control border border-strong bg-surface p-0.5"
               />
-              <Button type="submit" variant="primary" size="md">
-                <Plus className="h-3.5 w-3.5" />
-                <span>添加状态</span>
+              <Button type="submit" variant="primary" size="md" loading={addingStatus}>
+                {!addingStatus && <Plus className="h-3.5 w-3.5" />}
+                <span>{addingStatus ? "添加中..." : "添加状态"}</span>
               </Button>
             </form>
           )}
@@ -942,6 +1034,26 @@ export function SettingsView({
                 </Text>
               </div>
             </div>
+          ) : versionError ? (
+            <Alert
+              tone="danger"
+              icon={<AlertCircle className="h-4 w-4" />}
+              title="读取当前版本信息失败"
+              className="mt-4 items-center"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span>{versionError}</span>
+                <Button
+                  variant="secondary"
+                  size="xs"
+                  disabled={checkingUpdate}
+                  onClick={() => void loadSystemVersion(false)}
+                >
+                  <RefreshCw className={cn("h-3 w-3", checkingUpdate && "animate-spin")} />
+                  <span>重试</span>
+                </Button>
+              </div>
+            </Alert>
           ) : (
             <div className="mt-3 flex items-center gap-2 text-caption text-fg-muted">
               <Spinner size="xs" />
@@ -954,7 +1066,9 @@ export function SettingsView({
       {/* Admin Reset Password Modal */}
       <Modal
         open={Boolean(resetTarget)}
-        onClose={() => setResetTarget(null)}
+        onClose={() => {
+          if (!resettingPwd) setResetTarget(null);
+        }}
         title={`重置成员密码 · ${resetTarget?.name ?? ""}`}
         subtitle="重置后该成员在所有设备上的既有登录态都会立即失效。"
         maxWidth="max-w-md"
@@ -972,11 +1086,15 @@ export function SettingsView({
             />
           </Field>
           <div className="flex justify-end gap-2 border-t border-hairline pt-3.5">
-            <Button variant="secondary" onClick={() => setResetTarget(null)}>
+            <Button
+              variant="secondary"
+              disabled={resettingPwd}
+              onClick={() => setResetTarget(null)}
+            >
               取消
             </Button>
-            <Button type="submit" variant="primary">
-              确认重置密码
+            <Button type="submit" variant="primary" loading={resettingPwd}>
+              {resettingPwd ? "重置中..." : "确认重置密码"}
             </Button>
           </div>
         </form>

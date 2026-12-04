@@ -11,9 +11,11 @@ const schema = z.object({
         taskId: z.string().min(1),
         startDate: z.string().nullable(),
         dueDate: z.string().nullable(),
+        expectedUpdatedAt: z.string().nullable().optional(),
       })
     )
-    .min(1),
+    .min(1)
+    .max(200),
 });
 
 export async function POST(request: Request) {

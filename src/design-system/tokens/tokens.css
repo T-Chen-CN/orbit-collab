@@ -20,10 +20,10 @@
   --border-hairline: rgba(9, 9, 11, 0.08);
   --border-strong: rgba(9, 9, 11, 0.15);
 
-  /* Foreground / Text */
+  /* Foreground / Text (WCAG 2.1 AA >= 4.5:1 on all surfaces including hover) */
   --text-primary: #09090b;
-  --text-secondary: #52525b;
-  --text-muted: #71717a;
+  --text-secondary: #4a4a53;
+  --text-muted: #5a5a63;
   --text-inverse: #fafafa;
 
   /* Brand / Accent */
@@ -31,6 +31,8 @@
   --accent-hover: #1d4ed8;
   --accent-soft: rgba(37, 99, 235, 0.09);
   --accent-border: rgba(37, 99, 235, 0.25);
+  --btn-accent-bg: #2563eb;
+  --btn-accent-hover: #1d4ed8;
 
   /* Primary Action */
   --btn-primary-bg: #18181b;
@@ -49,9 +51,9 @@
   --status-warning-border: rgba(245, 158, 11, 0.28);
 
   --status-danger-fg: #be123c;
-  --status-danger-solid: #f43f5e;
-  --status-danger-soft: rgba(244, 63, 94, 0.1);
-  --status-danger-border: rgba(244, 63, 94, 0.25);
+  --status-danger-solid: #e11d48;
+  --status-danger-soft: rgba(225, 29, 72, 0.1);
+  --status-danger-border: rgba(225, 29, 72, 0.25);
 
   --status-info-fg: #0369a1;
   --status-info-solid: #0ea5e9;
@@ -103,17 +105,19 @@
   --border-hairline: rgba(255, 255, 255, 0.075);
   --border-strong: rgba(255, 255, 255, 0.15);
 
-  /* Foreground / Text */
+  /* Foreground / Text (WCAG 2.1 AA >= 4.5:1 on all dark surfaces including hover) */
   --text-primary: #f4f4f5;
-  --text-secondary: #a1a1aa;
-  --text-muted: #71717a;
+  --text-secondary: #b4b4bd;
+  --text-muted: #93939e;
   --text-inverse: #09090b;
 
-  /* Brand / Accent */
-  --accent: #3b82f6;
-  --accent-hover: #60a5fa;
-  --accent-soft: rgba(59, 130, 246, 0.14);
-  --accent-border: rgba(59, 130, 246, 0.3);
+  /* Brand / Accent (high-contrast #60a5fa text/badges; WCAG AA solid #2563eb for white-text buttons) */
+  --accent: #60a5fa;
+  --accent-hover: #93c5fd;
+  --accent-soft: rgba(59, 130, 246, 0.15);
+  --accent-border: rgba(96, 165, 250, 0.34);
+  --btn-accent-bg: #2563eb;
+  --btn-accent-hover: #1d4ed8;
 
   /* Primary Action */
   --btn-primary-bg: #f4f4f5;
@@ -132,9 +136,9 @@
   --status-warning-border: rgba(245, 158, 11, 0.28);
 
   --status-danger-fg: #fb7185;
-  --status-danger-solid: #f43f5e;
-  --status-danger-soft: rgba(244, 63, 94, 0.15);
-  --status-danger-border: rgba(244, 63, 94, 0.28);
+  --status-danger-solid: #e11d48;
+  --status-danger-soft: rgba(225, 29, 72, 0.16);
+  --status-danger-border: rgba(251, 113, 133, 0.32);
 
   --status-info-fg: #38bdf8;
   --status-info-solid: #0ea5e9;
@@ -182,6 +186,8 @@
   --color-accent-hover: var(--accent-hover);
   --color-accent-soft: var(--accent-soft);
   --color-accent-border: var(--accent-border);
+  --color-btn-accent: var(--btn-accent-bg);
+  --color-btn-accent-hover: var(--btn-accent-hover);
   --color-action: var(--btn-primary-bg);
   --color-action-hover: var(--btn-primary-hover);
   --color-action-fg: var(--btn-primary-text);
@@ -274,4 +280,14 @@
 }
 @utility z-toast {
   z-index: var(--z-toast);
+}
+
+/* Honor OS prefers-reduced-motion across CSS transitions */
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --duration-instant: 0.01ms;
+    --duration-fast: 0.01ms;
+    --duration-normal: 0.01ms;
+    --duration-slow: 0.01ms;
+  }
 }

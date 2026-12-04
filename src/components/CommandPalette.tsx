@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useEffect, useId, useMemo, useRef, useState } from "react";
 import {
   AlertOctagon,
   BarChart3,
@@ -21,7 +21,13 @@ import {
   X,
 } from "lucide-react";
 import { PriorityBadge, StatusPill } from "@/components/domain";
-import { IconButton, ScaleDialog, Text } from "@/design-system";
+import {
+  IconButton,
+  registerOverlay,
+  ScaleDialog,
+  Text,
+  useOverlayFocusTrap,
+} from "@/design-system";
 import type { ActiveTab, ProjectSummary, ProjectWorkspaceData } from "@/shared/types/orbit";
 import { cn } from "@/shared/utils";
 
@@ -92,7 +98,24 @@ export function CommandPalette({
   const [query, setQuery] = useState("");
   const [activeIndex, setActiveIndex] = useState(0);
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const panelRef = useRef<HTMLDivElement | null>(null);
   const itemRefs = useRef<(HTMLButtonElement | null)[]>([]);
+  const listboxId = useId();
+  const onCloseRef = useRef(onClose);
+  useEffect(() => {
+    onCloseRef.current = onClose;
+  }, [onClose]);
+
+  useOverlayFocusTrap(open, panelRef);
+
+  useEffect(() => {
+    if (!open) return;
+    return registerOverlay({
+      id: `command-palette-${listboxId}`,
+      onEscape: () => onCloseRef.current(),
+      lockScroll: true,
+    });
+  }, [open, listboxId]);
 
   useEffect(() => {
     if (open) {
@@ -247,35 +270,24 @@ export function CommandPalette({
   }, [query, open]);
 
   useEffect(() => {
-    if (!open) return;
-    const onWindowKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        e.preventDefault();
-        e.stopPropagation();
-        e.stopImmediatePropagation();
-        onClose();
-      }
-    };
-    window.addEventListener("keydown", onWindowKeyDown, { capture: true });
-    return () => window.removeEventListener("keydown", onWindowKeyDown, { capture: true });
-  }, [open, onClose]);
+    if (items.length === 0) {
+      if (activeIndex !== 0) setActiveIndex(0);
+    } else if (activeIndex >= items.length) {
+      setActiveIndex(items.length - 1);
+    }
+  }, [items.length, activeIndex]);
+
+  const safeActiveIndex = items.length === 0 ? -1 : Math.min(activeIndex, items.length - 1);
 
   useEffect(() => {
-    if (!open) return;
-    const el = itemRefs.current[activeIndex];
+    if (!open || safeActiveIndex < 0) return;
+    const el = itemRefs.current[safeActiveIndex];
     if (el) {
       el.scrollIntoView({ block: "nearest" });
     }
-  }, [activeIndex, open]);
+  }, [safeActiveIndex, open]);
 
   function handleKeyDown(e: React.KeyboardEvent) {
-    if (e.key === "Escape") {
-      e.preventDefault();
-      e.stopPropagation();
-      e.nativeEvent.stopImmediatePropagation();
-      onClose();
-      return;
-    }
     if (e.key === "ArrowDown") {
       e.preventDefault();
       setActiveIndex((prev) => (items.length === 0 ? 0 : (prev + 1) % items.length));
@@ -288,9 +300,9 @@ export function CommandPalette({
       );
       return;
     }
-    if (e.key === "Enter" && items[activeIndex]) {
+    if (e.key === "Enter" && safeActiveIndex >= 0 && items[safeActiveIndex]) {
       e.preventDefault();
-      items[activeIndex].onSelect();
+      items[safeActiveIndex].onSelect();
     }
   }
 
@@ -313,14 +325,24 @@ export function CommandPalette({
       onBackdropClick={onClose}
       zIndexClass="z-command"
       align="top"
+      panelRef={panelRef}
+      ariaLabel="全局命令面板"
       panelClassName="flex max-h-[68vh] w-full max-w-xl flex-col overflow-hidden rounded-modal bg-elevated shadow-ds-modal"
     >
       <div onKeyDown={handleKeyDown} className="flex max-h-[68vh] flex-col">
         {/* Search Input */}
         <div className="flex items-center gap-2.5 border-b border-hairline px-4 py-3.5">
-          <Search className="h-4 w-4 shrink-0 text-fg-muted" />
+          <Search className="h-4 w-4 shrink-0 text-fg-muted" aria-hidden="true" />
           <input
             ref={inputRef}
+            role="combobox"
+            aria-expanded={open}
+            aria-controls={listboxId}
+            aria-autocomplete="list"
+            aria-label="搜索任务、视图、项目或指令"
+            aria-activedescendant={
+              safeActiveIndex >= 0 ? `${listboxId}-opt-${items[safeActiveIndex].id}` : undefined
+            }
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder="搜索任务编号（如 CORE-8）、切换视图、项目或输入指令..."
@@ -337,23 +359,31 @@ export function CommandPalette({
         </div>
 
         {/* Results */}
-        <div className="flex-1 overflow-y-auto p-2">
+        <div
+          id={listboxId}
+          role="listbox"
+          aria-label="命令面板结果"
+          className="flex-1 overflow-y-auto p-2"
+        >
           {grouped.length === 0 ? (
             <div className="py-12 text-center text-caption text-fg-muted">
               没有找到匹配「{query}」的任务或指令
             </div>
           ) : (
             grouped.map((section) => (
-              <div key={section.group} className="mb-2 last:mb-0">
+              <div key={section.group} role="group" aria-label={GROUP_LABELS[section.group]} className="mb-2 last:mb-0">
                 <div className="px-2.5 py-1.5 text-micro font-semibold uppercase tracking-wider text-fg-muted">
                   {GROUP_LABELS[section.group]}
                 </div>
                 <div className="space-y-0.5">
                   {section.entries.map(({ item, flatIndex }) => {
-                    const selected = flatIndex === activeIndex;
+                    const selected = flatIndex === safeActiveIndex;
                     return (
                       <button
                         key={item.id}
+                        id={`${listboxId}-opt-${item.id}`}
+                        role="option"
+                        aria-selected={selected}
                         type="button"
                         ref={(el) => {
                           itemRefs.current[flatIndex] = el;
@@ -407,7 +437,7 @@ export function CommandPalette({
             <span>Enter 执行</span>
             <span>Esc 关闭</span>
           </div>
-          <span>工作台按 C 快速新建任务</span>
+          {canWrite && <span>工作台按 C 快速新建任务</span>}
         </div>
       </div>
     </ScaleDialog>
