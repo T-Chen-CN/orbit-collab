@@ -1,14 +1,22 @@
 import crypto from "crypto";
-import { assertProjectAccess, assertScope } from "@/server/auth/permissions";
+import {
+  assertProjectAccess,
+  assertScope,
+  assertTaskWriteAccess,
+} from "@/server/auth/permissions";
 import { ActorContext, AppError, PermissionError } from "@/server/auth/types";
 import { prisma } from "@/server/prisma";
 import type {
+  GitEventItem,
+  GitEventKind,
   GitHubRepoSyncResult,
   GitIntegrationPayload,
+  GitProvider,
   ProjectGitHubRepoItem,
   ProjectGitHubWebhookStatus,
+  TaskGitLinkItem,
 } from "@/shared/types/orbit";
-import { emitRealtime } from "./activity.service";
+import { emitRealtime, writeActivityLog } from "./activity.service";
 import {
   assertHumanAdminForGitHub,
   deleteGitHubRepoWebhook,
@@ -20,23 +28,45 @@ import {
   upsertGitHubRepoWebhook,
 } from "./github-oauth.service";
 
-export type GitProvider = "GITHUB";
-export type GitEventAction = "COMMIT" | "PR_OPEN" | "PR_MERGE" | "PR_CLOSE" | "PR_SYNC";
+export const GIT_EVENT_KINDS: readonly GitEventKind[] = [
+  "COMMIT",
+  "PR",
+  "BRANCH",
+  "TAG",
+  "RELEASE",
+  "MERGE",
+  "REVERT",
+  "OTHER",
+] as const;
+
+const COMMIT_LIKE_KINDS = new Set<GitEventKind>(["COMMIT", "MERGE", "REVERT"]);
+const GIT_EVENT_KIND_SET = new Set<string>(GIT_EVENT_KINDS);
 
 export interface NormalizedGitEvent {
   provider: GitProvider;
   repoFullName: string;
-  kind: "COMMIT" | "PR";
-  eventAction: GitEventAction;
+  kind: GitEventKind;
   ref: string;
   title: string;
   url: string;
   state: string;
   author: string;
-  textToScan: string;
+  occurredAt: Date | null;
+  metadata?: Record<string, unknown> | null;
 }
 
-const MAX_COMMITS_PER_WEBHOOK = 50;
+export interface ManualGitEventInput {
+  provider?: GitProvider;
+  repoFullName?: string;
+  kind?: string;
+  ref?: string;
+  title?: string;
+  url?: string;
+  state?: string;
+  author?: string;
+  occurredAt?: string | null;
+  metadata?: Record<string, unknown> | null;
+}
 
 function safeEqualString(a: string, b: string): boolean {
   const bufA = Buffer.from(a);
@@ -58,19 +88,195 @@ export function sanitizeHttpUrl(raw: unknown): string {
   }
 }
 
-/**
- * Extracts unique uppercase task keys matching a project prefix (e.g., CORE-8, #CORE-12, [core-15]).
- */
-export function extractTaskKeys(text: string, projectKey: string): string[] {
-  if (!text || !projectKey) return [];
-  const escaped = projectKey.toUpperCase().replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const regex = new RegExp(`(?<![A-Z0-9])(${escaped}-\\d+)(?!\\d)`, "gi");
-  const found = new Set<string>();
-  let m: RegExpExecArray | null;
-  while ((m = regex.exec(text)) !== null) {
-    found.add(m[1].toUpperCase());
+export function parseDateSafe(raw: unknown): Date | null {
+  if (!raw) return null;
+  if (raw instanceof Date) {
+    return Number.isNaN(raw.getTime()) ? null : raw;
   }
-  return Array.from(found);
+  if (typeof raw === "string" || typeof raw === "number") {
+    const d = new Date(raw);
+    return Number.isNaN(d.getTime()) ? null : d;
+  }
+  return null;
+}
+
+export function parseMetadataJson(raw: string | null | undefined): Record<string, unknown> | null {
+  if (!raw) return null;
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      return parsed as Record<string, unknown>;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export function normalizeGitKind(raw?: string | null, fallback: GitEventKind = "COMMIT"): GitEventKind {
+  if (!raw || !raw.trim()) return fallback;
+  const upper = raw.trim().toUpperCase();
+  if (upper === "PULL_REQUEST" || upper === "MR" || upper === "MERGE_REQUEST") return "PR";
+  if (GIT_EVENT_KIND_SET.has(upper)) {
+    return upper as GitEventKind;
+  }
+  throw new AppError(
+    `不支持的 Git 动作类型「${raw}」，可选值：${GIT_EVENT_KINDS.join(", ")}。`,
+    400,
+    "INVALID_GIT_KIND"
+  );
+}
+
+export function classifyCommitKind(message: string, parentCount?: number): "COMMIT" | "MERGE" | "REVERT" {
+  const firstLine = (message || "").trim().split("\n")[0] ?? "";
+  if (/^revert\b/i.test(firstLine)) return "REVERT";
+  if (
+    (typeof parentCount === "number" && parentCount > 1) ||
+    /^merge\s+(pull request|branch|remote-tracking branch|tag)\b/i.test(firstLine)
+  ) {
+    return "MERGE";
+  }
+  return "COMMIT";
+}
+
+export function normalizeGitRef(kind: GitEventKind, rawRef: string): { ref: string; fullSha?: string } {
+  const trimmed = rawRef.trim();
+  if (!trimmed) {
+    throw new AppError("Git 动作引用标识（ref / SHA / PR 号 / 分支名）不能为空。", 400, "INVALID_GIT_REF");
+  }
+
+  if (COMMIT_LIKE_KINDS.has(kind)) {
+    if (/^[0-9a-f]{7,40}$/i.test(trimmed)) {
+      const lower = trimmed.toLowerCase();
+      return {
+        ref: lower.slice(0, 7),
+        fullSha: lower.length > 7 ? lower : undefined,
+      };
+    }
+    return { ref: trimmed.slice(0, 120) };
+  }
+
+  if (kind === "PR") {
+    const numMatch = /^(?:pr\s*#?|#)?(\d+)$/i.exec(trimmed);
+    if (numMatch) {
+      return { ref: `PR #${numMatch[1]}` };
+    }
+    return { ref: trimmed.slice(0, 120) };
+  }
+
+  if (kind === "BRANCH") {
+    return { ref: trimmed.replace(/^refs\/heads\//, "").slice(0, 160) };
+  }
+
+  if (kind === "TAG") {
+    return { ref: trimmed.replace(/^refs\/tags\//, "").slice(0, 160) };
+  }
+
+  return { ref: trimmed.slice(0, 160) };
+}
+
+export function parseGitHubEventUrl(rawUrl: string): {
+  repoFullName?: string;
+  kind?: GitEventKind;
+  ref?: string;
+  fullSha?: string;
+} {
+  const safe = sanitizeHttpUrl(rawUrl);
+  if (!safe) return {};
+  try {
+    const parsed = new URL(safe);
+    if (parsed.hostname.toLowerCase() !== "github.com") return {};
+    const segments = parsed.pathname.split("/").filter(Boolean);
+    if (segments.length < 4) return {};
+    const owner = segments[0];
+    const repo = segments[1];
+    const repoFullName = `${owner}/${repo}`;
+    const section = segments[2].toLowerCase();
+
+    if (section === "commit" && segments[3]) {
+      const sha = segments[3];
+      return {
+        repoFullName,
+        kind: "COMMIT",
+        ref: /^[0-9a-f]{7,40}$/i.test(sha) ? sha.toLowerCase().slice(0, 7) : sha,
+        fullSha: /^[0-9a-f]{8,40}$/i.test(sha) ? sha.toLowerCase() : undefined,
+      };
+    }
+    if (section === "pull" && segments[3] && /^\d+$/.test(segments[3])) {
+      return {
+        repoFullName,
+        kind: "PR",
+        ref: `PR #${segments[3]}`,
+      };
+    }
+    if (section === "tree" && segments[3]) {
+      return {
+        repoFullName,
+        kind: "BRANCH",
+        ref: decodeURIComponent(segments.slice(3).join("/")),
+      };
+    }
+    if (section === "releases" && segments[3]?.toLowerCase() === "tag" && segments[4]) {
+      return {
+        repoFullName,
+        kind: "RELEASE",
+        ref: decodeURIComponent(segments.slice(4).join("/")),
+      };
+    }
+    return { repoFullName };
+  } catch {
+    return {};
+  }
+}
+
+export function inferGitHubEventUrl(
+  repoFullName: string,
+  kind: GitEventKind,
+  ref: string,
+  fullSha?: string
+): string {
+  const trimmedRepo = repoFullName.trim();
+  if (!/^[a-zA-Z0-9][a-zA-Z0-9-]{0,38}\/[a-zA-Z0-9._-]{1,100}$/.test(trimmedRepo)) {
+    return "";
+  }
+  const base = `https://github.com/${trimmedRepo}`;
+  if (COMMIT_LIKE_KINDS.has(kind)) {
+    const target = fullSha || ref;
+    if (/^[0-9a-f]{7,40}$/i.test(target)) {
+      return `${base}/commit/${encodeURIComponent(target)}`;
+    }
+    return "";
+  }
+  if (kind === "PR") {
+    const m = /^PR #(\d+)$/i.exec(ref);
+    return m ? `${base}/pull/${m[1]}` : "";
+  }
+  if (kind === "BRANCH") {
+    return `${base}/tree/${encodeURIComponent(ref)}`;
+  }
+  if (kind === "TAG" || kind === "RELEASE") {
+    return `${base}/releases/tag/${encodeURIComponent(ref)}`;
+  }
+  return "";
+}
+
+function defaultStateForKind(kind: GitEventKind): string {
+  switch (kind) {
+    case "COMMIT":
+    case "MERGE":
+    case "REVERT":
+      return "COMMITTED";
+    case "PR":
+      return "OPEN";
+    case "BRANCH":
+      return "ACTIVE";
+    case "TAG":
+      return "CREATED";
+    case "RELEASE":
+      return "PUBLISHED";
+    default:
+      return "RECORDED";
+  }
 }
 
 export function computeGitHubSignature(rawBody: string, secret: string): string {
@@ -102,10 +308,22 @@ function extractRepoFullName(body: Record<string, unknown>): string {
   return fullName.slice(0, 150);
 }
 
+function extractSenderLogin(body: Record<string, unknown>): string {
+  const sender =
+    body.sender && typeof body.sender === "object"
+      ? (body.sender as Record<string, unknown>)
+      : undefined;
+  const pusher =
+    body.pusher && typeof body.pusher === "object"
+      ? (body.pusher as Record<string, unknown>)
+      : undefined;
+  return String(sender?.login ?? pusher?.name ?? "Developer").slice(0, 100);
+}
+
 /**
- * Normalizes GitHub push & pull_request webhook payloads into a uniform list of Git events.
- * Only genuine open/reopen/ready_for_review actions map to PR_OPEN; metadata edits/labels/drafts
- * map to PR_SYNC so they never regress workflow status.
+ * Parses ALL GitHub webhook events (push commits, pull_request, create/delete branch & tag, release)
+ * into full NormalizedGitEvent records — with zero regex filtering, zero commit count caps,
+ * and zero task status transitions.
  */
 export function parseGitWebhookEvents(
   headers: Headers,
@@ -121,43 +339,85 @@ export function parseGitWebhookEvents(
   }
 
   const repoFullName = extractRepoFullName(body);
+  const senderLogin = extractSenderLogin(body);
   const events: NormalizedGitEvent[] = [];
 
-  // 1. GitHub Push / Commit events
+  // 1. Push events -> capture EVERY commit in full (no 50-item cap)
   const isPush = ghEvent === "push" || (!ghEvent && Array.isArray(body.commits));
-  if (isPush && Array.isArray(body.commits)) {
-    const branchRef = typeof body.ref === "string" ? body.ref.replace(/^refs\/heads\//, "") : "";
-    const boundedCommits = body.commits.slice(0, MAX_COMMITS_PER_WEBHOOK);
-    for (const item of boundedCommits) {
+  if (isPush) {
+    const rawRef = typeof body.ref === "string" ? body.ref : "";
+    const branchRef = rawRef.replace(/^refs\/heads\//, "");
+    const rawCommits = Array.isArray(body.commits) ? body.commits : [];
+
+    for (const item of rawCommits) {
       if (!item || typeof item !== "object" || Array.isArray(item)) continue;
       const raw = item as Record<string, unknown>;
-      const sha = String(raw.id ?? raw.sha ?? "").slice(0, 7) || "commit";
+      const fullShaRaw = String(raw.id ?? raw.sha ?? "").trim();
+      const shortSha = fullShaRaw ? fullShaRaw.toLowerCase().slice(0, 7) : "commit";
       const message = String(raw.message ?? "").trim();
-      const firstLine = message.split("\n")[0] || sha;
+      const firstLine = message.split("\n")[0] || shortSha;
       const authorObj =
         raw.author && typeof raw.author === "object"
           ? (raw.author as Record<string, unknown>)
           : undefined;
-      const author = String(
-        authorObj?.username ?? authorObj?.name ?? "Developer"
-      ).slice(0, 100);
+      const author = String(authorObj?.username ?? authorObj?.name ?? senderLogin).slice(0, 100);
+      const kind = classifyCommitKind(message);
+      const url =
+        sanitizeHttpUrl(raw.url) ||
+        inferGitHubEventUrl(repoFullName, kind, shortSha, fullShaRaw || undefined);
+
       events.push({
         provider: "GITHUB",
         repoFullName,
-        kind: "COMMIT",
-        eventAction: "COMMIT",
-        ref: sha,
-        title: firstLine.slice(0, 180),
-        url: sanitizeHttpUrl(raw.url),
+        kind,
+        ref: shortSha,
+        title: firstLine.slice(0, 240),
+        url,
         state: "PUSHED",
         author,
-        textToScan: `${branchRef} ${message}`,
+        occurredAt: parseDateSafe(raw.timestamp) ?? new Date(),
+        metadata: {
+          ...(fullShaRaw ? { fullSha: fullShaRaw } : {}),
+          ...(branchRef ? { branch: branchRef } : {}),
+        },
       });
     }
+
+    // If a push event had no commits but created/deleted a branch ref, record that branch action too
+    if (rawCommits.length === 0 && rawRef.startsWith("refs/heads/") && branchRef) {
+      if (body.deleted === true) {
+        events.push({
+          provider: "GITHUB",
+          repoFullName,
+          kind: "BRANCH",
+          ref: branchRef.slice(0, 160),
+          title: `删除分支 ${branchRef}`.slice(0, 240),
+          url: inferGitHubEventUrl(repoFullName, "BRANCH", branchRef),
+          state: "DELETED",
+          author: senderLogin,
+          occurredAt: new Date(),
+          metadata: { action: "deleted" },
+        });
+      } else if (body.created === true) {
+        events.push({
+          provider: "GITHUB",
+          repoFullName,
+          kind: "BRANCH",
+          ref: branchRef.slice(0, 160),
+          title: `创建分支 ${branchRef}`.slice(0, 240),
+          url: inferGitHubEventUrl(repoFullName, "BRANCH", branchRef),
+          state: "ACTIVE",
+          author: senderLogin,
+          occurredAt: new Date(),
+          metadata: { action: "created" },
+        });
+      }
+    }
+
     return events;
   }
 
-  // 2. GitHub Pull Request events
+  // 2. Pull Request events
   if (
     ghEvent === "pull_request" ||
     (!ghEvent && body.pull_request && typeof body.pull_request === "object")
@@ -169,44 +429,116 @@ export function parseGitWebhookEvents(
     const prRawState = String(pr.state ?? "open").toUpperCase();
     const num = pr.number ? `PR #${pr.number}` : "PR";
     const title = String(pr.title ?? num);
-    const prBody = String(pr.body ?? "");
     const headRef = String(
-      pr.head && typeof pr.head === "object"
-        ? (pr.head as Record<string, unknown>).ref ?? ""
-        : ""
+      pr.head && typeof pr.head === "object" ? (pr.head as Record<string, unknown>).ref ?? "" : ""
+    );
+    const baseRef = String(
+      pr.base && typeof pr.base === "object" ? (pr.base as Record<string, unknown>).ref ?? "" : ""
     );
     const userObj =
       pr.user && typeof pr.user === "object" ? (pr.user as Record<string, unknown>) : undefined;
 
-    let eventAction: GitEventAction = "PR_SYNC";
-    let state = merged ? "MERGED" : prRawState === "CLOSED" ? "CLOSED" : isDraft ? "DRAFT" : "OPEN";
-
-    if (action === "closed" && merged) {
-      eventAction = "PR_MERGE";
-      state = "MERGED";
-    } else if (action === "closed") {
-      eventAction = "PR_CLOSE";
-      state = "CLOSED";
-    } else if (
-      (action === "opened" && !isDraft) ||
-      action === "reopened" ||
-      action === "ready_for_review"
-    ) {
-      eventAction = "PR_OPEN";
-      state = "OPEN";
-    }
+    const state = merged
+      ? "MERGED"
+      : prRawState === "CLOSED" || action === "closed"
+        ? "CLOSED"
+        : isDraft
+          ? "DRAFT"
+          : "OPEN";
 
     events.push({
       provider: "GITHUB",
       repoFullName,
       kind: "PR",
-      eventAction,
       ref: num,
-      title: title.slice(0, 180),
+      title: title.slice(0, 240),
       url: sanitizeHttpUrl(pr.html_url),
       state,
-      author: String(userObj?.login ?? userObj?.name ?? "Developer").slice(0, 100),
-      textToScan: `${headRef} ${title} ${prBody}`,
+      author: String(userObj?.login ?? userObj?.name ?? senderLogin).slice(0, 100),
+      occurredAt:
+        parseDateSafe(pr.merged_at) ??
+        parseDateSafe(pr.updated_at) ??
+        parseDateSafe(pr.created_at) ??
+        new Date(),
+      metadata: {
+        ...(typeof pr.number === "number" ? { number: pr.number } : {}),
+        ...(headRef ? { headRef } : {}),
+        ...(baseRef ? { baseRef } : {}),
+        ...(action ? { action } : {}),
+        draft: isDraft,
+        merged,
+      },
+    });
+    return events;
+  }
+
+  // 3. Branch / Tag create & delete events
+  if (ghEvent === "create" || ghEvent === "delete") {
+    const refType = String(body.ref_type ?? "").toLowerCase();
+    const refName = String(body.ref ?? "").trim();
+    if (refName && (refType === "branch" || refType === "tag")) {
+      const kind: GitEventKind = refType === "branch" ? "BRANCH" : "TAG";
+      const isDelete = ghEvent === "delete";
+      const state = isDelete ? "DELETED" : kind === "BRANCH" ? "ACTIVE" : "CREATED";
+      const actionText = isDelete ? "删除" : "创建";
+      const typeLabel = kind === "BRANCH" ? "分支" : "标签";
+
+      events.push({
+        provider: "GITHUB",
+        repoFullName,
+        kind,
+        ref: refName.slice(0, 160),
+        title: `${actionText}${typeLabel} ${refName}`.slice(0, 240),
+        url: isDelete ? "" : inferGitHubEventUrl(repoFullName, kind, refName),
+        state,
+        author: senderLogin,
+        occurredAt: new Date(),
+        metadata: { action: ghEvent, refType },
+      });
+    }
+    return events;
+  }
+
+  // 4. Release events
+  if (ghEvent === "release" && body.release && typeof body.release === "object") {
+    const rel = body.release as Record<string, unknown>;
+    const action = String(body.action ?? "").toLowerCase();
+    const tagName = String(rel.tag_name ?? "").trim();
+    const ref = (tagName || `release-${String(rel.id ?? "item")}`).slice(0, 160);
+    const title = String(rel.name || tagName || ref).trim().slice(0, 240);
+    const isDraft = Boolean(rel.draft);
+    const isPre = Boolean(rel.prerelease);
+    const state =
+      action === "deleted"
+        ? "DELETED"
+        : isDraft
+          ? "DRAFT"
+          : isPre
+            ? "PRERELEASE"
+            : "PUBLISHED";
+    const relAuthor =
+      rel.author && typeof rel.author === "object"
+        ? (rel.author as Record<string, unknown>)
+        : undefined;
+
+    events.push({
+      provider: "GITHUB",
+      repoFullName,
+      kind: "RELEASE",
+      ref,
+      title,
+      url: sanitizeHttpUrl(rel.html_url) || inferGitHubEventUrl(repoFullName, "RELEASE", ref),
+      state,
+      author: String(relAuthor?.login ?? senderLogin).slice(0, 100),
+      occurredAt:
+        parseDateSafe(rel.published_at) ?? parseDateSafe(rel.created_at) ?? new Date(),
+      metadata: {
+        ...(typeof rel.id === "number" ? { releaseId: rel.id } : {}),
+        ...(tagName ? { tagName } : {}),
+        ...(action ? { action } : {}),
+        draft: isDraft,
+        prerelease: isPre,
+      },
     });
   }
 
@@ -247,18 +579,102 @@ function formatBoundRepo(r: {
   };
 }
 
+function formatGitEventItem(ev: {
+  id: string;
+  projectId: string;
+  provider: string;
+  repoFullName: string;
+  kind: string;
+  ref: string;
+  title: string;
+  url: string;
+  state: string;
+  author: string;
+  occurredAt: Date;
+  createdAt: Date;
+  updatedAt: Date;
+  metadataJson: string | null;
+  taskLinks: {
+    createdAt: Date;
+    actorType: string;
+    task: {
+      id: string;
+      key: string;
+      title: string;
+      status: { name: string; color: string; category?: string };
+    };
+  }[];
+}): GitEventItem {
+  const tasks = ev.taskLinks.map((tl) => ({
+    id: tl.task.id,
+    key: tl.task.key,
+    title: tl.task.title,
+    status: tl.task.status,
+    linkedAt: tl.createdAt.toISOString(),
+    actorType: (tl.actorType === "AGENT" ? "AGENT" : "HUMAN") as "HUMAN" | "AGENT",
+  }));
+
+  return {
+    id: ev.id,
+    projectId: ev.projectId,
+    provider: (ev.provider === "GIT" ? "GIT" : "GITHUB") as GitProvider,
+    repoFullName: ev.repoFullName,
+    kind: (GIT_EVENT_KIND_SET.has(ev.kind) ? ev.kind : "OTHER") as GitEventKind,
+    ref: ev.ref,
+    title: ev.title,
+    url: ev.url,
+    state: ev.state,
+    author: ev.author,
+    occurredAt: ev.occurredAt.toISOString(),
+    createdAt: ev.createdAt.toISOString(),
+    updatedAt: ev.updatedAt.toISOString(),
+    metadata: parseMetadataJson(ev.metadataJson),
+    isUnlinked: tasks.length === 0,
+    tasks,
+  };
+}
+
+export function formatTaskGitLinkItem(tl: {
+  id: string;
+  createdAt: Date;
+  actorType: string;
+  linkedByUser?: { id: string; name: string } | null;
+  gitEvent: {
+    id: string;
+    provider: string;
+    repoFullName: string;
+    kind: string;
+    ref: string;
+    title: string;
+    url: string;
+    state: string;
+    author: string;
+    occurredAt: Date;
+    metadataJson: string | null;
+  };
+}): TaskGitLinkItem {
+  return {
+    id: tl.id,
+    gitEventId: tl.gitEvent.id,
+    provider: (tl.gitEvent.provider === "GIT" ? "GIT" : "GITHUB") as GitProvider,
+    repoFullName: tl.gitEvent.repoFullName,
+    kind: (GIT_EVENT_KIND_SET.has(tl.gitEvent.kind) ? tl.gitEvent.kind : "OTHER") as GitEventKind,
+    ref: tl.gitEvent.ref,
+    title: tl.gitEvent.title,
+    url: tl.gitEvent.url,
+    state: tl.gitEvent.state,
+    author: tl.gitEvent.author,
+    occurredAt: tl.gitEvent.occurredAt.toISOString(),
+    createdAt: tl.createdAt.toISOString(),
+    actorType: (tl.actorType === "AGENT" ? "AGENT" : "HUMAN") as "HUMAN" | "AGENT",
+    linkedBy: tl.linkedByUser ? { id: tl.linkedByUser.id, name: tl.linkedByUser.name } : null,
+    metadata: parseMetadataJson(tl.gitEvent.metadataJson),
+  };
+}
+
 async function ensureProjectGitConfigForWrite(projectId: string) {
   const existing = await prisma.gitWebhookConfig.findUnique({ where: { projectId } });
   if (existing) return existing;
-
-  const statuses = await prisma.workflowStatus.findMany({
-    where: { projectId },
-    orderBy: { position: "asc" },
-  });
-  const inProg = statuses.find((s) => s.category === "IN_PROGRESS")?.id ?? null;
-  const reviews = statuses.filter((s) => s.category === "REVIEW");
-  const prOpen = reviews[0]?.id ?? inProg;
-  const prMerge = reviews[1]?.id ?? statuses.find((s) => s.category === "DONE")?.id ?? null;
 
   return prisma.gitWebhookConfig.upsert({
     where: { projectId },
@@ -267,30 +683,33 @@ async function ensureProjectGitConfigForWrite(projectId: string) {
       projectId,
       enabled: true,
       webhookSecret: `orb_wh_${crypto.randomBytes(16).toString("hex")}`,
-      onCommitStatusId: inProg,
-      onPrOpenStatusId: prOpen,
-      onPrMergeStatusId: prMerge,
     },
   });
 }
 
-function normalizeOptionalStatusId(val: string | null | undefined): string | null | undefined {
-  if (val === undefined) return undefined;
-  if (val === null) return null;
-  const trimmed = val.trim();
-  return trimmed ? trimmed : null;
+async function resolveProjectForGit(actor: ActorContext, projectIdOrKey: string) {
+  const project = await prisma.project.findFirst({
+    where: {
+      OR: [{ id: projectIdOrKey }, { key: projectIdOrKey.toUpperCase() }],
+      ...(actor.allowedProjectIds ? { id: { in: actor.allowedProjectIds } } : {}),
+    },
+    select: { id: true, key: true, name: true },
+  });
+  if (!project) throw new AppError("项目不存在或无权访问。", 404, "PROJECT_NOT_FOUND");
+  assertProjectAccess(actor, project.id);
+  return project;
 }
 
 /**
- * Pure read-only view of a project's GitHub integration state, bound repos, webhook rules, and recent links.
- * Never mutates the database on GET. Masks `webhookSecret` unless caller is Web-UI HUMAN ADMIN (Policy 1A).
+ * Pure read-only view of a project's GitHub integration state, bound repos, webhook config,
+ * and ALL Git events (never truncated) with explicit unlinked summary counts.
  */
 export async function getProjectGitIntegration(
   actor: ActorContext,
   projectId: string,
   origin: string
 ): Promise<GitIntegrationPayload> {
-  assertScope(actor, "read", "查看 GitHub 联动配置");
+  assertScope(actor, "read", "查看代码仓与 Git 动作动态");
   assertProjectAccess(actor, projectId);
 
   const [project, github] = await Promise.all([
@@ -300,7 +719,6 @@ export async function getProjectGitIntegration(
         ...(actor.allowedProjectIds ? { id: { in: actor.allowedProjectIds } } : {}),
       },
       include: {
-        statuses: { orderBy: { position: "asc" } },
         gitConfig: true,
         githubRepos: { orderBy: { createdAt: "asc" } },
       },
@@ -311,23 +729,31 @@ export async function getProjectGitIntegration(
   if (!project) throw new AppError("项目不存在或无权访问。", 404, "PROJECT_NOT_FOUND");
 
   const config = project.gitConfig;
-  const recentLinks = await prisma.gitLink.findMany({
-    where: { task: { projectId: project.id } },
-    orderBy: { createdAt: "desc" },
-    take: 30,
+  const allEvents = await prisma.gitEvent.findMany({
+    where: { projectId: project.id },
+    orderBy: [{ occurredAt: "desc" }, { createdAt: "desc" }],
     include: {
-      task: {
-        select: {
-          id: true,
-          key: true,
-          title: true,
-          status: { select: { name: true, color: true } },
+      taskLinks: {
+        orderBy: { createdAt: "asc" },
+        include: {
+          task: {
+            select: {
+              id: true,
+              key: true,
+              title: true,
+              status: { select: { name: true, color: true, category: true } },
+            },
+          },
         },
       },
     },
   });
 
+  const events = allEvents.map(formatGitEventItem);
+  const unlinkedEvents = events.filter((e) => e.isUnlinked).length;
+  const linkedEvents = events.length - unlinkedEvents;
   const canSeeSecret = actor.role === "ADMIN" && actor.actorType === "HUMAN";
+
   return {
     projectKey: project.key,
     webhookUrl: `${origin}/api/webhooks/git/${project.key}`,
@@ -340,60 +766,127 @@ export async function getProjectGitIntegration(
           configured: true,
           webhookSecret: canSeeSecret ? config.webhookSecret : "••••••••••••••••••••••••",
           secretVisible: canSeeSecret,
-          onCommitStatusId: config.onCommitStatusId,
-          onPrOpenStatusId: config.onPrOpenStatusId,
-          onPrMergeStatusId: config.onPrMergeStatusId,
         }
       : {
           enabled: false,
           configured: false,
           webhookSecret: canSeeSecret ? "" : "••••••••••••••••••••••••",
           secretVisible: canSeeSecret,
-          onCommitStatusId: null,
-          onPrOpenStatusId: null,
-          onPrMergeStatusId: null,
         },
-    statuses: project.statuses.map((s) => ({
-      id: s.id,
-      name: s.name,
-      category: s.category,
-      color: s.color,
-    })),
-    recentLinks: recentLinks.map((l) => ({
-      id: l.id,
-      provider: "GITHUB" as const,
-      repoFullName: l.repoFullName,
-      kind: l.kind as "COMMIT" | "PR" | "BRANCH",
-      ref: l.ref,
-      title: l.title,
-      url: l.url,
-      state: l.state,
-      author: l.author,
-      task: l.task,
-      createdAt: l.createdAt.toISOString(),
-    })),
+    summary: {
+      totalEvents: events.length,
+      linkedEvents,
+      unlinkedEvents,
+    },
+    events,
+  };
+}
+
+/**
+ * Full (untruncated) query of all Git events in a project with optional filters
+ * (attribution = all | unlinked | linked, kind, repoFullName, task, search).
+ */
+export async function listProjectGitEvents(
+  actor: ActorContext,
+  projectIdOrKey: string,
+  filters?: {
+    attribution?: "all" | "unlinked" | "linked";
+    kind?: string;
+    repoFullName?: string;
+    taskIdOrKey?: string;
+    search?: string;
+  }
+): Promise<{
+  projectKey: string;
+  summary: { totalEvents: number; linkedEvents: number; unlinkedEvents: number };
+  events: GitEventItem[];
+}> {
+  assertScope(actor, "read", "查看项目 Git 动作列表");
+  const project = await resolveProjectForGit(actor, projectIdOrKey);
+
+  const normalizedKind = filters?.kind ? normalizeGitKind(filters.kind) : undefined;
+  const repoFilter = filters?.repoFullName?.trim();
+  const taskFilter = filters?.taskIdOrKey?.trim();
+  const searchFilter = filters?.search?.trim();
+
+  const [allCount, unlinkedCount, rawEvents] = await Promise.all([
+    prisma.gitEvent.count({ where: { projectId: project.id } }),
+    prisma.gitEvent.count({ where: { projectId: project.id, taskLinks: { none: {} } } }),
+    prisma.gitEvent.findMany({
+      where: {
+        projectId: project.id,
+        ...(normalizedKind ? { kind: normalizedKind } : {}),
+        ...(repoFilter ? { repoFullName: { equals: repoFilter, mode: "insensitive" } } : {}),
+        ...(filters?.attribution === "unlinked" ? { taskLinks: { none: {} } } : {}),
+        ...(filters?.attribution === "linked" ? { taskLinks: { some: {} } } : {}),
+        ...(taskFilter
+          ? {
+              taskLinks: {
+                some: {
+                  task: {
+                    OR: [{ id: taskFilter }, { key: taskFilter.toUpperCase() }],
+                  },
+                },
+              },
+            }
+          : {}),
+        ...(searchFilter
+          ? {
+              OR: [
+                { ref: { contains: searchFilter, mode: "insensitive" } },
+                { title: { contains: searchFilter, mode: "insensitive" } },
+                { author: { contains: searchFilter, mode: "insensitive" } },
+                { repoFullName: { contains: searchFilter, mode: "insensitive" } },
+              ],
+            }
+          : {}),
+      },
+      orderBy: [{ occurredAt: "desc" }, { createdAt: "desc" }],
+      include: {
+        taskLinks: {
+          orderBy: { createdAt: "asc" },
+          include: {
+            task: {
+              select: {
+                id: true,
+                key: true,
+                title: true,
+                status: { select: { name: true, color: true, category: true } },
+              },
+            },
+          },
+        },
+      },
+    }),
+  ]);
+
+  return {
+    projectKey: project.key,
+    summary: {
+      totalEvents: allCount,
+      linkedEvents: allCount - unlinkedCount,
+      unlinkedEvents: unlinkedCount,
+    },
+    events: rawEvents.map(formatGitEventItem),
   };
 }
 
 /**
  * Policy 1A:
- * - Admin (Web UI or MCP) can toggle `enabled` and configure status automation rules.
+ * - Admin (Web UI or MCP) can toggle Webhook ingestion `enabled`.
  * - Rotating or reading plaintext `webhookSecret` remains strictly Web-UI HUMAN ADMIN only.
- * - Rotating the secret automatically syncs it to any bound GitHub repository webhooks.
+ * - Rotating the secret automatically syncs it to bound GitHub repository webhooks.
  */
 export async function updateProjectGitConfig(
   actor: ActorContext,
   projectId: string,
   input: {
     enabled?: boolean;
-    onCommitStatusId?: string | null;
-    onPrOpenStatusId?: string | null;
-    onPrMergeStatusId?: string | null;
     rotateSecret?: boolean;
   },
   origin?: string
 ) {
-  assertScope(actor, "admin", "修改 GitHub 代码联动配置");
+  assertScope(actor, "admin", "修改 GitHub Webhook 接收配置");
   assertProjectAccess(actor, projectId);
 
   const isHumanAdmin = actor.role === "ADMIN" && actor.actorType === "HUMAN";
@@ -415,32 +908,11 @@ export async function updateProjectGitConfig(
   if (!project) throw new AppError("项目不存在或无权访问。", 404, "PROJECT_NOT_FOUND");
 
   const existing = await ensureProjectGitConfigForWrite(projectId);
-  const statuses = await prisma.workflowStatus.findMany({
-    where: { projectId },
-    select: { id: true },
-  });
-  const validIds = new Set(statuses.map((s) => s.id));
-
-  const onCommitStatusId = normalizeOptionalStatusId(input.onCommitStatusId);
-  const onPrOpenStatusId = normalizeOptionalStatusId(input.onPrOpenStatusId);
-  const onPrMergeStatusId = normalizeOptionalStatusId(input.onPrMergeStatusId);
-
-  for (const sid of [onCommitStatusId, onPrOpenStatusId, onPrMergeStatusId]) {
-    if (sid && !validIds.has(sid)) {
-      throw new AppError("目标状态列不属于当前项目。", 400, "INVALID_STATUS");
-    }
-  }
 
   const updated = await prisma.gitWebhookConfig.update({
     where: { id: existing.id },
     data: {
       enabled: input.enabled ?? existing.enabled,
-      onCommitStatusId:
-        onCommitStatusId !== undefined ? onCommitStatusId : existing.onCommitStatusId,
-      onPrOpenStatusId:
-        onPrOpenStatusId !== undefined ? onPrOpenStatusId : existing.onPrOpenStatusId,
-      onPrMergeStatusId:
-        onPrMergeStatusId !== undefined ? onPrMergeStatusId : existing.onPrMergeStatusId,
       webhookSecret: input.rotateSecret
         ? `orb_wh_${crypto.randomBytes(16).toString("hex")}`
         : existing.webhookSecret,
@@ -508,9 +980,6 @@ export async function updateProjectGitConfig(
     configured: true,
     webhookSecret: isHumanAdmin ? updated.webhookSecret : "••••••••••••••••••••••••",
     secretVisible: isHumanAdmin,
-    onCommitStatusId: updated.onCommitStatusId,
-    onPrOpenStatusId: updated.onPrOpenStatusId,
-    onPrMergeStatusId: updated.onPrMergeStatusId,
     createdAt: updated.createdAt,
     updatedAt: updated.updatedAt,
     webhookSyncResults,
@@ -582,7 +1051,7 @@ export async function bindProjectGitHubRepo(
   } else {
     webhookStatus = "LOCAL_ONLY";
     webhookError =
-      "当前实例位于本地或内网地址，GitHub 无法回调 Webhook；可直接点击「立即同步」拉取提交与 PR。";
+      "当前实例位于本地或内网地址，GitHub 无法回调 Webhook；可直接点击「立即同步」全量拉取仓库 Git 动态。";
   }
 
   const saved = await prisma.projectGitHubRepo.upsert({
@@ -766,250 +1235,243 @@ export async function repairProjectGitHubRepoWebhook(
   }
 }
 
-interface ApplyEventsParams {
-  project: {
-    id: string;
-    key: string;
-    statuses: { id: string; name: string; category: string }[];
-  };
-  config: {
-    enabled: boolean;
-    onCommitStatusId: string | null;
-    onPrOpenStatusId: string | null;
-    onPrMergeStatusId: string | null;
-  };
+interface IngestEventsParams {
+  projectId: string;
+  projectKey: string;
   events: NormalizedGitEvent[];
   mode: "webhook" | "sync";
   actorForRealtime: ActorContext;
   activitySourceLabel: string;
   actorUserIdForLog: string | null;
   actorTypeForLog: "HUMAN" | "AGENT";
+  repoFullNameForSummary?: string;
 }
 
-async function applyNormalizedGitEventsToProject(params: ApplyEventsParams) {
+/**
+ * Ingests ALL normalized Git events into project-level `GitEvent` records.
+ * - Never matches task keys via regex.
+ * - Never mutates any Task status.
+ * - Deduplicates commit-like kinds (COMMIT/MERGE/REVERT) on the same (repoFullName, ref)
+ *   so MCP-created links and GitHub Webhook/Sync deliveries merge cleanly into one GitEvent.
+ */
+async function ingestNormalizedGitEventsToProject(params: IngestEventsParams) {
   const {
-    project,
-    config,
+    projectId,
+    projectKey,
     events,
     mode,
     actorForRealtime,
     activitySourceLabel,
     actorUserIdForLog,
     actorTypeForLog,
+    repoFullNameForSummary,
   } = params;
 
-  const statusMap = new Map(project.statuses.map((s) => [s.id, s]));
-  const matchedKeys = new Set<string>();
-  const transitions: { taskKey: string; fromStatus: string; toStatus: string }[] = [];
-  let linkedCount = 0;
-  let newLinksCount = 0;
-  const realtimeSummaries: { taskId: string; summary: string }[] = [];
-
-  const eventKeyLists = events.map((ev) => ({
-    ev,
-    keys: extractTaskKeys(ev.textToScan, project.key),
-  }));
-  const allKeys = Array.from(new Set(eventKeyLists.flatMap((x) => x.keys)));
-
-  if (allKeys.length === 0) {
+  if (events.length === 0) {
+    const unlinkedEventsCount = await prisma.gitEvent.count({
+      where: { projectId, taskLinks: { none: {} } },
+    });
     return {
-      matchedKeys: [] as string[],
-      linkedCount: 0,
-      newLinksCount: 0,
-      transitions,
+      totalEventsProcessed: 0,
+      newEventsCount: 0,
+      updatedEventsCount: 0,
+      unlinkedEventsCount,
     };
   }
 
-  await prisma.$transaction(async (tx) => {
-    const initialTasks = await tx.task.findMany({
-      where: { projectId: project.id, key: { in: allKeys } },
-      include: { status: true },
-    });
-    const taskByKey = new Map(initialTasks.map((t) => [t.key, t]));
+  // Deduplicate within the incoming batch itself (last event wins for latest state)
+  const dedupedBatch = new Map<string, NormalizedGitEvent>();
+  for (const ev of events) {
+    const batchKey = COMMIT_LIKE_KINDS.has(ev.kind)
+      ? `${ev.provider}|${ev.repoFullName}|COMMIT_LIKE|${ev.ref}`
+      : `${ev.provider}|${ev.repoFullName}|${ev.kind}|${ev.ref}`;
+    dedupedBatch.set(batchKey, ev);
+  }
+  const uniqueEvents = Array.from(dedupedBatch.values());
 
-    // Preload existing GitLinks for matched tasks to keep active sync idempotent
-    const existingLinksByKey = new Map<string, { state: string; title: string; url: string }>();
-    if (initialTasks.length > 0) {
-      const existingLinks = await tx.gitLink.findMany({
-        where: { taskId: { in: initialTasks.map((t) => t.id) } },
-        select: {
-          taskId: true,
-          provider: true,
-          repoFullName: true,
-          kind: true,
-          ref: true,
-          state: true,
-          title: true,
-          url: true,
-        },
-      });
-      for (const l of existingLinks) {
-        existingLinksByKey.set(
-          `${l.taskId}|${l.provider}|${l.repoFullName}|${l.kind}|${l.ref}`,
-          { state: l.state, title: l.title, url: l.url }
-        );
-      }
-    }
-
-    for (const { ev, keys } of eventKeyLists) {
-      if (keys.length === 0) continue;
-
-      for (const key of keys) {
-        const task = taskByKey.get(key);
-        if (!task) continue;
-
-        matchedKeys.add(task.key);
-        const linkLookupKey = `${task.id}|${ev.provider}|${ev.repoFullName}|${ev.kind}|${ev.ref}`;
-        const prevLink = existingLinksByKey.get(linkLookupKey);
-        const linkChanged =
-          !prevLink ||
-          prevLink.state !== ev.state ||
-          prevLink.title !== ev.title ||
-          prevLink.url !== ev.url;
-
-        await tx.gitLink.upsert({
-          where: {
-            taskId_provider_repoFullName_kind_ref: {
-              taskId: task.id,
-              provider: ev.provider,
-              repoFullName: ev.repoFullName,
-              kind: ev.kind,
-              ref: ev.ref,
-            },
-          },
-          update: {
-            title: ev.title,
-            url: ev.url,
-            state: ev.state,
-            author: ev.author,
-          },
-          create: {
-            taskId: task.id,
-            provider: ev.provider,
-            repoFullName: ev.repoFullName,
-            kind: ev.kind,
-            ref: ev.ref,
-            title: ev.title,
-            url: ev.url,
-            state: ev.state,
-            author: ev.author,
-          },
-        });
-        existingLinksByKey.set(linkLookupKey, {
-          state: ev.state,
-          title: ev.title,
-          url: ev.url,
-        });
-        linkedCount += 1;
-        if (!prevLink) {
-          newLinksCount += 1;
-        }
-
-        let targetStatusId: string | null = null;
-        if (config.enabled) {
-          if (ev.eventAction === "COMMIT" && config.onCommitStatusId) {
-            if (task.status.category === "BACKLOG" || task.status.category === "TODO") {
-              targetStatusId = config.onCommitStatusId;
-            }
-          } else if (ev.eventAction === "PR_OPEN" && config.onPrOpenStatusId) {
-            if (task.status.category !== "DONE") {
-              targetStatusId = config.onPrOpenStatusId;
-            }
-          } else if (ev.eventAction === "PR_MERGE" && config.onPrMergeStatusId) {
-            if (task.status.category !== "DONE") {
-              targetStatusId = config.onPrMergeStatusId;
-            }
-          }
-        }
-
-        let transitionNote = "";
-        let transitioned = false;
-        if (targetStatusId && targetStatusId !== task.statusId && statusMap.has(targetStatusId)) {
-          const targetStatus = statusMap.get(targetStatusId)!;
-          await tx.task.update({
-            where: { id: task.id },
-            data: { statusId: targetStatusId },
-          });
-          transitions.push({
-            taskKey: task.key,
-            fromStatus: task.status.name,
-            toStatus: targetStatus.name,
-          });
-          transitionNote = `，状态自动流转「${task.status.name} → ${targetStatus.name}」`;
-          transitioned = true;
-
-          // Keep in-memory cache current for subsequent commits/PRs in the same batch
-          task.statusId = targetStatusId;
-          task.status = {
-            ...task.status,
-            id: targetStatus.id,
-            name: targetStatus.name,
-            category: targetStatus.category,
-          };
-
-          // Auto-complete parent task if all subtasks are now DONE
-          if (task.parentId && targetStatus.category === "DONE") {
-            const siblings = await tx.task.findMany({
-              where: { parentId: task.parentId },
-              include: { status: { select: { category: true } } },
-            });
-            const doneStatus = project.statuses.find((s) => s.category === "DONE");
-            if (
-              doneStatus &&
-              siblings.length > 0 &&
-              siblings.every((s) => s.status.category === "DONE")
-            ) {
-              await tx.task.update({
-                where: { id: task.parentId },
-                data: { statusId: doneStatus.id },
-              });
-            }
-          }
-        }
-
-        // In active sync mode, skip duplicate activity log entries when nothing changed
-        if (mode === "webhook" || linkChanged || transitioned) {
-          const repoTag = ev.repoFullName ? `${ev.repoFullName} ` : "";
-          const kindLabel = ev.kind === "COMMIT" ? `Commit ${ev.ref}` : `${ev.ref} (${ev.state})`;
-          const summary = `${task.key} 收到 GitHub ${repoTag}${kindLabel}「${ev.title}」${transitionNote}`;
-
-          await tx.activityLog.create({
-            data: {
-              projectId: project.id,
-              taskId: task.id,
-              actorUserId: actorUserIdForLog,
-              actorType: actorTypeForLog,
-              mcpTokenName: activitySourceLabel,
-              action: mode === "sync" ? "GITHUB_SYNC" : "GIT_WEBHOOK",
-              summary,
-            },
-          });
-          realtimeSummaries.push({ taskId: task.id, summary });
-        }
-      }
-    }
+  const existingRows = await prisma.gitEvent.findMany({
+    where: { projectId },
+    select: {
+      id: true,
+      provider: true,
+      repoFullName: true,
+      kind: true,
+      ref: true,
+      title: true,
+      url: true,
+      state: true,
+      author: true,
+      occurredAt: true,
+      metadataJson: true,
+    },
   });
 
-  for (const item of realtimeSummaries) {
+  const existingByExact = new Map<string, (typeof existingRows)[number]>();
+  const existingCommitByRef = new Map<string, (typeof existingRows)[number]>();
+  for (const row of existingRows) {
+    existingByExact.set(`${row.provider}|${row.repoFullName}|${row.kind}|${row.ref}`, row);
+    if (COMMIT_LIKE_KINDS.has(row.kind as GitEventKind)) {
+      existingCommitByRef.set(`${row.provider}|${row.repoFullName}|${row.ref}`, row);
+      if (row.repoFullName) {
+        // Also match local GIT records for the same repoFullName + ref
+        const fallbackKey = `ANY|${row.repoFullName}|${row.ref}`;
+        if (!existingCommitByRef.has(fallbackKey)) {
+          existingCommitByRef.set(fallbackKey, row);
+        }
+      }
+    }
+  }
+
+  const now = new Date();
+  const toCreate: {
+    projectId: string;
+    provider: string;
+    repoFullName: string;
+    kind: string;
+    ref: string;
+    title: string;
+    url: string;
+    state: string;
+    author: string;
+    occurredAt: Date;
+    metadataJson: string | null;
+  }[] = [];
+
+  const toUpdate: {
+    id: string;
+    data: {
+      provider?: string;
+      kind?: string;
+      title?: string;
+      url?: string;
+      state?: string;
+      author?: string;
+      occurredAt?: Date;
+      metadataJson?: string | null;
+    };
+  }[] = [];
+
+  for (const ev of uniqueEvents) {
+    const exactKey = `${ev.provider}|${ev.repoFullName}|${ev.kind}|${ev.ref}`;
+    let existing = existingByExact.get(exactKey);
+    if (!existing && COMMIT_LIKE_KINDS.has(ev.kind)) {
+      existing =
+        existingCommitByRef.get(`${ev.provider}|${ev.repoFullName}|${ev.ref}`) ??
+        (ev.repoFullName ? existingCommitByRef.get(`ANY|${ev.repoFullName}|${ev.ref}`) : undefined);
+    }
+
+    const nextMetaStr = ev.metadata ? JSON.stringify(ev.metadata) : null;
+
+    if (!existing) {
+      toCreate.push({
+        projectId,
+        provider: ev.provider,
+        repoFullName: ev.repoFullName,
+        kind: ev.kind,
+        ref: ev.ref,
+        title: ev.title,
+        url: ev.url,
+        state: ev.state,
+        author: ev.author,
+        occurredAt: ev.occurredAt ?? now,
+        metadataJson: nextMetaStr,
+      });
+    } else {
+      const patch: (typeof toUpdate)[number]["data"] = {};
+      if (ev.title && ev.title !== existing.title) patch.title = ev.title;
+      if (ev.url && ev.url !== existing.url) patch.url = ev.url;
+      if (ev.state && ev.state !== existing.state) patch.state = ev.state;
+      if (ev.author && ev.author !== existing.author) patch.author = ev.author;
+      if (ev.occurredAt && Math.abs(ev.occurredAt.getTime() - existing.occurredAt.getTime()) > 1000) {
+        patch.occurredAt = ev.occurredAt;
+      }
+      if (nextMetaStr && nextMetaStr !== existing.metadataJson) {
+        patch.metadataJson = nextMetaStr;
+      }
+      // Upgrade provider from GIT -> GITHUB if webhook/sync confirms the remote GitHub event
+      if (
+        existing.provider === "GIT" &&
+        ev.provider === "GITHUB" &&
+        !existingByExact.has(`${ev.provider}|${ev.repoFullName}|${existing.kind}|${ev.ref}`)
+      ) {
+        patch.provider = "GITHUB";
+      }
+      if (Object.keys(patch).length > 0) {
+        toUpdate.push({ id: existing.id, data: patch });
+      }
+    }
+  }
+
+  let newEventsCount = 0;
+  if (toCreate.length > 0) {
+    const CHUNK = 200;
+    for (let i = 0; i < toCreate.length; i += CHUNK) {
+      const slice = toCreate.slice(i, i + CHUNK);
+      const res = await prisma.gitEvent.createMany({
+        data: slice,
+        skipDuplicates: true,
+      });
+      newEventsCount += res.count;
+    }
+  }
+
+  if (toUpdate.length > 0) {
+    const CHUNK = 25;
+    for (let i = 0; i < toUpdate.length; i += CHUNK) {
+      const slice = toUpdate.slice(i, i + CHUNK);
+      await Promise.all(
+        slice.map((item) =>
+          prisma.gitEvent.update({
+            where: { id: item.id },
+            data: item.data,
+          })
+        )
+      );
+    }
+  }
+
+  const updatedEventsCount = toUpdate.length;
+  const unlinkedEventsCount = await prisma.gitEvent.count({
+    where: { projectId, taskLinks: { none: {} } },
+  });
+
+  if (newEventsCount > 0 || updatedEventsCount > 0) {
+    const repoLabel = repoFullNameForSummary || uniqueEvents[0]?.repoFullName || "GitHub";
+    const summary =
+      mode === "webhook"
+        ? `${projectKey} 收到 ${repoLabel} Webhook 推送：新增 ${newEventsCount} 条、更新 ${updatedEventsCount} 条 Git 动作（当前未归属 ${unlinkedEventsCount} 条）`
+        : `${projectKey} 同步 ${repoLabel} 完成：新增 ${newEventsCount} 条、更新 ${updatedEventsCount} 条 Git 动作（当前未归属 ${unlinkedEventsCount} 条）`;
+
+    await prisma.activityLog.create({
+      data: {
+        projectId,
+        taskId: null,
+        actorUserId: actorUserIdForLog,
+        actorType: actorTypeForLog,
+        mcpTokenName: activitySourceLabel,
+        action: mode === "sync" ? "GITHUB_SYNC" : "GIT_WEBHOOK",
+        summary,
+      },
+    });
+
     emitRealtime(actorForRealtime, {
-      projectId: project.id,
-      taskId: item.taskId,
-      summary: item.summary,
-      realtimeType: "TASK_UPDATED",
+      projectId,
+      summary,
+      realtimeType: "PROJECT_UPDATED",
     });
   }
 
   return {
-    matchedKeys: Array.from(matchedKeys),
-    linkedCount,
-    newLinksCount,
-    transitions,
+    totalEventsProcessed: uniqueEvents.length,
+    newEventsCount,
+    updatedEventsCount,
+    unlinkedEventsCount,
   };
 }
 
 /**
- * Actively pulls recent commits & pull requests from a bound GitHub repository.
- * Ideal for local/intranet Orbit instances or backfilling history right after binding.
+ * Actively pulls full Git activities (commits, PRs, branches, tags, releases) from a bound GitHub repo.
+ * Captures every event regardless of whether it is linked to any task, and never auto-transitions task statuses.
  */
 export async function syncProjectGitHubRepo(
   actor: ActorContext,
@@ -1023,10 +1485,7 @@ export async function syncProjectGitHubRepo(
     where: { id: repoId, projectId },
     include: {
       project: {
-        include: {
-          statuses: { orderBy: { position: "asc" } },
-          gitConfig: true,
-        },
+        select: { id: true, key: true },
       },
     },
   });
@@ -1035,35 +1494,43 @@ export async function syncProjectGitHubRepo(
   }
 
   const { token } = await getActiveGitHubTokenOrThrow();
-  const { commits, pulls } = await fetchGitHubRepoRecentActivity(
+  const { commits, pulls, branches, tags, releases } = await fetchGitHubRepoRecentActivity(
     token,
     binding.repoFullName,
     binding.defaultBranch
   );
 
-  // Order chronologically / monotonically: commits -> open/closed PRs -> merged PRs
+  const commitDateBySha = new Map<string, Date>();
   const events: NormalizedGitEvent[] = [];
 
-  for (const c of [...commits].reverse()) {
+  for (const c of commits) {
+    const occurredAt = parseDateSafe(c.occurredAt);
+    if (occurredAt) {
+      commitDateBySha.set(c.sha, occurredAt);
+    }
     const firstLine = c.message.split("\n")[0] || c.sha.slice(0, 7);
+    const kind = classifyCommitKind(c.message, c.parentCount);
+    const shortSha = c.sha.toLowerCase().slice(0, 7);
+
     events.push({
       provider: "GITHUB",
       repoFullName: binding.repoFullName,
-      kind: "COMMIT",
-      eventAction: "COMMIT",
-      ref: c.sha.slice(0, 7),
-      title: firstLine.slice(0, 180),
-      url: c.htmlUrl,
+      kind,
+      ref: shortSha,
+      title: firstLine.slice(0, 240),
+      url: c.htmlUrl || inferGitHubEventUrl(binding.repoFullName, kind, shortSha, c.sha),
       state: "PUSHED",
       author: c.author,
-      textToScan: c.message,
+      occurredAt,
+      metadata: {
+        fullSha: c.sha,
+        ...(c.branch ? { branch: c.branch } : {}),
+        parentCount: c.parentCount,
+      },
     });
   }
 
-  const openOrClosedPrs = pulls.filter((p) => !p.merged);
-  const mergedPrs = pulls.filter((p) => p.merged);
-
-  for (const p of [...openOrClosedPrs, ...mergedPrs]) {
+  for (const p of pulls) {
     const state = p.merged
       ? "MERGED"
       : p.state === "closed"
@@ -1071,47 +1538,90 @@ export async function syncProjectGitHubRepo(
         : p.draft
           ? "DRAFT"
           : "OPEN";
-    const eventAction: GitEventAction = p.merged
-      ? "PR_MERGE"
-      : p.state === "closed"
-        ? "PR_CLOSE"
-        : p.draft
-          ? "PR_SYNC"
-          : "PR_OPEN";
     events.push({
       provider: "GITHUB",
       repoFullName: binding.repoFullName,
       kind: "PR",
-      eventAction,
       ref: `PR #${p.number}`,
-      title: p.title.slice(0, 180),
+      title: p.title.slice(0, 240),
       url: p.htmlUrl,
       state,
       author: p.author,
-      textToScan: `${p.headRef} ${p.title} ${p.body}`,
+      occurredAt: parseDateSafe(p.occurredAt),
+      metadata: {
+        number: p.number,
+        headRef: p.headRef,
+        baseRef: p.baseRef,
+        draft: p.draft,
+        merged: p.merged,
+      },
     });
   }
 
-  const config = binding.project.gitConfig ?? {
-    enabled: false,
-    onCommitStatusId: null,
-    onPrOpenStatusId: null,
-    onPrMergeStatusId: null,
-  };
+  for (const b of branches) {
+    events.push({
+      provider: "GITHUB",
+      repoFullName: binding.repoFullName,
+      kind: "BRANCH",
+      ref: b.name.slice(0, 160),
+      title: `分支 ${b.name}`.slice(0, 240),
+      url: b.htmlUrl,
+      state: "ACTIVE",
+      author: "",
+      occurredAt: (b.sha ? commitDateBySha.get(b.sha) : null) ?? null,
+      metadata: {
+        ...(b.sha ? { tipSha: b.sha } : {}),
+        protected: b.isProtected,
+      },
+    });
+  }
 
-  const applied = await applyNormalizedGitEventsToProject({
-    project: {
-      id: binding.project.id,
-      key: binding.project.key,
-      statuses: binding.project.statuses,
-    },
-    config,
+  for (const t of tags) {
+    events.push({
+      provider: "GITHUB",
+      repoFullName: binding.repoFullName,
+      kind: "TAG",
+      ref: t.name.slice(0, 160),
+      title: `标签 ${t.name}`.slice(0, 240),
+      url: t.htmlUrl,
+      state: "CREATED",
+      author: "",
+      occurredAt: (t.sha ? commitDateBySha.get(t.sha) : null) ?? null,
+      metadata: t.sha ? { sha: t.sha } : null,
+    });
+  }
+
+  for (const r of releases) {
+    const state = r.draft ? "DRAFT" : r.prerelease ? "PRERELEASE" : "PUBLISHED";
+    events.push({
+      provider: "GITHUB",
+      repoFullName: binding.repoFullName,
+      kind: "RELEASE",
+      ref: r.tagName.slice(0, 160),
+      title: r.name.slice(0, 240),
+      url: r.htmlUrl || inferGitHubEventUrl(binding.repoFullName, "RELEASE", r.tagName),
+      state,
+      author: r.author,
+      occurredAt: parseDateSafe(r.occurredAt),
+      metadata: {
+        releaseId: r.id,
+        tagName: r.tagName,
+        draft: r.draft,
+        prerelease: r.prerelease,
+      },
+    });
+  }
+
+  const ingested = await ingestNormalizedGitEventsToProject({
+    projectId: binding.project.id,
+    projectKey: binding.project.key,
     events,
     mode: "sync",
     actorForRealtime: actor,
     activitySourceLabel: "GitHub Sync",
     actorUserIdForLog: actor.userId || null,
     actorTypeForLog: actor.actorType,
+    repoFullNameForSummary: binding.repoFullName,
   });
 
   await prisma.projectGitHubRepo.update({
@@ -1123,13 +1633,21 @@ export async function syncProjectGitHubRepo(
     repoFullName: binding.repoFullName,
     scannedCommits: commits.length,
     scannedPrs: pulls.length,
-    matchedKeys: applied.matchedKeys,
-    linkedCount: applied.linkedCount,
-    newLinksCount: applied.newLinksCount,
-    transitions: applied.transitions,
+    scannedBranches: branches.length,
+    scannedTags: tags.length,
+    scannedReleases: releases.length,
+    totalEventsProcessed: ingested.totalEventsProcessed,
+    newEventsCount: ingested.newEventsCount,
+    updatedEventsCount: ingested.updatedEventsCount,
+    unlinkedEventsCount: ingested.unlinkedEventsCount,
   };
 }
 
+/**
+ * Processes an authenticated GitHub Webhook delivery by ingesting ALL events into `GitEvent`.
+ * Unattributed events are persisted cleanly and surfaced as unlinked; no regex matching or
+ * automatic task status transitions are ever performed.
+ */
 export async function processGitWebhook(
   projectKey: string,
   headers: Headers,
@@ -1143,7 +1661,6 @@ export async function processGitWebhook(
   const project = await prisma.project.findUnique({
     where: { key: projectKey.toUpperCase() },
     include: {
-      statuses: { orderBy: { position: "asc" } },
       gitConfig: true,
     },
   });
@@ -1153,11 +1670,7 @@ export async function processGitWebhook(
   // Always verify signature BEFORE revealing whether project exists or webhook is enabled,
   // and NEVER write to the database on an unauthenticated request.
   if (!project || !config || !verifyGitWebhookSignature(headers, rawBody, config.webhookSecret)) {
-    throw new PermissionError(
-      "GitHub Webhook 签名校验失败。",
-      401,
-      "INVALID_WEBHOOK_SIGNATURE"
-    );
+    throw new PermissionError("GitHub Webhook 签名校验失败。", 401, "INVALID_WEBHOOK_SIGNATURE");
   }
 
   const ghEvent = (headers.get("x-github-event") ?? "").toLowerCase();
@@ -1180,18 +1693,19 @@ export async function processGitWebhook(
       processed: true,
       provider: "GITHUB" as const,
       event: "ping",
-      matchedKeys: [],
-      linkedCount: 0,
-      transitions: [],
+      totalEventsProcessed: 0,
+      newEventsCount: 0,
+      updatedEventsCount: 0,
     };
   }
 
   if (!config.enabled) {
     return {
       processed: false,
-      reason: "该项目已暂停 GitHub 自动联动",
-      linkedCount: 0,
-      transitions: [],
+      reason: "该项目已暂停 GitHub Webhook 接收",
+      totalEventsProcessed: 0,
+      newEventsCount: 0,
+      updatedEventsCount: 0,
     };
   }
 
@@ -1200,9 +1714,9 @@ export async function processGitWebhook(
     return {
       processed: true,
       provider: "GITHUB" as const,
-      matchedKeys: [],
-      linkedCount: 0,
-      transitions: [],
+      totalEventsProcessed: 0,
+      newEventsCount: 0,
+      updatedEventsCount: 0,
     };
   }
 
@@ -1221,26 +1735,546 @@ export async function processGitWebhook(
     allowedProjectIds: [project.id],
   };
 
-  const applied = await applyNormalizedGitEventsToProject({
-    project: {
-      id: project.id,
-      key: project.key,
-      statuses: project.statuses,
-    },
-    config,
+  const ingested = await ingestNormalizedGitEventsToProject({
+    projectId: project.id,
+    projectKey: project.key,
     events,
     mode: "webhook",
     actorForRealtime: syntheticActor,
     activitySourceLabel: "GitHub Webhook",
     actorUserIdForLog: null,
     actorTypeForLog: "AGENT",
+    repoFullNameForSummary: repoFullName || undefined,
   });
 
   return {
     processed: true,
     provider: "GITHUB" as const,
-    matchedKeys: applied.matchedKeys,
-    linkedCount: applied.linkedCount,
-    transitions: applied.transitions,
+    totalEventsProcessed: ingested.totalEventsProcessed,
+    newEventsCount: ingested.newEventsCount,
+    updatedEventsCount: ingested.updatedEventsCount,
+    unlinkedEventsCount: ingested.unlinkedEventsCount,
   };
+}
+
+function normalizeManualGitEvent(
+  raw: ManualGitEventInput,
+  actor: ActorContext,
+  singleBoundRepoFullName: string | null
+): NormalizedGitEvent {
+  const safeUrl = sanitizeHttpUrl(raw.url);
+  const parsedFromUrl = safeUrl ? parseGitHubEventUrl(safeUrl) : {};
+
+  const kind = normalizeGitKind(raw.kind, parsedFromUrl.kind ?? "COMMIT");
+  const rawRef = (raw.ref ?? parsedFromUrl.ref ?? "").trim();
+  if (!rawRef) {
+    throw new AppError(
+      "请提供 Git 动作的引用标识（ref，如 Commit SHA、PR 编号、分支名或标签名）或合法的 GitHub 链接。",
+      400,
+      "INVALID_GIT_REF"
+    );
+  }
+  const normalizedRef = normalizeGitRef(kind, rawRef);
+  const fullSha = normalizedRef.fullSha ?? parsedFromUrl.fullSha;
+
+  const repoFullName = (
+    raw.repoFullName?.trim() ||
+    parsedFromUrl.repoFullName ||
+    singleBoundRepoFullName ||
+    ""
+  ).slice(0, 150);
+
+  const provider: GitProvider =
+    raw.provider === "GIT" || raw.provider === "GITHUB"
+      ? raw.provider
+      : repoFullName || safeUrl.includes("github.com")
+        ? "GITHUB"
+        : "GIT";
+
+  const finalUrl =
+    safeUrl ||
+    (provider === "GITHUB"
+      ? inferGitHubEventUrl(repoFullName, kind, normalizedRef.ref, fullSha)
+      : "");
+
+  const title = (raw.title?.trim() || `${kind} ${normalizedRef.ref}`).slice(0, 240);
+  const state = (raw.state?.trim().toUpperCase() || defaultStateForKind(kind)).slice(0, 40);
+  const author = (raw.author?.trim() || actor.name).slice(0, 100);
+  const occurredAt = parseDateSafe(raw.occurredAt) ?? new Date();
+
+  const mergedMetadata: Record<string, unknown> = {
+    ...(raw.metadata && typeof raw.metadata === "object" && !Array.isArray(raw.metadata)
+      ? raw.metadata
+      : {}),
+    ...(fullSha ? { fullSha } : {}),
+  };
+
+  return {
+    provider,
+    repoFullName,
+    kind,
+    ref: normalizedRef.ref,
+    title,
+    url: finalUrl,
+    state,
+    author,
+    occurredAt,
+    metadata: Object.keys(mergedMetadata).length > 0 ? mergedMetadata : null,
+  };
+}
+
+async function upsertSingleGitEventTx(
+  tx: Parameters<Parameters<typeof prisma.$transaction>[0]>[0],
+  projectId: string,
+  ev: NormalizedGitEvent
+) {
+  // 1. Check exact key first
+  const exact = await tx.gitEvent.findUnique({
+    where: {
+      projectId_provider_repoFullName_kind_ref: {
+        projectId,
+        provider: ev.provider,
+        repoFullName: ev.repoFullName,
+        kind: ev.kind,
+        ref: ev.ref,
+      },
+    },
+  });
+  if (exact) {
+    return tx.gitEvent.update({
+      where: { id: exact.id },
+      data: {
+        title: ev.title || exact.title,
+        url: ev.url || exact.url,
+        state: ev.state || exact.state,
+        author: ev.author || exact.author,
+        ...(ev.metadata ? { metadataJson: JSON.stringify(ev.metadata) } : {}),
+      },
+    });
+  }
+
+  // 2. For commit-like refs (COMMIT / MERGE / REVERT), reuse any existing commit event with same repo + ref
+  if (COMMIT_LIKE_KINDS.has(ev.kind)) {
+    const existingCommit = await tx.gitEvent.findFirst({
+      where: {
+        projectId,
+        repoFullName: ev.repoFullName,
+        ref: ev.ref,
+        kind: { in: ["COMMIT", "MERGE", "REVERT"] },
+      },
+      orderBy: { createdAt: "asc" },
+    });
+    if (existingCommit) {
+      return tx.gitEvent.update({
+        where: { id: existingCommit.id },
+        data: {
+          title: existingCommit.title || ev.title,
+          url: existingCommit.url || ev.url,
+          author: existingCommit.author || ev.author,
+        },
+      });
+    }
+  }
+
+  // 3. Create new GitEvent
+  return tx.gitEvent.create({
+    data: {
+      projectId,
+      provider: ev.provider,
+      repoFullName: ev.repoFullName,
+      kind: ev.kind,
+      ref: ev.ref,
+      title: ev.title,
+      url: ev.url,
+      state: ev.state,
+      author: ev.author,
+      occurredAt: ev.occurredAt ?? new Date(),
+      metadataJson: ev.metadata ? JSON.stringify(ev.metadata) : null,
+    },
+  });
+}
+
+/**
+ * Explicitly links one or more Git events (existing `gitEventIds` and/or newly provided `events`)
+ * to a Task. Supports unlimited multiple commits/PRs/branches/tags/releases per task,
+ * works identically via Web UI REST API and MCP tools, and NEVER alters task status.
+ */
+export async function linkGitEventsToTask(
+  actor: ActorContext,
+  taskIdOrKey: string,
+  input: {
+    gitEventIds?: string[];
+    events?: ManualGitEventInput[];
+  }
+): Promise<{
+  task: { id: string; key: string; title: string };
+  linkedEvents: TaskGitLinkItem[];
+  newlyLinkedCount: number;
+  totalTaskGitLinks: number;
+}> {
+  assertScope(actor, "write", "关联 Git 动作");
+
+  const requestedIds = Array.from(
+    new Set((input.gitEventIds ?? []).map((id) => id.trim()).filter(Boolean))
+  );
+  const manualEvents = input.events ?? [];
+
+  if (requestedIds.length === 0 && manualEvents.length === 0) {
+    throw new AppError(
+      "请至少提供 1 条待关联的 Git 动作（gitEventIds 或 events）。",
+      400,
+      "EMPTY_GIT_LINK_INPUT"
+    );
+  }
+  if (requestedIds.length + manualEvents.length > 100) {
+    throw new AppError("单次最多关联 100 条 Git 动作。", 400, "TOO_MANY_GIT_LINKS");
+  }
+
+  const task = await prisma.task.findFirst({
+    where: {
+      OR: [{ id: taskIdOrKey }, { key: taskIdOrKey.toUpperCase() }],
+      ...(actor.allowedProjectIds ? { projectId: { in: actor.allowedProjectIds } } : {}),
+    },
+    include: {
+      project: {
+        select: {
+          id: true,
+          key: true,
+          githubRepos: { select: { repoFullName: true }, orderBy: { createdAt: "asc" } },
+        },
+      },
+    },
+  });
+
+  if (!task) {
+    throw new AppError(`任务不存在或无权访问（${taskIdOrKey}）。`, 404, "TASK_NOT_FOUND");
+  }
+  assertTaskWriteAccess(actor, task, "关联 Git 动作");
+
+  const singleBoundRepo =
+    task.project.githubRepos.length === 1 ? task.project.githubRepos[0].repoFullName : null;
+
+  const normalizedManual = manualEvents.map((ev) =>
+    normalizeManualGitEvent(ev, actor, singleBoundRepo)
+  );
+
+  const result = await prisma.$transaction(async (tx) => {
+    const resolvedEventIds: string[] = [];
+
+    if (requestedIds.length > 0) {
+      const existingEvents = await tx.gitEvent.findMany({
+        where: { id: { in: requestedIds }, projectId: task.projectId },
+        select: { id: true },
+      });
+      if (existingEvents.length !== requestedIds.length) {
+        throw new AppError(
+          "部分指定的 Git 动作不存在或不属于当前任务所在项目。",
+          404,
+          "GIT_EVENT_NOT_FOUND"
+        );
+      }
+      for (const e of existingEvents) resolvedEventIds.push(e.id);
+    }
+
+    for (const ev of normalizedManual) {
+      const saved = await upsertSingleGitEventTx(tx, task.projectId, ev);
+      resolvedEventIds.push(saved.id);
+    }
+
+    const uniqueEventIds = Array.from(new Set(resolvedEventIds));
+
+    const alreadyLinked = await tx.taskGitLink.findMany({
+      where: { taskId: task.id, gitEventId: { in: uniqueEventIds } },
+      select: { gitEventId: true },
+    });
+    const alreadySet = new Set(alreadyLinked.map((l) => l.gitEventId));
+
+    const toInsert = uniqueEventIds.filter((eid) => !alreadySet.has(eid));
+    if (toInsert.length > 0) {
+      await tx.taskGitLink.createMany({
+        data: toInsert.map((gitEventId) => ({
+          taskId: task.id,
+          gitEventId,
+          linkedByUserId: actor.userId || null,
+          actorType: actor.actorType,
+        })),
+        skipDuplicates: true,
+      });
+    }
+
+    const linkedRows = await tx.taskGitLink.findMany({
+      where: { taskId: task.id, gitEventId: { in: uniqueEventIds } },
+      orderBy: { createdAt: "desc" },
+      include: {
+        linkedByUser: { select: { id: true, name: true } },
+        gitEvent: true,
+      },
+    });
+
+    const totalTaskGitLinks = await tx.taskGitLink.count({ where: { taskId: task.id } });
+
+    if (toInsert.length > 0) {
+      const refPreview = linkedRows
+        .filter((r) => toInsert.includes(r.gitEventId))
+        .slice(0, 3)
+        .map((r) => `${r.gitEvent.kind} ${r.gitEvent.ref}`)
+        .join("、");
+      const moreSuffix = toInsert.length > 3 ? ` 等 ${toInsert.length} 条` : "";
+      const summary = `为 ${task.key} 关联了 Git 动作：${refPreview}${moreSuffix}`;
+
+      await writeActivityLog(tx, actor, {
+        projectId: task.projectId,
+        taskId: task.id,
+        action: "TASK_GIT_LINKED",
+        summary,
+      });
+    }
+
+    return {
+      linkedEvents: linkedRows.map(formatTaskGitLinkItem),
+      newlyLinkedCount: toInsert.length,
+      totalTaskGitLinks,
+    };
+  });
+
+  if (result.newlyLinkedCount > 0) {
+    const summary = `为 ${task.key} 关联了 ${result.newlyLinkedCount} 条 Git 动作`;
+    emitRealtime(actor, {
+      projectId: task.projectId,
+      taskId: task.id,
+      summary,
+      realtimeType: "TASK_UPDATED",
+    });
+  }
+
+  return {
+    task: { id: task.id, key: task.key, title: task.title },
+    ...result,
+  };
+}
+
+/**
+ * Removes the explicit attribution between a Task and a GitEvent.
+ * The GitEvent itself is preserved in the project and automatically returns to "unlinked"
+ * if no other tasks remain attached to it.
+ */
+export async function unlinkGitEventFromTask(
+  actor: ActorContext,
+  taskIdOrKey: string,
+  target: {
+    gitEventId?: string;
+    linkId?: string;
+    ref?: string;
+    kind?: string;
+    repoFullName?: string;
+  }
+): Promise<{
+  unlinked: boolean;
+  taskId: string;
+  taskKey: string;
+  gitEventId: string;
+  remainingTaskCountForEvent: number;
+}> {
+  assertScope(actor, "write", "解除 Git 动作关联");
+
+  const task = await prisma.task.findFirst({
+    where: {
+      OR: [{ id: taskIdOrKey }, { key: taskIdOrKey.toUpperCase() }],
+      ...(actor.allowedProjectIds ? { projectId: { in: actor.allowedProjectIds } } : {}),
+    },
+    select: { id: true, key: true, projectId: true, assigneeId: true, creatorId: true },
+  });
+  if (!task) {
+    throw new AppError(`任务不存在或无权访问（${taskIdOrKey}）。`, 404, "TASK_NOT_FOUND");
+  }
+  assertTaskWriteAccess(actor, task, "解除 Git 动作关联");
+
+  const gitEventId = target.gitEventId?.trim();
+  const linkId = target.linkId?.trim();
+  const rawRef = target.ref?.trim();
+
+  if (!gitEventId && !linkId && !rawRef) {
+    throw new AppError(
+      "解除关联需提供 gitEventId、linkId 或 ref 中的至少一项。",
+      400,
+      "INVALID_UNLINK_TARGET"
+    );
+  }
+
+  const outcome = await prisma.$transaction(async (tx) => {
+    let link = null;
+
+    if (linkId) {
+      link = await tx.taskGitLink.findFirst({
+        where: { id: linkId, taskId: task.id },
+        include: { gitEvent: true },
+      });
+    } else if (gitEventId) {
+      link = await tx.taskGitLink.findUnique({
+        where: { taskId_gitEventId: { taskId: task.id, gitEventId } },
+        include: { gitEvent: true },
+      });
+    } else if (rawRef) {
+      const normalizedKind = target.kind ? normalizeGitKind(target.kind) : undefined;
+      const candidateRefs = new Set<string>([rawRef]);
+      if (/^[0-9a-f]{7,40}$/i.test(rawRef)) {
+        candidateRefs.add(rawRef.toLowerCase().slice(0, 7));
+      }
+      const prMatch = /^(?:pr\s*#?|#)?(\d+)$/i.exec(rawRef);
+      if (prMatch) {
+        candidateRefs.add(`PR #${prMatch[1]}`);
+      }
+
+      const matches = await tx.taskGitLink.findMany({
+        where: {
+          taskId: task.id,
+          gitEvent: {
+            ref: { in: Array.from(candidateRefs) },
+            ...(normalizedKind ? { kind: normalizedKind } : {}),
+            ...(target.repoFullName?.trim()
+              ? { repoFullName: { equals: target.repoFullName.trim(), mode: "insensitive" } }
+              : {}),
+          },
+        },
+        include: { gitEvent: true },
+      });
+
+      if (matches.length > 1) {
+        throw new AppError(
+          `任务 ${task.key} 下存在多条匹配引用「${rawRef}」的 Git 动作，请指定 gitEventId 或补充 repoFullName / kind。`,
+          409,
+          "AMBIGUOUS_GIT_LINK"
+        );
+      }
+      link = matches[0] ?? null;
+    }
+
+    if (!link) {
+      throw new AppError("未找到对应的任务 Git 动作关联记录。", 404, "GIT_LINK_NOT_FOUND");
+    }
+
+    await tx.taskGitLink.delete({ where: { id: link.id } });
+    const remaining = await tx.taskGitLink.count({ where: { gitEventId: link.gitEventId } });
+
+    const summary = `解除了 ${task.key} 与 ${link.gitEvent.kind} ${link.gitEvent.ref} 的关联`;
+    await writeActivityLog(tx, actor, {
+      projectId: task.projectId,
+      taskId: task.id,
+      action: "TASK_GIT_UNLINKED",
+      summary,
+    });
+
+    return {
+      gitEventId: link.gitEventId,
+      remainingTaskCountForEvent: remaining,
+      summary,
+    };
+  });
+
+  emitRealtime(actor, {
+    projectId: task.projectId,
+    taskId: task.id,
+    summary: outcome.summary,
+    realtimeType: "TASK_UPDATED",
+  });
+
+  return {
+    unlinked: true,
+    taskId: task.id,
+    taskKey: task.key,
+    gitEventId: outcome.gitEventId,
+    remainingTaskCountForEvent: outcome.remainingTaskCountForEvent,
+  };
+}
+
+/**
+ * Records a Git action directly in a project (and optionally attributes it to 0, 1, or multiple tasks).
+ * Powers the frontend "手动录入 Git 动作" dialog so Web UI capabilities strictly cover MCP capabilities.
+ */
+export async function recordProjectGitEvent(
+  actor: ActorContext,
+  projectIdOrKey: string,
+  input: ManualGitEventInput & { taskIds?: string[] }
+): Promise<{ event: GitEventItem }> {
+  assertScope(actor, "write", "录入 Git 动作");
+  const project = await resolveProjectForGit(actor, projectIdOrKey);
+
+  const boundRepos = await prisma.projectGitHubRepo.findMany({
+    where: { projectId: project.id },
+    select: { repoFullName: true },
+    orderBy: { createdAt: "asc" },
+  });
+  const singleBoundRepo = boundRepos.length === 1 ? boundRepos[0].repoFullName : null;
+  const normalized = normalizeManualGitEvent(input, actor, singleBoundRepo);
+
+  const requestedTaskIds = Array.from(
+    new Set((input.taskIds ?? []).map((id) => id.trim()).filter(Boolean))
+  );
+
+  const savedEvent = await prisma.$transaction(async (tx) => {
+    const tasks =
+      requestedTaskIds.length > 0
+        ? await tx.task.findMany({
+            where: { id: { in: requestedTaskIds }, projectId: project.id },
+            select: { id: true, key: true, projectId: true, assigneeId: true, creatorId: true },
+          })
+        : [];
+
+    if (tasks.length !== requestedTaskIds.length) {
+      throw new AppError("部分目标任务不存在或不属于当前项目。", 404, "TASK_NOT_FOUND");
+    }
+    for (const t of tasks) {
+      assertTaskWriteAccess(actor, t, "关联 Git 动作");
+    }
+
+    const ev = await upsertSingleGitEventTx(tx, project.id, normalized);
+
+    if (tasks.length > 0) {
+      await tx.taskGitLink.createMany({
+        data: tasks.map((t) => ({
+          taskId: t.id,
+          gitEventId: ev.id,
+          linkedByUserId: actor.userId || null,
+          actorType: actor.actorType,
+        })),
+        skipDuplicates: true,
+      });
+    }
+
+    const taskSuffix =
+      tasks.length > 0 ? ` 并归属至 ${tasks.map((t) => t.key).join("、")}` : "（暂未归属任务）";
+    await writeActivityLog(tx, actor, {
+      projectId: project.id,
+      taskId: tasks.length === 1 ? tasks[0].id : null,
+      action: tasks.length > 0 ? "TASK_GIT_LINKED" : "GIT_EVENT_RECORDED",
+      summary: `录入了 ${ev.kind} ${ev.ref}「${ev.title}」${taskSuffix}`,
+    });
+
+    return tx.gitEvent.findUniqueOrThrow({
+      where: { id: ev.id },
+      include: {
+        taskLinks: {
+          orderBy: { createdAt: "asc" },
+          include: {
+            task: {
+              select: {
+                id: true,
+                key: true,
+                title: true,
+                status: { select: { name: true, color: true, category: true } },
+              },
+            },
+          },
+        },
+      },
+    });
+  });
+
+  emitRealtime(actor, {
+    projectId: project.id,
+    summary: `更新了项目 ${project.key} 的 Git 动作 ${savedEvent.ref}`,
+    realtimeType: "PROJECT_UPDATED",
+  });
+
+  return { event: formatGitEventItem(savedEvent) };
 }

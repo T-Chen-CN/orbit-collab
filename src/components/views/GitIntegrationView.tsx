@@ -10,8 +10,6 @@ import {
   ExternalLink,
   FolderGit2,
   GitBranch,
-  GitCommitHorizontal,
-  GitPullRequest,
   Info,
   KeyRound,
   Link2,
@@ -19,15 +17,21 @@ import {
   Plus,
   RefreshCw,
   RotateCcw,
-  Save,
   Search,
   ShieldCheck,
   Trash2,
   Unlink,
   Webhook,
   Wrench,
+  X,
 } from "lucide-react";
-import { StatusPill } from "@/components/domain";
+import {
+  GIT_EVENT_KIND_OPTIONS,
+  GitEventKindBadge,
+  GitEventKindIcon,
+  StatusPill,
+  getGitStateBadgeTone,
+} from "@/components/domain";
 import {
   Alert,
   Badge,
@@ -43,9 +47,11 @@ import {
   Spinner,
   Text,
 } from "@/design-system";
-import { githubApi, projectsApi } from "@/client/api";
-import { cn } from "@/shared/utils";
+import { githubApi, projectsApi, tasksApi } from "@/client/api";
+import { canRoleEditTask, cn } from "@/shared/utils";
 import type {
+  GitEventItem,
+  GitEventKind,
   GitHubDeviceFlowStartPayload,
   GitHubRemoteRepoItem,
   GitIntegrationPayload,
@@ -91,7 +97,7 @@ const GITHUB_MANUAL_STEPS = [
   "进入 GitHub 仓库 Settings → Webhooks → Add webhook",
   "Payload URL 填入上方地址，Content type 选择 application/json",
   "Secret 粘贴上方 Webhook 密钥（系统使用 X-Hub-Signature-256 HMAC-SHA256 验签）",
-  "触发事件勾选 Pushes 与 Pull requests 即可生效",
+  "触发事件勾选 Pushes、Pull requests、Branch or tag creation/deletion、Releases 即可全量采集",
 ];
 
 export function GitIntegrationView({
@@ -99,16 +105,18 @@ export function GitIntegrationView({
   currentUser,
   refreshSignal = 0,
   onSelectTask,
+  onRefresh,
   onToast,
 }: {
   workspace: ProjectWorkspaceData;
   currentUser: UserSummary;
   refreshSignal?: number;
   onSelectTask: (taskId: string) => void;
+  onRefresh?: () => Promise<void>;
   onToast: (t: Omit<ToastItem, "id">) => void;
 }) {
   const isAdmin = currentUser.role === "ADMIN";
-  const canSync = currentUser.role !== "VIEWER";
+  const canWrite = currentUser.role !== "VIEWER";
 
   const [data, setData] = useState<GitIntegrationPayload | null>(null);
   const [loading, setLoading] = useState(true);
@@ -122,9 +130,10 @@ export function GitIntegrationView({
   const [unbindTarget, setUnbindTarget] = useState<ProjectGitHubRepoItem | null>(null);
   const [unbinding, setUnbinding] = useState(false);
 
-  // Per-repo action busy states
+  // Per-repo & config busy states
   const [syncingRepoId, setSyncingRepoId] = useState<string | null>(null);
   const [repairingRepoId, setRepairingRepoId] = useState<string | null>(null);
+  const [savingConfig, setSavingConfig] = useState(false);
 
   // Device Flow modal state
   const [deviceModalOpen, setDeviceModalOpen] = useState(false);
@@ -145,15 +154,32 @@ export function GitIntegrationView({
   const [manualRepoInput, setManualRepoInput] = useState("");
   const [bindingRepoName, setBindingRepoName] = useState<string | null>(null);
 
-  // Editable rules state (protected by dirty flag so background SSE refreshes never wipe edits)
-  const [enabled, setEnabled] = useState(true);
-  const [onCommitStatusId, setOnCommitStatusId] = useState<string>("");
-  const [onPrOpenStatusId, setOnPrOpenStatusId] = useState<string>("");
-  const [onPrMergeStatusId, setOnPrMergeStatusId] = useState<string>("");
-  const [formDirty, setFormDirty] = useState(false);
-  const [saving, setSaving] = useState(false);
+  // Full Git Events filters
+  const [attrFilter, setAttrFilter] = useState<"all" | "unlinked" | "linked">("all");
+  const [kindFilter, setKindFilter] = useState<string>("");
+  const [repoFilter, setRepoFilter] = useState<string>("");
+  const [eventSearch, setEventSearch] = useState("");
 
-  const formDirtyRef = useRef(formDirty);
+  // Assign Tasks to GitEvent Modal
+  const [assignTarget, setAssignTarget] = useState<GitEventItem | null>(null);
+  const [assignTaskQuery, setAssignTaskQuery] = useState("");
+  const [selectedTaskIds, setSelectedTaskIds] = useState<string[]>([]);
+  const [assigningTasks, setAssigningTasks] = useState(false);
+  const [unlinkingKey, setUnlinkingKey] = useState<string | null>(null);
+
+  // Manual Record Git Event Modal
+  const [recordModalOpen, setRecordModalOpen] = useState(false);
+  const [recordingEvent, setRecordingEvent] = useState(false);
+  const [recKind, setRecKind] = useState<GitEventKind>("COMMIT");
+  const [recRef, setRecRef] = useState("");
+  const [recTitle, setRecTitle] = useState("");
+  const [recUrl, setRecUrl] = useState("");
+  const [recRepo, setRecRepo] = useState("");
+  const [recState, setRecState] = useState("");
+  const [recAuthor, setRecAuthor] = useState("");
+  const [recTaskIds, setRecTaskIds] = useState<string[]>([]);
+  const [recTaskQuery, setRecTaskQuery] = useState("");
+
   const onToastRef = useRef(onToast);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const abortControllerRef = useRef<AbortController | null>(null);
@@ -161,9 +187,8 @@ export function GitIntegrationView({
   const prevRefreshSignalRef = useRef(refreshSignal);
 
   useEffect(() => {
-    formDirtyRef.current = formDirty;
     onToastRef.current = onToast;
-  }, [formDirty, onToast]);
+  }, [onToast]);
 
   useEffect(() => {
     return () => {
@@ -173,64 +198,57 @@ export function GitIntegrationView({
     };
   }, []);
 
-  const loadConfig = useCallback(
-    async (forceSyncForm = false) => {
-      abortControllerRef.current?.abort();
-      const controller = new AbortController();
-      abortControllerRef.current = controller;
-      const seq = ++reqSeqRef.current;
+  const loadConfig = useCallback(async () => {
+    abortControllerRef.current?.abort();
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
+    const seq = ++reqSeqRef.current;
 
-      setLoading(true);
-      try {
-        const res = await projectsApi.getGitConfig(workspace.project.id, {
-          signal: controller.signal,
-        });
-        if (seq !== reqSeqRef.current) return;
-        setData(res);
-        if (forceSyncForm || !formDirtyRef.current) {
-          setEnabled(res.config.enabled);
-          setOnCommitStatusId(res.config.onCommitStatusId ?? "");
-          setOnPrOpenStatusId(res.config.onPrOpenStatusId ?? "");
-          setOnPrMergeStatusId(res.config.onPrMergeStatusId ?? "");
-          setFormDirty(false);
-        }
-      } catch (err) {
-        if (
-          controller.signal.aborted ||
-          seq !== reqSeqRef.current ||
-          (err instanceof Error && err.name === "AbortError")
-        ) {
-          return;
-        }
-        onToastRef.current({
-          title: err instanceof Error ? err.message : "加载 GitHub 联动配置失败",
-          variant: "error",
-        });
-      } finally {
-        if (seq === reqSeqRef.current) {
-          setLoading(false);
-        }
+    setLoading(true);
+    try {
+      const res = await projectsApi.getGitConfig(workspace.project.id, {
+        signal: controller.signal,
+      });
+      if (seq !== reqSeqRef.current) return;
+      setData(res);
+    } catch (err) {
+      if (
+        controller.signal.aborted ||
+        seq !== reqSeqRef.current ||
+        (err instanceof Error && err.name === "AbortError")
+      ) {
+        return;
       }
-    },
-    [workspace.project.id]
-  );
+      onToastRef.current({
+        title: err instanceof Error ? err.message : "加载代码仓与 Git 动作失败",
+        variant: "error",
+      });
+    } finally {
+      if (seq === reqSeqRef.current) {
+        setLoading(false);
+      }
+    }
+  }, [workspace.project.id]);
 
-  // Reset cached credentials & form on mount / project switch
+  // Reset cached data on mount / project switch
   useEffect(() => {
     setData(null);
-    setFormDirty(false);
-    void loadConfig(true);
+    setAttrFilter("all");
+    setKindFilter("");
+    setRepoFilter("");
+    setEventSearch("");
+    void loadConfig();
     return () => {
       abortControllerRef.current?.abort();
     };
   }, [loadConfig]);
 
-  // Background refresh ONLY when refreshSignal actually increments
+  // Background refresh ONLY when refreshSignal increments
   useEffect(() => {
     if (refreshSignal !== prevRefreshSignalRef.current) {
       prevRefreshSignalRef.current = refreshSignal;
       if (refreshSignal > 0) {
-        void loadConfig(false);
+        void loadConfig();
       }
     }
   }, [refreshSignal, loadConfig]);
@@ -274,10 +292,10 @@ export function GitIntegrationView({
             setDeviceState("idle");
             onToastRef.current({
               title: `已连接 GitHub 账号 @${res.connection.login}`,
-              description: "现在可以点击「绑定仓库」选择要联动的 GitHub 仓库。",
+              description: "现在可以点击「绑定仓库」选择要追踪的 GitHub 代码仓。",
               variant: "success",
             });
-            void loadConfig(false);
+            void loadConfig();
             return;
           }
           if (res.status === "expired") {
@@ -356,7 +374,7 @@ export function GitIntegrationView({
     try {
       await githubApi.disconnect();
       setDisconnectConfirmOpen(false);
-      await loadConfig(false);
+      await loadConfig();
       onToast({ title: "已断开 GitHub 账号授权连接", variant: "success" });
     } catch (err) {
       onToast({
@@ -402,18 +420,18 @@ export function GitIntegrationView({
     setBindingRepoName(target);
     try {
       const res = await githubApi.bindProjectRepo(workspace.project.id, target);
-      await loadConfig(false);
+      await loadConfig();
       setManualRepoInput("");
       if (res.webhookInstalled) {
         onToast({
           title: `已绑定 ${res.repo.repoFullName}`,
-          description: "已自动在 GitHub 仓库安装 Webhook，推送代码或发起 PR 将实时同步。",
+          description: "已自动安装 GitHub Webhook，实时全量采集提交、PR、分支、标签与发布动态。",
           variant: "success",
         });
       } else if (res.repo.webhookStatus === "LOCAL_ONLY") {
         onToast({
           title: `已绑定 ${res.repo.repoFullName}`,
-          description: "本地/内网环境无法接收 GitHub Webhook，可点击「立即同步」拉取记录。",
+          description: "本地/内网环境无法接收 GitHub Webhook，可点击「立即同步」全量拉取记录。",
           variant: "default",
         });
       } else {
@@ -440,13 +458,13 @@ export function GitIntegrationView({
       const res = await githubApi.unbindProjectRepo(workspace.project.id, unbindTarget.id);
       const removedName = unbindTarget.repoFullName;
       setUnbindTarget(null);
-      await loadConfig(false);
+      await loadConfig();
       onToast({
         title: `已解绑仓库 ${removedName}`,
         description: res.warning
           ? res.warning
           : res.remoteWebhookRemoved
-            ? "已同步清理该仓库上的 Orbit Webhook。"
+            ? "已同步清理该仓库上的 Orbit Webhook（历史 Git 记录保留）。"
             : undefined,
         variant: res.warning ? "warning" : "success",
       });
@@ -465,9 +483,10 @@ export function GitIntegrationView({
     setRepairingRepoId(repo.id);
     try {
       await githubApi.repairRepoWebhook(workspace.project.id, repo.id);
-      await loadConfig(false);
+      await loadConfig();
       onToast({
-        title: `已为 ${repo.repoFullName} 安装 GitHub Webhook`,
+        title: `已为 ${repo.repoFullName} 安装/更新 GitHub Webhook`,
+        description: "已订阅 Push、PR、Branch/Tag 与 Release 全量事件。",
         variant: "success",
       });
     } catch (err) {
@@ -475,28 +494,28 @@ export function GitIntegrationView({
         title: err instanceof Error ? err.message : "安装 Webhook 失败",
         variant: "error",
       });
-      await loadConfig(false);
+      await loadConfig();
     } finally {
       setRepairingRepoId(null);
     }
   }
 
   async function handleSyncRepo(repo: ProjectGitHubRepoItem) {
-    if (!canSync || syncingRepoId) return;
+    if (!canWrite || syncingRepoId) return;
     setSyncingRepoId(repo.id);
     try {
       const res = await githubApi.syncProjectRepo(workspace.project.id, repo.id);
-      await loadConfig(false);
-      const summaryParts = [
-        `扫描 ${res.scannedCommits} 条提交、${res.scannedPrs} 个 PR`,
-        res.newLinksCount > 0 ? `新增 ${res.newLinksCount} 条关联` : "无新增关联",
-      ];
-      if (res.transitions.length > 0) {
-        summaryParts.push(`自动流转 ${res.transitions.length} 项任务`);
-      }
+      await loadConfig();
+      const scannedSummary = [
+        `${res.scannedCommits} 提交`,
+        `${res.scannedPrs} PR`,
+        `${res.scannedBranches} 分支`,
+        `${res.scannedTags} 标签`,
+        `${res.scannedReleases} 发布`,
+      ].join(" · ");
       onToast({
-        title: `${res.repoFullName} 同步完成`,
-        description: summaryParts.join("，"),
+        title: `${res.repoFullName} 全量同步完成`,
+        description: `扫描 ${scannedSummary}；新增 ${res.newEventsCount} 条、更新 ${res.updatedEventsCount} 条，当前未归属 ${res.unlinkedEventsCount} 条。`,
         variant: "success",
       });
     } catch (err) {
@@ -509,16 +528,90 @@ export function GitIntegrationView({
     }
   }
 
-  // Gate rendering to matching project so stale cross-project credentials never appear
+  async function handleUpdateWebhookConfig(patch: { enabled?: boolean; rotateSecret?: boolean }) {
+    if (!isAdmin || savingConfig) return;
+    const wasUnconfigured = activeData?.config.configured === false;
+    setSavingConfig(true);
+    try {
+      const res = await projectsApi.updateGitConfig(workspace.project.id, patch);
+      setRotateConfirmOpen(false);
+      await loadConfig();
+      if (patch.rotateSecret) {
+        const syncResults = res.config.webhookSyncResults ?? [];
+        const failedSync = syncResults.filter((r) => !r.synced);
+        const syncedCount = syncResults.filter((r) => r.synced).length;
+        onToast({
+          title: wasUnconfigured ? "已初始化 Webhook 密钥" : "已轮换 Webhook 密钥",
+          description:
+            syncResults.length > 0
+              ? failedSync.length === 0
+                ? `已自动同步新密钥至 ${syncedCount} 个已绑定 GitHub 仓库。`
+                : `已同步 ${syncedCount} 个仓库，${failedSync.length} 个仓库同步失败，请在上方点击重试安装。`
+              : undefined,
+          variant: failedSync.length > 0 ? "warning" : "success",
+        });
+      } else {
+        onToast({
+          title: res.config.enabled ? "已开启 Webhook 实时采集" : "已暂停 Webhook 实时采集",
+          variant: "success",
+        });
+      }
+    } catch (err) {
+      onToast({ title: err instanceof Error ? err.message : "保存失败", variant: "error" });
+    } finally {
+      setSavingConfig(false);
+    }
+  }
+
+  // Gate rendering to matching project
   const activeData = data && data.projectKey === workspace.project.key ? data : null;
   const isUnconfigured = activeData?.config.configured === false;
   const ghConnection = activeData?.github.connection ?? null;
   const oauthConfigured = activeData?.github.oauthConfigured ?? false;
   const boundRepos = useMemo(() => activeData?.boundRepos ?? [], [activeData]);
+  const allEvents = useMemo(() => activeData?.events ?? [], [activeData]);
+  const summary = activeData?.summary ?? { totalEvents: 0, linkedEvents: 0, unlinkedEvents: 0 };
+
   const boundFullNameSet = useMemo(
     () => new Set(boundRepos.map((r) => r.repoFullName.toLowerCase())),
     [boundRepos]
   );
+
+  const editableTasks = useMemo(
+    () =>
+      workspace.tasks.filter((t) =>
+        canRoleEditTask(currentUser.role, currentUser.id, t.assigneeId)
+      ),
+    [workspace.tasks, currentUser.role, currentUser.id]
+  );
+
+  const editableTaskIdSet = useMemo(
+    () => new Set(editableTasks.map((t) => t.id)),
+    [editableTasks]
+  );
+
+  const repoFilterOptions = useMemo(() => {
+    const set = new Set<string>();
+    for (const r of boundRepos) if (r.repoFullName) set.add(r.repoFullName);
+    for (const ev of allEvents) if (ev.repoFullName) set.add(ev.repoFullName);
+    return Array.from(set).sort();
+  }, [boundRepos, allEvents]);
+
+  const filteredEvents = useMemo(() => {
+    const q = eventSearch.trim().toLowerCase();
+    return allEvents.filter((ev) => {
+      if (attrFilter === "unlinked" && !ev.isUnlinked) return false;
+      if (attrFilter === "linked" && ev.isUnlinked) return false;
+      if (kindFilter && ev.kind !== kindFilter) return false;
+      if (repoFilter && ev.repoFullName !== repoFilter) return false;
+      if (q) {
+        const taskStr = ev.tasks.map((t) => `${t.key} ${t.title}`).join(" ");
+        const hay = `${ev.ref} ${ev.title} ${ev.author} ${ev.repoFullName} ${taskStr}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [allEvents, attrFilter, kindFilter, repoFilter, eventSearch]);
 
   const filteredRemoteRepos = useMemo(() => {
     const q = pickerQuery.trim().toLowerCase();
@@ -528,77 +621,170 @@ export function GitIntegrationView({
     );
   }, [remoteRepos, pickerQuery]);
 
-  async function handleSaveConfig(rotateSecret = false) {
-    if (!isAdmin || saving) return;
-    const wasUnconfigured = isUnconfigured;
-    setSaving(true);
+  // Assign Tasks modal helpers
+  function openAssignModal(ev: GitEventItem) {
+    setAssignTarget(ev);
+    setAssignTaskQuery("");
+    setSelectedTaskIds([]);
+  }
+
+  const assignAlreadyLinkedIds = useMemo(
+    () => new Set((assignTarget?.tasks ?? []).map((t) => t.id)),
+    [assignTarget]
+  );
+
+  const filteredAssignableTasks = useMemo(() => {
+    const q = assignTaskQuery.trim().toLowerCase();
+    return editableTasks.filter((t) => {
+      if (!q) return true;
+      return `${t.key} ${t.title}`.toLowerCase().includes(q);
+    });
+  }, [editableTasks, assignTaskQuery]);
+
+  async function handleAssignTasksSubmit() {
+    if (!assignTarget || selectedTaskIds.length === 0 || assigningTasks) return;
+    setAssigningTasks(true);
     try {
-      const res = await projectsApi.updateGitConfig(workspace.project.id, {
-        enabled,
-        onCommitStatusId: onCommitStatusId || null,
-        onPrOpenStatusId: onPrOpenStatusId || null,
-        onPrMergeStatusId: onPrMergeStatusId || null,
-        rotateSecret,
-      });
-      setRotateConfirmOpen(false);
-      await loadConfig(true);
-      const syncResults = res.config.webhookSyncResults ?? [];
-      const failedSync = syncResults.filter((r) => !r.synced);
-      const syncedCount = syncResults.filter((r) => r.synced).length;
+      await Promise.all(
+        selectedTaskIds.map((tid) =>
+          tasksApi.linkGitEvents(tid, { gitEventIds: [assignTarget.id] })
+        )
+      );
+      const count = selectedTaskIds.length;
+      const refLabel = assignTarget.ref;
+      setAssignTarget(null);
+      setSelectedTaskIds([]);
+      await Promise.all([loadConfig(), onRefresh?.()]);
       onToast({
-        title: rotateSecret
-          ? wasUnconfigured
-            ? "已初始化 Webhook 密钥"
-            : "已轮换 Webhook 密钥"
-          : "已保存 GitHub 自动流转规则",
-        description:
-          rotateSecret && syncResults.length > 0
-            ? failedSync.length === 0
-              ? `已自动同步新密钥至 ${syncedCount} 个已绑定 GitHub 仓库。`
-              : `已同步 ${syncedCount} 个仓库，${failedSync.length} 个仓库同步失败，请在上方点击重试安装。`
-            : undefined,
-        variant: failedSync.length > 0 ? "warning" : "success",
+        title: `已将 ${refLabel} 关联至 ${count} 项任务`,
+        variant: "success",
       });
     } catch (err) {
-      onToast({ title: err instanceof Error ? err.message : "保存失败", variant: "error" });
+      onToast({
+        title: err instanceof Error ? err.message : "关联任务失败",
+        variant: "error",
+      });
     } finally {
-      setSaving(false);
+      setAssigningTasks(false);
+    }
+  }
+
+  async function handleUnlinkFromEventRow(taskId: string, taskKey: string, gitEventId: string) {
+    const busyKey = `${taskId}:${gitEventId}`;
+    if (unlinkingKey) return;
+    setUnlinkingKey(busyKey);
+    try {
+      await tasksApi.unlinkGitEvent(taskId, gitEventId);
+      await Promise.all([loadConfig(), onRefresh?.()]);
+      onToast({
+        title: `已解除与 ${taskKey} 的关联`,
+        variant: "success",
+      });
+    } catch (err) {
+      onToast({
+        title: err instanceof Error ? err.message : "解除关联失败",
+        variant: "error",
+      });
+    } finally {
+      setUnlinkingKey(null);
+    }
+  }
+
+  // Manual Record modal helpers
+  function openRecordModal() {
+    setRecordModalOpen(true);
+    setRecKind("COMMIT");
+    setRecRef("");
+    setRecTitle("");
+    setRecUrl("");
+    setRecRepo(boundRepos.length === 1 ? boundRepos[0].repoFullName : "");
+    setRecState("");
+    setRecAuthor("");
+    setRecTaskIds([]);
+    setRecTaskQuery("");
+  }
+
+  const filteredRecordTasks = useMemo(() => {
+    const q = recTaskQuery.trim().toLowerCase();
+    return editableTasks.filter((t) => {
+      if (!q) return true;
+      return `${t.key} ${t.title}`.toLowerCase().includes(q);
+    });
+  }, [editableTasks, recTaskQuery]);
+
+  async function handleRecordEventSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    if (!canWrite || recordingEvent) return;
+    if (!recRef.trim() && !recUrl.trim()) {
+      onToast({ title: "请填写引用标识（SHA / PR号 / 分支 / 标签）或 Git 链接", variant: "error" });
+      return;
+    }
+    setRecordingEvent(true);
+    try {
+      await projectsApi.recordGitEvent(workspace.project.id, {
+        kind: recKind,
+        ref: recRef.trim() || undefined,
+        title: recTitle.trim() || undefined,
+        url: recUrl.trim() || undefined,
+        repoFullName: recRepo.trim() || undefined,
+        state: recState.trim() || undefined,
+        author: recAuthor.trim() || undefined,
+        taskIds: recTaskIds,
+      });
+      setRecordModalOpen(false);
+      await Promise.all([loadConfig(), onRefresh?.()]);
+      onToast({
+        title:
+          recTaskIds.length > 0
+            ? `已录入 Git 动作并归属至 ${recTaskIds.length} 项任务`
+            : "已录入 Git 动作（标记为未归属）",
+        variant: "success",
+      });
+    } catch (err) {
+      onToast({
+        title: err instanceof Error ? err.message : "录入 Git 动作失败",
+        variant: "error",
+      });
+    } finally {
+      setRecordingEvent(false);
     }
   }
 
   return (
     <FadeIn className="mx-auto max-w-[1200px] space-y-6 px-6 py-6">
       <PageHeader
-        title="GitHub 代码仓联动"
-        description={
-          <>
-            一键授权 GitHub 并绑定项目代码仓后，提交 Commit 或发起 Pull Request 时携带任务编号（如{" "}
-            <span className="font-mono-code font-medium text-fg">{workspace.project.key}-8</span>
-            ），系统将自动挂载代码链接并按规则推进任务状态。
-          </>
-        }
+        title="代码仓与全量 Git 动作追踪"
+        description="通过 GitHub Webhook 与主动同步全量采集项目仓库的 Commit、PR、Branch、Tag、Release 等所有 Git 动作。系统不依赖正则猜测，也不自动修改任务状态；未归属任何任务的动作将显性标出，支持页面手动归属或通过 MCP 关联。"
         actions={
-          <Button
-            variant="secondary"
-            size="sm"
-            disabled={loading}
-            onClick={() => void loadConfig(true)}
-          >
-            <RefreshCw className={cn("h-3.5 w-3.5", loading && "animate-spin")} />
-            <span>刷新动态</span>
-          </Button>
+          <div className="flex items-center gap-2">
+            {canWrite && (
+              <Button variant="primary" size="sm" onClick={openRecordModal}>
+                <Plus className="h-3.5 w-3.5" />
+                <span>手动录入 Git 动作</span>
+              </Button>
+            )}
+            <Button
+              variant="secondary"
+              size="sm"
+              disabled={loading}
+              onClick={() => void loadConfig()}
+            >
+              <RefreshCw className={cn("h-3.5 w-3.5", loading && "animate-spin")} />
+              <span>刷新动态</span>
+            </Button>
+          </div>
         }
       />
 
-      {/* Top Row: GitHub Connection & Bound Repos (7 cols) + Status Automation Rules (5 cols) */}
+      {/* Top Row: GitHub Connection & Bound Repos (7 cols) + Attribution Summary & Webhook Status (5 cols) */}
       <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
         <div className="space-y-5 lg:col-span-7">
-          {/* Card 1: Workspace GitHub OAuth Device Flow Connection */}
+          {/* Card 1: Workspace GitHub OAuth Device Flow Connection & Bound Repos */}
           <Card padding="md" className="space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2 text-label font-semibold text-fg">
                 <GitHubMark className="h-4 w-4 text-fg" />
-                <span>GitHub 一键授权连接</span>
+                <span>GitHub 一键授权与项目仓库</span>
               </div>
               <Badge
                 tone={ghConnection ? "success" : "neutral"}
@@ -689,8 +875,8 @@ export function GitIntegrationView({
                   <Alert tone="warning" icon={<AlertTriangle className="h-4 w-4" />}>
                     尚未配置 GitHub OAuth App Client ID（环境变量{" "}
                     <code className="font-mono-code">ORBIT_GITHUB_OAUTH_CLIENT_ID</code>
-                    ）。填入 Client ID 并开启 Device Flow 后即可零配置一键授权；下方仍可展开手动
-                    Webhook 凭据备用。
+                    ）。填入 Client ID 并开启 Device Flow 后即可一键授权；右侧仍可展开手动 Webhook
+                    凭据备用。
                   </Alert>
                 )}
 
@@ -700,8 +886,8 @@ export function GitIntegrationView({
                       通过 GitHub Device Flow 一步授权
                     </Text>
                     <Text variant="caption" tone="secondary" className="leading-relaxed">
-                      无需配置回调域名、无需手动复制 Webhook 密钥。授权后直接在下方勾选项目对应的
-                      GitHub 仓库，自动完成 Webhook 安装与代码联动。
+                      授权后直接在下方勾选项目对应的 GitHub 仓库，自动配置 Webhook 实时采集仓库全部
+                      Git 动作，也可随时点击「立即同步」全量回溯历史记录。
                     </Text>
                   </div>
                   {isAdmin ? (
@@ -725,7 +911,7 @@ export function GitIntegrationView({
               </div>
             )}
 
-            {/* Section B: Bound Repositories for Current Project */}
+            {/* Bound Repositories */}
             <div className="space-y-3 border-t border-hairline pt-4">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
@@ -744,7 +930,7 @@ export function GitIntegrationView({
 
               {activeData && !activeData.isPublicWebhookOrigin && boundRepos.length > 0 && (
                 <Alert tone="info" icon={<Info className="h-4 w-4" />}>
-                  检测到当前 Orbit 访问地址为本地或内网环境，GitHub 无法回调推送 Webhook；可随时点击仓库右侧的「立即同步」主动拉取最新提交与 PR。
+                  检测到当前 Orbit 访问地址为本地或内网环境，GitHub 无法回调推送 Webhook；可随时点击仓库右侧的「立即同步」全量拉取最新提交、PR、分支、标签与发布记录。
                 </Alert>
               )}
 
@@ -753,7 +939,7 @@ export function GitIntegrationView({
                   <Text variant="caption" tone="muted">
                     {ghConnection
                       ? isAdmin
-                        ? "当前项目尚未绑定 GitHub 仓库，点击右上角「绑定仓库」勾选一个或多个代码仓即可自动开启联动。"
+                        ? "当前项目尚未绑定 GitHub 仓库，点击右上角「绑定仓库」勾选一个或多个代码仓即可开始全量采集。"
                         : "当前项目尚未绑定 GitHub 仓库，请联系管理员绑定。"
                       : "完成上方 GitHub 一键授权后，即可在此为当前项目绑定一个或多个代码仓库。"}
                   </Text>
@@ -765,7 +951,7 @@ export function GitIntegrationView({
                     const isRepairing = repairingRepoId === repo.id;
                     const statusBadge =
                       repo.webhookStatus === "ACTIVE"
-                        ? { tone: "success" as const, label: "Webhook 实时推送" }
+                        ? { tone: "success" as const, label: "Webhook 实时采集" }
                         : repo.webhookStatus === "LOCAL_ONLY"
                           ? { tone: "neutral" as const, label: "本地 · 手动同步" }
                           : { tone: "warning" as const, label: "Webhook 待安装" };
@@ -823,20 +1009,26 @@ export function GitIntegrationView({
                         <div className="flex shrink-0 flex-wrap items-center gap-1.5">
                           {isAdmin &&
                             ghConnection &&
-                            activeData?.isPublicWebhookOrigin &&
-                            repo.webhookStatus !== "ACTIVE" && (
+                            activeData?.isPublicWebhookOrigin && (
                               <Button
                                 variant="secondary"
                                 size="xs"
                                 disabled={Boolean(repairingRepoId)}
                                 loading={isRepairing}
+                                title={
+                                  repo.webhookStatus === "ACTIVE"
+                                    ? "更新远端 Webhook 订阅事件（Push/PR/Branch/Tag/Release）"
+                                    : "安装 GitHub Webhook"
+                                }
                                 onClick={() => void handleRepairWebhook(repo)}
                               >
                                 {!isRepairing && <Wrench className="h-3 w-3" />}
-                                <span>安装 Webhook</span>
+                                <span>
+                                  {repo.webhookStatus === "ACTIVE" ? "更新 Webhook" : "安装 Webhook"}
+                                </span>
                               </Button>
                             )}
-                          {canSync && ghConnection && (
+                          {canWrite && ghConnection && (
                             <Button
                               variant="secondary"
                               size="xs"
@@ -846,7 +1038,7 @@ export function GitIntegrationView({
                               <RefreshCw
                                 className={cn("h-3 w-3", isSyncing && "animate-spin")}
                               />
-                              <span>{isSyncing ? "同步中..." : "立即同步"}</span>
+                              <span>{isSyncing ? "全量同步中..." : "立即同步"}</span>
                             </Button>
                           )}
                           {isAdmin && (
@@ -869,8 +1061,118 @@ export function GitIntegrationView({
               )}
             </div>
           </Card>
+        </div>
 
-          {/* Collapsible Advanced / Manual GitHub Webhook Fallback */}
+        {/* Right Column: Attribution Overview + Webhook Ingestion Control */}
+        <div className="space-y-5 lg:col-span-5">
+          <Card padding="md" className="space-y-4">
+            <div className="flex items-center justify-between gap-2">
+              <Text variant="label" className="font-semibold">
+                Git 动作归属总览
+              </Text>
+              <Badge
+                tone={summary.unlinkedEvents > 0 ? "warning" : "success"}
+                shape="pill"
+                size="xs"
+              >
+                {summary.unlinkedEvents > 0
+                  ? `${summary.unlinkedEvents} 条待归属`
+                  : "全部已归属"}
+              </Badge>
+            </div>
+
+            <div className="grid grid-cols-3 gap-2.5">
+              <button
+                type="button"
+                onClick={() => setAttrFilter("all")}
+                className={cn(
+                  "rounded-control border p-3 text-left transition-colors",
+                  attrFilter === "all"
+                    ? "border-accent-border bg-accent-soft/60"
+                    : "border-hairline bg-sidebar hover:bg-subtle/60"
+                )}
+              >
+                <Text variant="micro" tone="muted">
+                  全量动作
+                </Text>
+                <div className="mt-1 font-mono-code text-xl font-semibold text-fg tabular-nums">
+                  {summary.totalEvents}
+                </div>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setAttrFilter("unlinked")}
+                className={cn(
+                  "rounded-control border p-3 text-left transition-colors",
+                  attrFilter === "unlinked"
+                    ? "border-warning-border bg-warning-soft"
+                    : summary.unlinkedEvents > 0
+                      ? "border-warning-border/70 bg-warning-soft/50 hover:bg-warning-soft"
+                      : "border-hairline bg-sidebar hover:bg-subtle/60"
+                )}
+              >
+                <Text
+                  variant="micro"
+                  className={summary.unlinkedEvents > 0 ? "font-medium text-warning" : "text-fg-muted"}
+                >
+                  未归属任务
+                </Text>
+                <div
+                  className={cn(
+                    "mt-1 font-mono-code text-xl font-semibold tabular-nums",
+                    summary.unlinkedEvents > 0 ? "text-warning" : "text-fg"
+                  )}
+                >
+                  {summary.unlinkedEvents}
+                </div>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setAttrFilter("linked")}
+                className={cn(
+                  "rounded-control border p-3 text-left transition-colors",
+                  attrFilter === "linked"
+                    ? "border-success-border bg-success-soft/60"
+                    : "border-hairline bg-sidebar hover:bg-subtle/60"
+                )}
+              >
+                <Text variant="micro" tone="muted">
+                  已归属任务
+                </Text>
+                <div className="mt-1 font-mono-code text-xl font-semibold text-fg tabular-nums">
+                  {summary.linkedEvents}
+                </div>
+              </button>
+            </div>
+
+            <div className="space-y-2.5 rounded-card border border-hairline bg-sidebar p-3.5">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-caption font-semibold text-fg">
+                  <Webhook className="h-3.5 w-3.5 text-fg-muted" />
+                  <span>Webhook 全量采集接收</span>
+                </div>
+                <label className="inline-flex cursor-pointer items-center gap-2 text-caption text-fg-secondary">
+                  <input
+                    type="checkbox"
+                    disabled={!isAdmin || savingConfig || !activeData}
+                    checked={Boolean(activeData?.config.enabled)}
+                    onChange={(e) => void handleUpdateWebhookConfig({ enabled: e.target.checked })}
+                    className="h-3.5 w-3.5 rounded accent-accent"
+                  />
+                  <span>{activeData?.config.enabled ? "监听中" : "已暂停"}</span>
+                </label>
+              </div>
+              <Text variant="caption" tone="secondary" className="leading-relaxed">
+                Webhook 持续捕获仓库的全部 Push、PR、Branch、Tag 与 Release 事件并原样入库，
+                <strong className="font-medium text-fg">不做正则猜测、绝不自动修改任务状态</strong>
+                ；所有任务归属均由团队或 AI（MCP）按实际功能显式关联。
+              </Text>
+            </div>
+          </Card>
+
+          {/* Collapsible Manual Webhook Credentials */}
           <Card className="overflow-hidden">
             <button
               type="button"
@@ -908,7 +1210,7 @@ export function GitIntegrationView({
                 {isUnconfigured && (
                   <Alert tone="info" icon={<Info className="h-4 w-4" />}>
                     {isAdmin
-                      ? "当前项目尚未初始化 Webhook 密钥。绑定仓库、保存自动流转规则或点击「生成密钥」即可自动初始化。"
+                      ? "当前项目尚未初始化 Webhook 密钥。绑定仓库或点击「生成密钥」即可自动初始化。"
                       : "当前项目尚未初始化 GitHub Webhook 密钥，请联系管理员初始化。"}
                   </Alert>
                 )}
@@ -970,11 +1272,11 @@ export function GitIntegrationView({
                         <Button
                           variant="secondary"
                           size="sm"
-                          disabled={saving}
+                          disabled={savingConfig}
                           title={isUnconfigured ? "初始化项目 Webhook 密钥" : "轮换密钥"}
                           onClick={() =>
                             isUnconfigured
-                              ? void handleSaveConfig(true)
+                              ? void handleUpdateWebhookConfig({ rotateSecret: true })
                               : setRotateConfirmOpen(true)
                           }
                           className={cn(
@@ -992,14 +1294,9 @@ export function GitIntegrationView({
                 </div>
 
                 <div className="rounded-card border border-hairline bg-sidebar p-3.5">
-                  <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-                    <Text as="span" variant="caption" className="font-semibold text-fg">
-                      手动配置步骤（如需绕过自动安装）
-                    </Text>
-                    <Text as="span" variant="micro" tone="muted" className="font-mono-code">
-                      示例：feat({workspace.project.key}-8): 修复并发锁
-                    </Text>
-                  </div>
+                  <Text as="div" variant="caption" className="mb-2 font-semibold text-fg">
+                    手动配置步骤（如需绕过自动安装）
+                  </Text>
                   <ol className="list-decimal space-y-1 pl-4 text-caption leading-relaxed text-fg-secondary">
                     {GITHUB_MANUAL_STEPS.map((step, idx) => (
                       <li key={idx}>{step}</li>
@@ -1010,195 +1307,220 @@ export function GitIntegrationView({
             )}
           </Card>
         </div>
-
-        {/* Status Transition Rules */}
-        <Card padding="md" className="flex flex-col justify-between space-y-4 lg:col-span-5">
-          <div className="space-y-4">
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-2 text-label font-semibold text-fg">
-                <span>自动状态流转规则</span>
-                {formDirty && (
-                  <Badge tone="warning" size="xs">
-                    未保存
-                  </Badge>
-                )}
-              </div>
-              <label className="inline-flex cursor-pointer items-center gap-2 text-caption text-fg-secondary">
-                <input
-                  type="checkbox"
-                  disabled={!isAdmin}
-                  checked={enabled}
-                  onChange={(e) => {
-                    setEnabled(e.target.checked);
-                    setFormDirty(true);
-                  }}
-                  className="h-3.5 w-3.5 rounded accent-accent"
-                />
-                <span>启用联动</span>
-              </label>
-            </div>
-
-            <div className="space-y-3.5">
-              <Field
-                label="收到代码提交（Push Commit）"
-                hint="仅推进「待规划/待开始」任务，绝不倒退评审中或已完成任务。"
-              >
-                <Select
-                  disabled={!isAdmin}
-                  value={onCommitStatusId}
-                  onChange={(e) => {
-                    setOnCommitStatusId(e.target.value);
-                    setFormDirty(true);
-                  }}
-                >
-                  <option value="">仅关联提交，不修改状态</option>
-                  {workspace.statuses.map((s) => (
-                    <option key={s.id} value={s.id}>
-                      推进至「{s.name}」
-                    </option>
-                  ))}
-                </Select>
-              </Field>
-
-              <Field
-                label="发起合并请求（Open / Reopen PR）"
-                hint="仅响应新开/重开/就绪事件；编辑标题或 Draft PR 仅同步元信息。"
-              >
-                <Select
-                  disabled={!isAdmin}
-                  value={onPrOpenStatusId}
-                  onChange={(e) => {
-                    setOnPrOpenStatusId(e.target.value);
-                    setFormDirty(true);
-                  }}
-                >
-                  <option value="">仅关联 PR，不修改状态</option>
-                  {workspace.statuses.map((s) => (
-                    <option key={s.id} value={s.id}>
-                      流转至「{s.name}」
-                    </option>
-                  ))}
-                </Select>
-              </Field>
-
-              <Field
-                label="代码合并主干（Merge PR）"
-                hint="已标记「已完成」的任务不会因后续补充合并而被回退。"
-              >
-                <Select
-                  disabled={!isAdmin}
-                  value={onPrMergeStatusId}
-                  onChange={(e) => {
-                    setOnPrMergeStatusId(e.target.value);
-                    setFormDirty(true);
-                  }}
-                >
-                  <option value="">仅更新 PR 为已合并，不修改状态</option>
-                  {workspace.statuses.map((s) => (
-                    <option key={s.id} value={s.id}>
-                      流转至「{s.name}」（全子任务完成自动闭环父任务）
-                    </option>
-                  ))}
-                </Select>
-              </Field>
-            </div>
-          </div>
-
-          <div className="flex items-center justify-between border-t border-hairline pt-3.5">
-            <Text as="span" variant="caption" tone="muted">
-              {isAdmin ? "修改后立即作用于该项目所有绑定仓库" : "仅项目管理员可修改规则"}
-            </Text>
-            {isAdmin && (
-              <Button
-                variant="primary"
-                size="sm"
-                loading={saving}
-                onClick={() => void handleSaveConfig(false)}
-              >
-                {!saving && <Save className="h-3.5 w-3.5" />}
-                <span>{saving ? "保存中..." : "保存规则"}</span>
-              </Button>
-            )}
-          </div>
-        </Card>
       </div>
 
-      {/* Recent Project GitHub Links */}
+      {/* Full Untruncated Project Git Events Feed */}
       <Card className="overflow-hidden">
-        <div className="flex items-center justify-between border-b border-hairline px-5 py-3">
-          <Text variant="label" className="font-semibold">
-            最近关联的 GitHub 提交与 Pull Request ({activeData?.recentLinks.length ?? 0})
-          </Text>
-          <Text as="span" variant="caption" tone="muted">
-            点击任务编号直达详情
-          </Text>
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-hairline px-5 py-3.5">
+          <div className="flex flex-wrap items-center gap-2">
+            <Text variant="label" className="font-semibold">
+              项目全量 Git 动作流 ({filteredEvents.length}
+              {filteredEvents.length !== summary.totalEvents ? ` / ${summary.totalEvents}` : ""})
+            </Text>
+            {summary.unlinkedEvents > 0 && (
+              <Badge tone="warning" size="xs" className="gap-1">
+                <AlertTriangle className="h-3 w-3" />
+                {summary.unlinkedEvents} 条未归属任务
+              </Badge>
+            )}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="flex items-center gap-1 rounded-control border border-hairline bg-sidebar p-0.5">
+              <Button
+                variant={attrFilter === "all" ? "primary" : "ghost"}
+                size="xs"
+                onClick={() => setAttrFilter("all")}
+              >
+                全部 ({summary.totalEvents})
+              </Button>
+              <Button
+                variant={attrFilter === "unlinked" ? "primary" : "ghost"}
+                size="xs"
+                onClick={() => setAttrFilter("unlinked")}
+                className={
+                  attrFilter !== "unlinked" && summary.unlinkedEvents > 0
+                    ? "text-warning"
+                    : undefined
+                }
+              >
+                未归属 ({summary.unlinkedEvents})
+              </Button>
+              <Button
+                variant={attrFilter === "linked" ? "primary" : "ghost"}
+                size="xs"
+                onClick={() => setAttrFilter("linked")}
+              >
+                已归属 ({summary.linkedEvents})
+              </Button>
+            </div>
+
+            <Select
+              size="sm"
+              value={kindFilter}
+              onChange={(e) => setKindFilter(e.target.value)}
+              className="w-28"
+            >
+              <option value="">全部类型</option>
+              {GIT_EVENT_KIND_OPTIONS.map((opt) => (
+                <option key={opt.value} value={opt.value}>
+                  {opt.label}
+                </option>
+              ))}
+            </Select>
+
+            {repoFilterOptions.length > 1 && (
+              <Select
+                size="sm"
+                value={repoFilter}
+                onChange={(e) => setRepoFilter(e.target.value)}
+                className="w-40 font-mono-code"
+              >
+                <option value="">全部仓库</option>
+                {repoFilterOptions.map((repoName) => (
+                  <option key={repoName} value={repoName}>
+                    {repoName}
+                  </option>
+                ))}
+              </Select>
+            )}
+
+            <div className="relative">
+              <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-fg-muted" />
+              <Input
+                size="sm"
+                value={eventSearch}
+                onChange={(e) => setEventSearch(e.target.value)}
+                placeholder="搜索 ref / 说明 / 作者..."
+                className="w-56 pl-8"
+              />
+            </div>
+          </div>
         </div>
 
-        {!activeData || activeData.recentLinks.length === 0 ? (
+        {!activeData && loading ? (
+          <div className="flex items-center justify-center gap-2 p-10 text-caption text-fg-muted">
+            <Spinner size="sm" />
+            <span>正在加载项目全量 Git 动作...</span>
+          </div>
+        ) : filteredEvents.length === 0 ? (
           <div className="p-10 text-center text-caption text-fg-muted">
-            {!activeData && loading
-              ? "正在加载代码关联动态..."
-              : `暂无代码关联记录。绑定 GitHub 仓库后，在 Commit 或 PR 中包含任务编号（如 ${workspace.project.key}-1）即可自动关联。`}
+            {summary.totalEvents === 0
+              ? "当前项目尚无任何 Git 动作记录。绑定仓库后可通过 Webhook 自动采集、点击「立即同步」全量拉取，或通过「手动录入」/ MCP 登记。"
+              : "当前筛选条件下暂无匹配的 Git 动作。"}
           </div>
         ) : (
           <div className="divide-y divide-hairline">
-            {activeData.recentLinks.map((link) => {
-              const stateBadgeTone =
-                link.state === "MERGED"
-                  ? "success"
-                  : link.state === "OPEN"
-                    ? "accent"
-                    : "neutral";
-
+            {filteredEvents.map((ev) => {
+              const stateBadgeTone = getGitStateBadgeTone(ev.state);
               return (
                 <div
-                  key={link.id}
-                  className="flex flex-wrap items-center justify-between gap-3 px-5 py-3 text-caption transition-colors duration-[var(--duration-fast)] hover:bg-subtle/70"
+                  key={ev.id}
+                  className={cn(
+                    "relative flex flex-col gap-2.5 px-5 py-3 text-caption transition-colors duration-[var(--duration-fast)] hover:bg-subtle/60 lg:flex-row lg:items-center lg:justify-between",
+                    ev.isUnlinked && "bg-warning-soft/25 pl-6"
+                  )}
                 >
-                  <div className="flex min-w-0 flex-1 items-center gap-2.5">
-                    {link.kind === "PR" ? (
-                      <GitPullRequest className="h-3.5 w-3.5 shrink-0 text-fg-muted" />
-                    ) : (
-                      <GitCommitHorizontal className="h-3.5 w-3.5 shrink-0 text-fg-muted" />
-                    )}
-                    <Badge tone="neutral" size="xs" className="font-mono-code">
-                      {link.repoFullName || "GitHub"}
-                    </Badge>
-                    <Text as="span" variant="mono" className="shrink-0 font-semibold">
-                      {link.ref}
-                    </Text>
-                    <Badge tone={stateBadgeTone} size="xs" className="font-mono-code">
-                      {link.state}
-                    </Badge>
-                    <Text as="span" variant="label" className="truncate">
-                      {link.title}
-                    </Text>
-                    {isSafeHttpUrl(link.url) && (
-                      <a
-                        href={link.url}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        title="在 GitHub 中打开"
-                        className="shrink-0 text-fg-muted transition-colors hover:text-accent"
-                      >
-                        <ExternalLink className="h-3.5 w-3.5" />
-                      </a>
-                    )}
+                  {ev.isUnlinked && (
+                    <span
+                      className="absolute inset-y-0 left-0 w-[3px] bg-warning-solid"
+                      title="尚未归属到任何任务"
+                    />
+                  )}
+
+                  {/* Left: Git Event Metadata */}
+                  <div className="min-w-0 flex-1 space-y-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <GitEventKindIcon kind={ev.kind} />
+                      <GitEventKindBadge kind={ev.kind} />
+                      <Badge tone="neutral" size="xs" className="font-mono-code">
+                        {ev.repoFullName || (ev.provider === "GIT" ? "本地 Git" : "GitHub")}
+                      </Badge>
+                      <Text as="span" variant="mono" className="shrink-0 font-semibold">
+                        {ev.ref}
+                      </Text>
+                      <Badge tone={stateBadgeTone} size="xs" className="font-mono-code">
+                        {ev.state}
+                      </Badge>
+                      <Text as="span" variant="label" className="truncate">
+                        {ev.title}
+                      </Text>
+                      {isSafeHttpUrl(ev.url) && (
+                        <a
+                          href={ev.url}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          title="在 GitHub 中打开"
+                          className="shrink-0 text-fg-muted transition-colors hover:text-accent"
+                        >
+                          <ExternalLink className="h-3.5 w-3.5" />
+                        </a>
+                      )}
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-3 pl-5 text-micro text-fg-muted">
+                      {ev.author && <span>作者：{ev.author}</span>}
+                      <span className="font-mono-code">
+                        时间：{formatShortTime(ev.occurredAt)}
+                      </span>
+                    </div>
                   </div>
 
-                  <div className="flex shrink-0 items-center gap-2.5">
-                    <Text as="span" variant="caption" tone="muted">
-                      {link.author}
-                    </Text>
-                    <Button
-                      variant="subtle"
-                      size="xs"
-                      className="h-6 px-2 font-mono-code text-accent hover:not-disabled:border-accent-border hover:not-disabled:text-accent"
-                      onClick={() => onSelectTask(link.task.id)}
-                    >
-                      {link.task.key}
-                    </Button>
-                    <StatusPill name={link.task.status.name} color={link.task.status.color} />
+                  {/* Right: Attribution Status, Linked Task Pills, & Manual Assign Action */}
+                  <div className="flex shrink-0 flex-wrap items-center gap-2 pl-5 lg:pl-0">
+                    {ev.isUnlinked ? (
+                      <Badge tone="warning" shape="pill" size="xs" className="gap-1 font-medium">
+                        <AlertTriangle className="h-3 w-3" />
+                        未归属
+                      </Badge>
+                    ) : (
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {ev.tasks.map((t) => {
+                          const canUnlinkThis = editableTaskIdSet.has(t.id);
+                          const isUnlinkingThis = unlinkingKey === `${t.id}:${ev.id}`;
+                          return (
+                            <div
+                              key={t.id}
+                              className="inline-flex items-center gap-1 rounded-control border border-hairline bg-surface px-1.5 py-0.5"
+                            >
+                              <button
+                                type="button"
+                                onClick={() => onSelectTask(t.id)}
+                                title={`${t.key} · ${t.title}`}
+                                className="inline-flex items-center gap-1.5 font-mono-code text-caption font-medium text-accent hover:underline"
+                              >
+                                <span>{t.key}</span>
+                              </button>
+                              <StatusPill name={t.status.name} color={t.status.color} />
+                              {canUnlinkThis && (
+                                <button
+                                  type="button"
+                                  disabled={Boolean(unlinkingKey)}
+                                  title={`解除与 ${t.key} 的关联`}
+                                  onClick={() =>
+                                    void handleUnlinkFromEventRow(t.id, t.key, ev.id)
+                                  }
+                                  className="rounded p-0.5 text-fg-muted transition-colors hover:text-danger disabled:opacity-40"
+                                >
+                                  <X className={cn("h-3 w-3", isUnlinkingThis && "animate-pulse")} />
+                                </button>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+
+                    {canWrite && editableTasks.length > 0 && (
+                      <Button
+                        variant={ev.isUnlinked ? "primary" : "secondary"}
+                        size="xs"
+                        onClick={() => openAssignModal(ev)}
+                      >
+                        <Link2 className="h-3 w-3" />
+                        <span>{ev.isUnlinked ? "关联任务" : "追加任务"}</span>
+                      </Button>
+                    )}
                   </div>
                 </div>
               );
@@ -1207,7 +1529,284 @@ export function GitIntegrationView({
         )}
       </Card>
 
-      {/* Modal 1: GitHub OAuth Device Flow Modal */}
+      {/* Modal 1: Assign Tasks to a Git Event */}
+      <Modal
+        open={Boolean(assignTarget)}
+        onClose={() => {
+          if (!assigningTasks) setAssignTarget(null);
+        }}
+        title={assignTarget ? `归属 Git 动作 · ${assignTarget.ref}` : "关联任务"}
+        subtitle="支持将单条 Git 动作归属给一个或多个任务；关联后不会修改任务状态"
+        maxWidth="max-w-lg"
+      >
+        {assignTarget && (
+          <div className="space-y-4">
+            <div className="rounded-card border border-hairline bg-sidebar p-3 text-caption">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <GitEventKindIcon kind={assignTarget.kind} />
+                <GitEventKindBadge kind={assignTarget.kind} />
+                <Text as="span" variant="mono" className="font-semibold">
+                  {assignTarget.ref}
+                </Text>
+                <Badge tone="neutral" size="xs" className="font-mono-code">
+                  {assignTarget.repoFullName || "本地 Git"}
+                </Badge>
+              </div>
+              <Text variant="caption" tone="secondary" className="mt-1">
+                {assignTarget.title}
+              </Text>
+            </div>
+
+            <div className="relative">
+              <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-fg-muted" />
+              <Input
+                size="sm"
+                value={assignTaskQuery}
+                onChange={(e) => setAssignTaskQuery(e.target.value)}
+                placeholder="按任务编号或标题搜索..."
+                className="pl-8"
+              />
+            </div>
+
+            <div className="max-h-[280px] divide-y divide-hairline overflow-y-auto rounded-card border border-hairline">
+              {filteredAssignableTasks.length === 0 ? (
+                <div className="py-8 text-center text-caption text-fg-muted">
+                  没有匹配的可操作任务
+                </div>
+              ) : (
+                filteredAssignableTasks.map((t) => {
+                  const already = assignAlreadyLinkedIds.has(t.id);
+                  const checked = selectedTaskIds.includes(t.id);
+                  return (
+                    <label
+                      key={t.id}
+                      className={cn(
+                        "flex cursor-pointer items-center justify-between gap-2 px-3 py-2 text-caption hover:bg-subtle/60",
+                        already && "cursor-default opacity-60"
+                      )}
+                    >
+                      <div className="flex min-w-0 items-center gap-2">
+                        <input
+                          type="checkbox"
+                          disabled={already}
+                          checked={already || checked}
+                          onChange={() =>
+                            setSelectedTaskIds((prev) =>
+                              prev.includes(t.id)
+                                ? prev.filter((id) => id !== t.id)
+                                : [...prev, t.id]
+                            )
+                          }
+                          className="h-3.5 w-3.5 rounded accent-accent"
+                        />
+                        <Text as="span" variant="mono" tone="muted" className="shrink-0">
+                          {t.key}
+                        </Text>
+                        <span className="truncate text-fg">{t.title}</span>
+                      </div>
+                      <div className="flex shrink-0 items-center gap-1.5">
+                        {already && (
+                          <Badge tone="success" size="xs">
+                            已关联
+                          </Badge>
+                        )}
+                        <StatusPill name={t.status.name} color={t.status.color} />
+                      </div>
+                    </label>
+                  );
+                })
+              )}
+            </div>
+
+            <div className="flex items-center justify-between border-t border-hairline pt-3">
+              <Text as="span" variant="caption" tone="muted">
+                已新选 {selectedTaskIds.length} 项任务
+              </Text>
+              <div className="flex items-center gap-2">
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  disabled={assigningTasks}
+                  onClick={() => setAssignTarget(null)}
+                >
+                  取消
+                </Button>
+                <Button
+                  variant="primary"
+                  size="sm"
+                  loading={assigningTasks}
+                  disabled={selectedTaskIds.length === 0}
+                  onClick={() => void handleAssignTasksSubmit()}
+                >
+                  确认关联 ({selectedTaskIds.length})
+                </Button>
+              </div>
+            </div>
+          </div>
+        )}
+      </Modal>
+
+      {/* Modal 2: Manual Record Git Event Modal */}
+      <Modal
+        open={recordModalOpen}
+        onClose={() => {
+          if (!recordingEvent) setRecordModalOpen(false);
+        }}
+        title="手动录入 Git 动作"
+        subtitle="登记任意 Commit、PR、Branch、Tag、Release、Merge、Revert 等动作并选择归属任务"
+        maxWidth="max-w-xl"
+      >
+        <form onSubmit={handleRecordEventSubmit} className="space-y-3">
+          <div className="grid grid-cols-2 gap-3">
+            <Field label="Git 动作类型" required>
+              <Select
+                size="sm"
+                value={recKind}
+                onChange={(e) => setRecKind(e.target.value as GitEventKind)}
+              >
+                {GIT_EVENT_KIND_OPTIONS.map((opt) => (
+                  <option key={opt.value} value={opt.value}>
+                    {opt.label}
+                  </option>
+                ))}
+              </Select>
+            </Field>
+            <Field label="引用标识（SHA / PR号 / 分支 / 标签）">
+              <Input
+                size="sm"
+                value={recRef}
+                onChange={(e) => setRecRef(e.target.value)}
+                placeholder="如 a83f21c / #42 / feat/auth / v1.5.0"
+                className="font-mono-code"
+              />
+            </Field>
+          </div>
+
+          <Field label="标题 / 动作说明">
+            <Input
+              size="sm"
+              value={recTitle}
+              onChange={(e) => setRecTitle(e.target.value)}
+              placeholder="如 feat: 实现全量 Git 动作显式归属"
+            />
+          </Field>
+
+          <Field
+            label="Git 链接 URL（可选）"
+            hint="粘贴 GitHub Commit / PR / Branch / Release 链接时会自动补全仓库与引用标识"
+          >
+            <Input
+              size="sm"
+              value={recUrl}
+              onChange={(e) => setRecUrl(e.target.value)}
+              placeholder="https://github.com/owner/repo/commit/..."
+            />
+          </Field>
+
+          <div className="grid grid-cols-3 gap-2.5">
+            <Field label="仓库名（可选）">
+              <Input
+                size="sm"
+                value={recRepo}
+                onChange={(e) => setRecRepo(e.target.value)}
+                placeholder="owner/repo"
+                list="bound-repos-datalist"
+                className="font-mono-code"
+              />
+              <datalist id="bound-repos-datalist">
+                {boundRepos.map((r) => (
+                  <option key={r.id} value={r.repoFullName} />
+                ))}
+              </datalist>
+            </Field>
+            <Field label="状态（可选）">
+              <Input
+                size="sm"
+                value={recState}
+                onChange={(e) => setRecState(e.target.value)}
+                placeholder="COMMITTED / MERGED"
+                className="font-mono-code"
+              />
+            </Field>
+            <Field label="作者（可选）">
+              <Input
+                size="sm"
+                value={recAuthor}
+                onChange={(e) => setRecAuthor(e.target.value)}
+                placeholder={currentUser.name}
+              />
+            </Field>
+          </div>
+
+          <div className="space-y-2 border-t border-hairline pt-3">
+            <div className="flex items-center justify-between">
+              <Text variant="caption" className="font-medium text-fg">
+                归属任务（可多选，已选 {recTaskIds.length} 项）
+              </Text>
+              <Input
+                size="xs"
+                value={recTaskQuery}
+                onChange={(e) => setRecTaskQuery(e.target.value)}
+                placeholder="筛选任务..."
+                className="w-40"
+              />
+            </div>
+            <div className="max-h-[128px] divide-y divide-hairline overflow-y-auto rounded-card border border-hairline">
+              {filteredRecordTasks.length === 0 ? (
+                <div className="py-5 text-center text-caption text-fg-muted">
+                  暂无可关联任务（留空将记录为「未归属」）
+                </div>
+              ) : (
+                filteredRecordTasks.map((t) => {
+                  const checked = recTaskIds.includes(t.id);
+                  return (
+                    <label
+                      key={t.id}
+                      className="flex cursor-pointer items-center justify-between gap-2 px-3 py-1.5 text-caption hover:bg-subtle/60"
+                    >
+                      <div className="flex min-w-0 items-center gap-2">
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() =>
+                            setRecTaskIds((prev) =>
+                              prev.includes(t.id)
+                                ? prev.filter((id) => id !== t.id)
+                                : [...prev, t.id]
+                            )
+                          }
+                          className="h-3.5 w-3.5 rounded accent-accent"
+                        />
+                        <Text as="span" variant="mono" tone="muted" className="shrink-0">
+                          {t.key}
+                        </Text>
+                        <span className="truncate">{t.title}</span>
+                      </div>
+                      <StatusPill name={t.status.name} color={t.status.color} />
+                    </label>
+                  );
+                })
+              )}
+            </div>
+          </div>
+
+          <div className="flex justify-end gap-2 border-t border-hairline pt-3">
+            <Button
+              variant="secondary"
+              size="sm"
+              disabled={recordingEvent}
+              onClick={() => setRecordModalOpen(false)}
+            >
+              取消
+            </Button>
+            <Button type="submit" variant="primary" size="sm" loading={recordingEvent}>
+              保存 Git 动作
+            </Button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* Modal 3: GitHub OAuth Device Flow Modal */}
       <Modal
         open={deviceModalOpen}
         onClose={() => {
@@ -1298,7 +1897,7 @@ export function GitIntegrationView({
                 </div>
                 <Text variant="micro" tone="muted">
                   将申请权限：<span className="font-mono-code">repo</span>、
-                  <span className="font-mono-code">admin:repo_hook</span>（用于拉取私有仓并自动创建
+                  <span className="font-mono-code">admin:repo_hook</span>（用于全量拉取仓库并自动创建
                   Webhook）
                 </Text>
               </div>
@@ -1334,12 +1933,12 @@ export function GitIntegrationView({
         </div>
       </Modal>
 
-      {/* Modal 2: GitHub Repository Picker Modal */}
+      {/* Modal 4: GitHub Repository Picker Modal */}
       <Modal
         open={pickerOpen}
         onClose={() => setPickerOpen(false)}
         title={`为项目 ${workspace.project.key} 绑定 GitHub 仓库`}
-        subtitle="选择仓库后将自动配置项目专属 Webhook（本地/内网环境可点击立即同步）"
+        subtitle="选择仓库后将自动配置全量 Webhook 采集（本地/内网环境可点击立即同步）"
         maxWidth="max-w-xl"
       >
         <div className="space-y-4">
@@ -1378,7 +1977,9 @@ export function GitIntegrationView({
               </div>
             ) : filteredRemoteRepos.length === 0 ? (
               <div className="py-10 text-center text-caption text-fg-muted">
-                {pickerQuery ? "没有匹配该关键词的仓库，可在下方直接输入 owner/repo 绑定。" : "未获取到可访问的 GitHub 仓库。"}
+                {pickerQuery
+                  ? "没有匹配该关键词的仓库，可在下方直接输入 owner/repo 绑定。"
+                  : "未获取到可访问的 GitHub 仓库。"}
               </div>
             ) : (
               filteredRemoteRepos.map((repo) => {
@@ -1451,7 +2052,6 @@ export function GitIntegrationView({
             </div>
           )}
 
-          {/* Manual owner/repo direct bind fallback (for orgs with >100 repos) */}
           <form
             onSubmit={(e) => {
               e.preventDefault();
@@ -1483,8 +2083,8 @@ export function GitIntegrationView({
       <ConfirmDialog
         open={rotateConfirmOpen}
         onClose={() => setRotateConfirmOpen(false)}
-        onConfirm={() => void handleSaveConfig(true)}
-        loading={saving}
+        onConfirm={() => void handleUpdateWebhookConfig({ rotateSecret: true })}
+        loading={savingConfig}
         title="确认轮换 Webhook 密钥"
         description="旧密钥将立即失效。已自动托管 Webhook 的绑定仓库将同步更新新密钥；如您曾在其他仓库手动配置过旧密钥，请一并更新。"
         confirmLabel="确认重置密钥"
@@ -1510,7 +2110,7 @@ export function GitIntegrationView({
         title="确认解绑 GitHub 仓库"
         description={
           unbindTarget
-            ? `解绑 ${unbindTarget.repoFullName} 后，Orbit 将尝试自动移除该仓库中托管的 Webhook（已关联的历史 Commit/PR 记录会保留）。`
+            ? `解绑 ${unbindTarget.repoFullName} 后，Orbit 将尝试自动移除该仓库中托管的 Webhook（已采集的历史 Git 动作及任务归属记录会完整保留）。`
             : undefined
         }
         confirmLabel="确认解绑"

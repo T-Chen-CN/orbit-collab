@@ -1,21 +1,32 @@
 "use client";
 
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertOctagon,
   Clock,
   ExternalLink,
   GitBranch,
   GitCommitHorizontal,
-  GitPullRequest,
   Link2,
   Lock,
   Plus,
+  RefreshCw,
+  Search,
   Trash2,
+  Unlink,
   X,
 } from "lucide-react";
-import { tasksApi } from "@/client/api";
-import { AgentBadge, BlockerBadge, RoleTagBadge, StatusPill } from "@/components/domain";
+import { projectsApi, tasksApi } from "@/client/api";
+import {
+  AgentBadge,
+  BlockerBadge,
+  GIT_EVENT_KIND_OPTIONS,
+  GitEventKindBadge,
+  GitEventKindIcon,
+  RoleTagBadge,
+  StatusPill,
+  getGitStateBadgeTone,
+} from "@/components/domain";
 import {
   Avatar,
   Badge,
@@ -27,14 +38,29 @@ import {
   Field,
   IconButton,
   Input,
+  Modal,
   ProgressBar,
   Select,
   Spinner,
   Text,
   Textarea,
 } from "@/design-system";
-import type { TaskDetailData, ToastItem, UserSummary } from "@/shared/types/orbit";
+import type {
+  GitEventItem,
+  GitEventKind,
+  TaskDetailData,
+  ToastItem,
+  UserSummary,
+} from "@/shared/types/orbit";
 import { canRoleEditTask, cn } from "@/shared/utils";
+
+function formatCompactDateTime(iso: string | null | undefined): string {
+  if (!iso) return "";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "";
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${pad(d.getMonth() + 1)}/${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
 
 export function TaskDetailDrawer({
   taskId,
@@ -65,6 +91,27 @@ export function TaskDetailDrawer({
   const [addingDep, setAddingDep] = useState(false);
   const [removingDepId, setRemovingDepId] = useState<string | null>(null);
   const [loggingTime, setLoggingTime] = useState(false);
+  const [unlinkingGitEventId, setUnlinkingGitEventId] = useState<string | null>(null);
+
+  // Git event attribution modal state
+  const [gitModalOpen, setGitModalOpen] = useState(false);
+  const [gitModalTab, setGitModalTab] = useState<"pick" | "manual">("pick");
+  const [projectGitEvents, setProjectGitEvents] = useState<GitEventItem[]>([]);
+  const [loadingProjectGitEvents, setLoadingProjectGitEvents] = useState(false);
+  const [gitPickFilter, setGitPickFilter] = useState<"unlinked" | "all">("unlinked");
+  const [gitPickKind, setGitPickKind] = useState<string>("");
+  const [gitPickQuery, setGitPickQuery] = useState("");
+  const [selectedGitEventIds, setSelectedGitEventIds] = useState<string[]>([]);
+  const [linkingGit, setLinkingGit] = useState(false);
+
+  // Manual Git event form inside modal
+  const [manualKind, setManualKind] = useState<GitEventKind>("COMMIT");
+  const [manualRef, setManualRef] = useState("");
+  const [manualTitle, setManualTitle] = useState("");
+  const [manualRepo, setManualRepo] = useState("");
+  const [manualUrl, setManualUrl] = useState("");
+  const [manualState, setManualState] = useState("");
+  const [manualAuthor, setManualAuthor] = useState("");
 
   // Editable draft fields
   const [title, setTitle] = useState("");
@@ -152,6 +199,7 @@ export function TaskDetailDrawer({
       abortRef.current?.abort();
       setLoading(false);
       setDeleteConfirmOpen(false);
+      setGitModalOpen(false);
     }
     return () => {
       abortRef.current?.abort();
@@ -313,6 +361,140 @@ export function TaskDetailDrawer({
     }
   }
 
+  const loadProjectGitEventsForPicker = useCallback(async (projectId: string) => {
+    setLoadingProjectGitEvents(true);
+    try {
+      const res = await projectsApi.listGitEvents(projectId);
+      setProjectGitEvents(res.events);
+    } catch (err) {
+      onToastRef.current({
+        title: err instanceof Error ? err.message : "拉取项目 Git 动作列表失败",
+        variant: "error",
+      });
+    } finally {
+      setLoadingProjectGitEvents(false);
+    }
+  }, []);
+
+  function handleOpenGitLinkModal() {
+    if (!detail || !canEdit) return;
+    setGitModalOpen(true);
+    setGitModalTab("pick");
+    setGitPickFilter("unlinked");
+    setGitPickKind("");
+    setGitPickQuery("");
+    setSelectedGitEventIds([]);
+    setManualKind("COMMIT");
+    setManualRef("");
+    setManualTitle("");
+    setManualRepo("");
+    setManualUrl("");
+    setManualState("");
+    setManualAuthor("");
+    void loadProjectGitEventsForPicker(detail.projectId);
+  }
+
+  function toggleSelectedGitEventId(eventId: string) {
+    setSelectedGitEventIds((prev) =>
+      prev.includes(eventId) ? prev.filter((id) => id !== eventId) : [...prev, eventId]
+    );
+  }
+
+  async function handleSubmitPickedGitEvents() {
+    if (!detail || !canEdit || linkingGit || selectedGitEventIds.length === 0) return;
+    setLinkingGit(true);
+    try {
+      const res = await tasksApi.linkGitEvents(detail.id, { gitEventIds: selectedGitEventIds });
+      setGitModalOpen(false);
+      setSelectedGitEventIds([]);
+      await loadDetail(detail.id, true);
+      await onRefresh();
+      onToast({
+        title: `已为 ${detail.key} 关联 ${res.newlyLinkedCount} 条 Git 动作`,
+        variant: "success",
+      });
+    } catch (err) {
+      onToast({ title: err instanceof Error ? err.message : "关联 Git 动作失败", variant: "error" });
+    } finally {
+      setLinkingGit(false);
+    }
+  }
+
+  async function handleSubmitManualGitEvent(e: React.FormEvent) {
+    e.preventDefault();
+    if (!detail || !canEdit || linkingGit) return;
+    if (!manualRef.trim() && !manualUrl.trim()) {
+      onToast({ title: "请填写引用标识（如 Commit SHA / PR 号 / 分支名）或 Git 链接", variant: "error" });
+      return;
+    }
+    setLinkingGit(true);
+    try {
+      await tasksApi.linkGitEvents(detail.id, {
+        events: [
+          {
+            kind: manualKind,
+            ref: manualRef.trim() || undefined,
+            title: manualTitle.trim() || undefined,
+            repoFullName: manualRepo.trim() || undefined,
+            url: manualUrl.trim() || undefined,
+            state: manualState.trim() || undefined,
+            author: manualAuthor.trim() || undefined,
+          },
+        ],
+      });
+      setGitModalOpen(false);
+      await loadDetail(detail.id, true);
+      await onRefresh();
+      onToast({ title: `已为 ${detail.key} 录入并关联 Git 动作`, variant: "success" });
+    } catch (err) {
+      onToast({ title: err instanceof Error ? err.message : "录入关联失败", variant: "error" });
+    } finally {
+      setLinkingGit(false);
+    }
+  }
+
+  async function handleUnlinkGitEvent(gitEventId: string) {
+    if (!detail || !canEdit || unlinkingGitEventId) return;
+    setUnlinkingGitEventId(gitEventId);
+    try {
+      await tasksApi.unlinkGitEvent(detail.id, gitEventId);
+      await loadDetail(detail.id, true);
+      await onRefresh();
+      onToast({
+        title: "已解除该条 Git 动作关联",
+        description: "原 Git 动作仍保留在项目中，若无其他任务关联将标记为未归属。",
+        variant: "success",
+      });
+    } catch (err) {
+      onToast({ title: err instanceof Error ? err.message : "解除关联失败", variant: "error" });
+    } finally {
+      setUnlinkingGitEventId(null);
+    }
+  }
+
+  const linkedGitEventIdSet = useMemo(
+    () => new Set((detail?.gitLinks ?? []).map((g) => g.gitEventId)),
+    [detail?.gitLinks]
+  );
+
+  const filteredPickerGitEvents = useMemo(() => {
+    const q = gitPickQuery.trim().toLowerCase();
+    return projectGitEvents.filter((ev) => {
+      if (gitPickFilter === "unlinked" && !ev.isUnlinked) return false;
+      if (gitPickKind && ev.kind !== gitPickKind) return false;
+      if (q) {
+        const hay = `${ev.ref} ${ev.title} ${ev.author} ${ev.repoFullName}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [projectGitEvents, gitPickFilter, gitPickKind, gitPickQuery]);
+
+  const unlinkedProjectGitCount = useMemo(
+    () => projectGitEvents.filter((ev) => ev.isUnlinked).length,
+    [projectGitEvents]
+  );
+
   const candidatePredecessors = (detail?.projectTasks ?? []).filter(
     (t) => t.id !== detail?.id && !detail?.predecessors.some((p) => p.taskId === t.id)
   );
@@ -340,7 +522,7 @@ export function TaskDetailDrawer({
       <Drawer
         open={Boolean(taskId)}
         onClose={onClose}
-        disableEscape={deleteConfirmOpen || disableEscape}
+        disableEscape={deleteConfirmOpen || gitModalOpen || disableEscape}
         ariaLabel={visibleDetail ? `任务详情 ${visibleDetail.key}` : "任务详情"}
         widthClass="w-full max-w-[560px]"
         className="bg-elevated"
@@ -920,64 +1102,93 @@ export function TaskDetailDrawer({
                 )}
               </div>
 
-              {/* Linked Git Commits & Pull Requests */}
+              {/* Linked Git Activities (Full, untruncated, supports all Git action kinds & multiple commits) */}
               <div className="space-y-2.5 rounded-card border border-hairline bg-sidebar p-3.5">
-                <div className="flex items-center justify-between">
+                <div className="flex items-center justify-between gap-2">
                   <span className="flex items-center gap-1.5 text-label font-semibold text-fg">
-                    <GitPullRequest className="h-3.5 w-3.5 text-fg-muted" />
-                    关联代码提交与 PR ({detail.gitLinks?.length ?? 0})
+                    <GitCommitHorizontal className="h-3.5 w-3.5 text-fg-muted" />
+                    关联的 Git 动作 ({detail.gitLinks?.length ?? 0})
                   </span>
-                  <Text as="span" variant="micro" tone="muted" className="font-mono-code">
-                    提交含 {detail.key} 自动关联
-                  </Text>
+                  {canEdit ? (
+                    <Button variant="secondary" size="xs" onClick={handleOpenGitLinkModal}>
+                      <Plus className="h-3 w-3" />
+                      <span>关联 Git 动作</span>
+                    </Button>
+                  ) : (
+                    <Text as="span" variant="micro" tone="muted">
+                      按功能显式归属（全量记录）
+                    </Text>
+                  )}
                 </div>
 
                 {detail.gitLinks && detail.gitLinks.length > 0 ? (
                   <Card elevation="flat" className="divide-y divide-hairline overflow-hidden">
                     {detail.gitLinks.map((g) => {
-                      const stateBadgeTone =
-                        g.state === "MERGED"
-                          ? "success"
-                          : g.state === "OPEN"
-                            ? "accent"
-                            : "neutral";
+                      const stateBadgeTone = getGitStateBadgeTone(g.state);
                       const safeUrl = /^https?:\/\//i.test(g.url);
+                      const isUnlinking = unlinkingGitEventId === g.gitEventId;
                       return (
                         <div
                           key={g.id}
-                          className="flex items-center justify-between gap-2 px-2.5 py-2 text-caption"
+                          className="flex flex-col gap-1.5 px-2.5 py-2 text-caption"
                         >
-                          <div className="flex min-w-0 items-center gap-2">
-                            {g.kind === "PR" ? (
-                              <GitPullRequest className="h-3.5 w-3.5 shrink-0 text-fg-muted" />
-                            ) : (
-                              <GitCommitHorizontal className="h-3.5 w-3.5 shrink-0 text-fg-muted" />
-                            )}
-                            <Badge tone="neutral" size="xs" className="font-mono-code">
-                              {g.repoFullName || "GitHub"}
-                            </Badge>
-                            <Text as="span" variant="mono" className="shrink-0 font-semibold">
-                              {g.ref}
-                            </Text>
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="flex min-w-0 items-center gap-1.5">
+                              <GitEventKindIcon kind={g.kind} />
+                              <GitEventKindBadge kind={g.kind} />
+                              <Badge tone="neutral" size="xs" className="font-mono-code">
+                                {g.repoFullName || (g.provider === "GIT" ? "本地 Git" : "GitHub")}
+                              </Badge>
+                              <Text as="span" variant="mono" className="shrink-0 font-semibold">
+                                {g.ref}
+                              </Text>
+                            </div>
+                            <div className="flex shrink-0 items-center gap-1.5">
+                              <Badge tone={stateBadgeTone} size="xs" className="font-mono-code">
+                                {g.state}
+                              </Badge>
+                              {safeUrl && (
+                                <a
+                                  href={g.url}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  title="打开代码链接"
+                                  className="text-fg-muted transition-colors hover:text-accent"
+                                >
+                                  <ExternalLink className="h-3 w-3" />
+                                </a>
+                              )}
+                              {canEdit && (
+                                <button
+                                  type="button"
+                                  disabled={Boolean(unlinkingGitEventId)}
+                                  title="解除关联（保留项目 Git 记录）"
+                                  onClick={() => void handleUnlinkGitEvent(g.gitEventId)}
+                                  className="rounded p-0.5 text-fg-muted transition-colors hover:text-danger disabled:opacity-40"
+                                >
+                                  <Unlink className={cn("h-3 w-3", isUnlinking && "animate-pulse")} />
+                                </button>
+                              )}
+                            </div>
+                          </div>
+
+                          <div className="flex items-center justify-between gap-2 pl-5">
                             <Text as="span" variant="caption" tone="secondary" className="truncate">
                               {g.title}
                             </Text>
-                          </div>
-                          <div className="flex shrink-0 items-center gap-1.5">
-                            <Badge tone={stateBadgeTone} size="xs" className="font-mono-code">
-                              {g.state}
-                            </Badge>
-                            {safeUrl && (
-                              <a
-                                href={g.url}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                title="打开代码链接"
-                                className="text-fg-muted transition-colors hover:text-accent"
-                              >
-                                <ExternalLink className="h-3 w-3" />
-                              </a>
-                            )}
+                            <div className="flex shrink-0 items-center gap-1.5 text-micro text-fg-muted">
+                              {g.actorType === "AGENT" && (
+                                <Badge tone="accent" size="xs">
+                                  MCP
+                                </Badge>
+                              )}
+                              {g.author && <span>{g.author}</span>}
+                              {g.occurredAt && (
+                                <span className="font-mono-code">
+                                  {formatCompactDateTime(g.occurredAt)}
+                                </span>
+                              )}
+                            </div>
                           </div>
                         </div>
                       );
@@ -985,11 +1196,7 @@ export function TaskDetailDrawer({
                   </Card>
                 ) : (
                   <Text variant="caption" tone="muted">
-                    暂无代码提交记录。在提交信息或 PR 标题中包含{" "}
-                    <span className="font-mono-code font-medium text-fg-secondary">
-                      {detail.key}
-                    </span>{" "}
-                    即可自动关联。
+                    暂无关联的 Git 动作。可点击右上角「关联 Git 动作」从项目已同步的提交/PR/分支中挑选归属，或通过 MCP 显式关联。
                   </Text>
                 )}
               </div>
@@ -1043,6 +1250,285 @@ export function TaskDetailDrawer({
           )}
         </div>
       </Drawer>
+
+      {/* Git Event Link Modal (Pick from project Git events OR manually record) */}
+      <Modal
+        open={gitModalOpen}
+        onClose={() => {
+          if (!linkingGit) setGitModalOpen(false);
+        }}
+        title={`为 ${detail?.key ?? ""} 关联 Git 动作`}
+        subtitle="支持单个任务多次累加关联 Commit、PR、Branch、Tag、Release 等任意 Git 动作，不触发状态流转"
+        maxWidth="max-w-xl"
+      >
+        <div className="space-y-4">
+          <div className="flex items-center gap-1.5 border-b border-hairline pb-2.5">
+            <Button
+              variant={gitModalTab === "pick" ? "primary" : "secondary"}
+              size="xs"
+              onClick={() => setGitModalTab("pick")}
+            >
+              从项目 Git 动作挑选 ({projectGitEvents.length})
+            </Button>
+            <Button
+              variant={gitModalTab === "manual" ? "primary" : "secondary"}
+              size="xs"
+              onClick={() => setGitModalTab("manual")}
+            >
+              手动录入 Git 动作
+            </Button>
+          </div>
+
+          {gitModalTab === "pick" ? (
+            <div className="space-y-3">
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="flex items-center gap-1">
+                  <Button
+                    variant={gitPickFilter === "unlinked" ? "primary" : "secondary"}
+                    size="xs"
+                    onClick={() => setGitPickFilter("unlinked")}
+                  >
+                    未归属 ({unlinkedProjectGitCount})
+                  </Button>
+                  <Button
+                    variant={gitPickFilter === "all" ? "primary" : "secondary"}
+                    size="xs"
+                    onClick={() => setGitPickFilter("all")}
+                  >
+                    全部 ({projectGitEvents.length})
+                  </Button>
+                </div>
+
+                <Select
+                  size="sm"
+                  value={gitPickKind}
+                  onChange={(e) => setGitPickKind(e.target.value)}
+                  className="w-28"
+                >
+                  <option value="">全部类型</option>
+                  {GIT_EVENT_KIND_OPTIONS.map((opt) => (
+                    <option key={opt.value} value={opt.value}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </Select>
+
+                <div className="relative min-w-[140px] flex-1">
+                  <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-fg-muted" />
+                  <Input
+                    size="sm"
+                    value={gitPickQuery}
+                    onChange={(e) => setGitPickQuery(e.target.value)}
+                    placeholder="搜 SHA / 标题 / 作者..."
+                    className="pl-8"
+                  />
+                </div>
+
+                {detail && (
+                  <IconButton
+                    size="sm"
+                    title="刷新项目 Git 动作"
+                    disabled={loadingProjectGitEvents}
+                    onClick={() => void loadProjectGitEventsForPicker(detail.projectId)}
+                  >
+                    <RefreshCw
+                      className={cn("h-3.5 w-3.5", loadingProjectGitEvents && "animate-spin")}
+                    />
+                  </IconButton>
+                )}
+              </div>
+
+              <div className="max-h-[320px] divide-y divide-hairline overflow-y-auto rounded-card border border-hairline">
+                {loadingProjectGitEvents ? (
+                  <div className="flex items-center justify-center gap-2 py-10 text-caption text-fg-muted">
+                    <Spinner size="sm" />
+                    <span>正在加载项目全量 Git 动作...</span>
+                  </div>
+                ) : filteredPickerGitEvents.length === 0 ? (
+                  <div className="py-10 text-center text-caption text-fg-muted">
+                    {gitPickFilter === "unlinked" && projectGitEvents.length > 0
+                      ? "当前没有未归属的 Git 动作，可切换到「全部」或「手动录入」。"
+                      : "暂无匹配的 Git 动作，可先到代码仓同步或切换到「手动录入」。"}
+                  </div>
+                ) : (
+                  filteredPickerGitEvents.map((ev) => {
+                    const alreadyLinked = linkedGitEventIdSet.has(ev.id);
+                    const checked = selectedGitEventIds.includes(ev.id);
+                    return (
+                      <label
+                        key={ev.id}
+                        className={cn(
+                          "flex cursor-pointer items-start gap-2.5 px-3 py-2.5 text-caption transition-colors hover:bg-subtle/60",
+                          alreadyLinked && "cursor-default opacity-65"
+                        )}
+                      >
+                        <input
+                          type="checkbox"
+                          disabled={alreadyLinked}
+                          checked={alreadyLinked || checked}
+                          onChange={() => toggleSelectedGitEventId(ev.id)}
+                          className="mt-1 h-3.5 w-3.5 rounded accent-accent"
+                        />
+                        <div className="min-w-0 flex-1 space-y-1">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <GitEventKindIcon kind={ev.kind} />
+                            <GitEventKindBadge kind={ev.kind} />
+                            <Text as="span" variant="mono" className="font-semibold">
+                              {ev.ref}
+                            </Text>
+                            <Badge tone={getGitStateBadgeTone(ev.state)} size="xs" className="font-mono-code">
+                              {ev.state}
+                            </Badge>
+                            {ev.isUnlinked ? (
+                              <Badge tone="warning" size="xs">
+                                未归属
+                              </Badge>
+                            ) : alreadyLinked ? (
+                              <Badge tone="success" size="xs">
+                                已关联本任务
+                              </Badge>
+                            ) : (
+                              <Badge tone="neutral" size="xs">
+                                已归属 {ev.tasks.map((t) => t.key).join(", ")}
+                              </Badge>
+                            )}
+                          </div>
+                          <Text variant="caption" tone="secondary" className="truncate">
+                            {ev.title}
+                          </Text>
+                          <div className="flex flex-wrap items-center gap-2 text-micro text-fg-muted">
+                            <span>{ev.repoFullName || "本地 Git"}</span>
+                            {ev.author && <span>· {ev.author}</span>}
+                            <span className="font-mono-code">
+                              · {formatCompactDateTime(ev.occurredAt)}
+                            </span>
+                          </div>
+                        </div>
+                      </label>
+                    );
+                  })
+                )}
+              </div>
+
+              <div className="flex items-center justify-between border-t border-hairline pt-3">
+                <Text as="span" variant="caption" tone="muted">
+                  已选 {selectedGitEventIds.length} 条（可多选累加关联）
+                </Text>
+                <div className="flex items-center gap-2">
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    disabled={linkingGit}
+                    onClick={() => setGitModalOpen(false)}
+                  >
+                    取消
+                  </Button>
+                  <Button
+                    variant="primary"
+                    size="sm"
+                    loading={linkingGit}
+                    disabled={selectedGitEventIds.length === 0}
+                    onClick={() => void handleSubmitPickedGitEvents()}
+                  >
+                    关联已选 ({selectedGitEventIds.length})
+                  </Button>
+                </div>
+              </div>
+            </div>
+          ) : (
+            <form onSubmit={handleSubmitManualGitEvent} className="space-y-3">
+              <div className="grid grid-cols-2 gap-3">
+                <Field label="Git 动作类型" required>
+                  <Select
+                    size="sm"
+                    value={manualKind}
+                    onChange={(e) => setManualKind(e.target.value as GitEventKind)}
+                  >
+                    {GIT_EVENT_KIND_OPTIONS.map((opt) => (
+                      <option key={opt.value} value={opt.value}>
+                        {opt.label}
+                      </option>
+                    ))}
+                  </Select>
+                </Field>
+                <Field label="引用标识（SHA / PR号 / 分支 / 标签）">
+                  <Input
+                    size="sm"
+                    value={manualRef}
+                    onChange={(e) => setManualRef(e.target.value)}
+                    placeholder="如 a83f21c / #42 / feat/login"
+                    className="font-mono-code"
+                  />
+                </Field>
+              </div>
+
+              <Field label="标题 / 提交说明">
+                <Input
+                  size="sm"
+                  value={manualTitle}
+                  onChange={(e) => setManualTitle(e.target.value)}
+                  placeholder="如 feat: 实现令牌刷新与单点登出"
+                />
+              </Field>
+
+              <Field
+                label="Git 链接 URL（可选）"
+                hint="粘贴 GitHub Commit / PR / Branch / Release 链接时会自动补全仓库与引用标识"
+              >
+                <Input
+                  size="sm"
+                  value={manualUrl}
+                  onChange={(e) => setManualUrl(e.target.value)}
+                  placeholder="https://github.com/owner/repo/commit/..."
+                />
+              </Field>
+
+              <div className="grid grid-cols-3 gap-2.5">
+                <Field label="仓库名（可选）">
+                  <Input
+                    size="sm"
+                    value={manualRepo}
+                    onChange={(e) => setManualRepo(e.target.value)}
+                    placeholder="owner/repo"
+                    className="font-mono-code"
+                  />
+                </Field>
+                <Field label="状态（可选）">
+                  <Input
+                    size="sm"
+                    value={manualState}
+                    onChange={(e) => setManualState(e.target.value)}
+                    placeholder="COMMITTED / MERGED"
+                    className="font-mono-code"
+                  />
+                </Field>
+                <Field label="作者（可选）">
+                  <Input
+                    size="sm"
+                    value={manualAuthor}
+                    onChange={(e) => setManualAuthor(e.target.value)}
+                    placeholder={currentUser.name}
+                  />
+                </Field>
+              </div>
+
+              <div className="flex justify-end gap-2 border-t border-hairline pt-3">
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  disabled={linkingGit}
+                  onClick={() => setGitModalOpen(false)}
+                >
+                  取消
+                </Button>
+                <Button type="submit" variant="primary" size="sm" loading={linkingGit}>
+                  录入并关联至 {detail?.key}
+                </Button>
+              </div>
+            </form>
+          )}
+        </div>
+      </Modal>
 
       {/* Delete Confirmation Dialog */}
       <ConfirmDialog

@@ -596,46 +596,97 @@ async function main() {
     }),
   ]);
 
-  // Sample GitHub Webhook Config + GitLinks
+  // Sample GitHub Webhook Config + Project GitEvents (attributed & unattributed)
   await prisma.gitWebhookConfig.create({
     data: {
       projectId: coreProject.id,
       enabled: true,
       webhookSecret: `orb_wh_${crypto.randomBytes(16).toString("hex")}`,
-      onCommitStatusId: st.inProgress,
-      onPrOpenStatusId: st.review,
-      onPrMergeStatusId: st.testing,
     },
   });
 
-  await Promise.all([
-    prisma.gitLink.create({
+  const [evCommit1, evCommit2, evBranch1, evPr1] = await Promise.all([
+    prisma.gitEvent.create({
       data: {
-        taskId: t6Sub2.id,
+        projectId: coreProject.id,
         provider: "GITHUB",
         repoFullName: "orbit-demo/engine",
         kind: "COMMIT",
         ref: "a83f21c",
-        title: "feat(CORE-8): add worker heartbeat lease renewal & failover probe",
+        title: "feat: add worker heartbeat lease renewal & failover probe",
         url: "https://github.com/orbit-demo/engine/commit/a83f21c",
         state: "PUSHED",
         author: "陈默",
+        occurredAt: new Date(Date.now() - 1000 * 60 * 140),
       },
     }),
-    prisma.gitLink.create({
+    prisma.gitEvent.create({
       data: {
-        taskId: t9Sub1.id,
+        projectId: coreProject.id,
+        provider: "GITHUB",
+        repoFullName: "orbit-demo/engine",
+        kind: "COMMIT",
+        ref: "d41e90b",
+        title: "fix: guard lease timeout jitter during Redis master failover",
+        url: "https://github.com/orbit-demo/engine/commit/d41e90b",
+        state: "PUSHED",
+        author: "陈默",
+        occurredAt: new Date(Date.now() - 1000 * 60 * 80),
+      },
+    }),
+    prisma.gitEvent.create({
+      data: {
+        projectId: coreProject.id,
+        provider: "GITHUB",
+        repoFullName: "orbit-demo/engine",
+        kind: "BRANCH",
+        ref: "feat/heartbeat-failover",
+        title: "分支 feat/heartbeat-failover",
+        url: "https://github.com/orbit-demo/engine/tree/feat%2Fheartbeat-failover",
+        state: "ACTIVE",
+        author: "陈默",
+        occurredAt: new Date(Date.now() - 1000 * 60 * 180),
+      },
+    }),
+    prisma.gitEvent.create({
+      data: {
+        projectId: coreProject.id,
         provider: "GITHUB",
         repoFullName: "orbit-demo/studio",
         kind: "PR",
         ref: "PR #142",
-        title: "feat(CORE-14): virtualized canvas viewport and bezier edge renderer",
+        title: "feat: virtualized canvas viewport and bezier edge renderer",
         url: "https://github.com/orbit-demo/studio/pull/142",
         state: "MERGED",
         author: "苏晚",
+        occurredAt: new Date(Date.now() - 1000 * 60 * 60),
+      },
+    }),
+    // Unattributed commit intentionally left without TaskGitLink so the UI highlights pending attribution
+    prisma.gitEvent.create({
+      data: {
+        projectId: coreProject.id,
+        provider: "GITHUB",
+        repoFullName: "orbit-demo/engine",
+        kind: "COMMIT",
+        ref: "f92c7a4",
+        title: "chore: tune connection pool idle timeout in staging",
+        url: "https://github.com/orbit-demo/engine/commit/f92c7a4",
+        state: "PUSHED",
+        author: "陈默",
+        occurredAt: new Date(Date.now() - 1000 * 60 * 25),
       },
     }),
   ]);
+
+  await prisma.taskGitLink.createMany({
+    data: [
+      { taskId: t6Sub2.id, gitEventId: evCommit1.id, linkedByUserId: backend.id, actorType: "AGENT" },
+      { taskId: t6Sub2.id, gitEventId: evCommit2.id, linkedByUserId: backend.id, actorType: "AGENT" },
+      { taskId: t6Sub2.id, gitEventId: evBranch1.id, linkedByUserId: backend.id, actorType: "HUMAN" },
+      { taskId: t9Sub1.id, gitEventId: evPr1.id, linkedByUserId: frontend.id, actorType: "HUMAN" },
+    ],
+  });
 
   // Sample Activity Logs (showing both HUMAN and AGENT audit entries!)
   await Promise.all([

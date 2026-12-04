@@ -1295,6 +1295,7 @@ export function OrbitWorkspace() {
                 currentUser={currentUser}
                 refreshSignal={refreshSignal}
                 onSelectTask={setSelectedTaskId}
+                onRefresh={refreshAll}
                 onToast={pushToast}
               />
             ) : null}

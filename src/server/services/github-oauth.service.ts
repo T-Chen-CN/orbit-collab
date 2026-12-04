@@ -696,7 +696,7 @@ export async function upsertGitHubRepoWebhook(
     secret,
     insecure_ssl: "0",
   };
-  const desiredEvents = ["push", "pull_request"];
+  const desiredEvents = ["push", "pull_request", "create", "delete", "release"];
 
   // 1. If we already tracked a remote hook ID, try updating it in-place first
   if (existingHookId) {
@@ -813,6 +813,9 @@ export interface GitHubRecentCommitDto {
   message: string;
   htmlUrl: string;
   author: string;
+  occurredAt: string | null;
+  parentCount: number;
+  branch?: string;
 }
 
 export interface GitHubRecentPrDto {
@@ -824,84 +827,229 @@ export interface GitHubRecentPrDto {
   draft: boolean;
   merged: boolean;
   headRef: string;
+  baseRef: string;
   author: string;
+  occurredAt: string | null;
+}
+
+export interface GitHubRepoBranchDto {
+  name: string;
+  sha: string;
+  isProtected: boolean;
+  htmlUrl: string;
+}
+
+export interface GitHubRepoTagDto {
+  name: string;
+  sha: string;
+  htmlUrl: string;
+}
+
+export interface GitHubRepoReleaseDto {
+  id: number;
+  tagName: string;
+  name: string;
+  htmlUrl: string;
+  draft: boolean;
+  prerelease: boolean;
+  author: string;
+  occurredAt: string | null;
+}
+
+async function fetchPaginatedGitHubList<T>(
+  baseUrl: string,
+  headers: Record<string, string>,
+  options: { maxPages: number; errorLabel: string; allowEmptyConflict?: boolean }
+): Promise<T[]> {
+  const results: T[] = [];
+  const sep = baseUrl.includes("?") ? "&" : "?";
+
+  for (let page = 1; page <= options.maxPages; page += 1) {
+    const res = await fetchJsonWithTimeout<T[] | { message?: string }>(
+      `${baseUrl}${sep}per_page=100&page=${page}`,
+      {
+        method: "GET",
+        headers,
+      }
+    );
+
+    if (options.allowEmptyConflict && res.status === 409) {
+      return [];
+    }
+    if (!res.ok || !Array.isArray(res.data)) {
+      throw mapGitHubApiError(
+        res.status,
+        Array.isArray(res.data) ? undefined : res.data,
+        options.errorLabel
+      );
+    }
+
+    results.push(...res.data);
+    if (res.data.length < 100) {
+      break;
+    }
+  }
+
+  return results;
 }
 
 /**
- * Fetches recent commits on the default branch and recent pull requests for manual/local sync.
+ * Fetches full repository activity (commits across default & active branches, PRs, branches, tags, releases)
+ * so every Git action is captured in Orbit regardless of commit message conventions.
  */
 export async function fetchGitHubRepoRecentActivity(
   token: string,
   repoFullName: string,
   defaultBranch: string
-): Promise<{ commits: GitHubRecentCommitDto[]; pulls: GitHubRecentPrDto[] }> {
+): Promise<{
+  commits: GitHubRecentCommitDto[];
+  pulls: GitHubRecentPrDto[];
+  branches: GitHubRepoBranchDto[];
+  tags: GitHubRepoTagDto[];
+  releases: GitHubRepoReleaseDto[];
+}> {
   const { owner, repo } = parseGitHubRepoFullName(repoFullName);
   const repoBase = `${GITHUB_API_BASE}/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`;
+  const repoWebBase = `${GITHUB_WEB_BASE}/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`;
   const authHeaders = {
     ...GITHUB_API_HEADERS,
     Authorization: `Bearer ${token}`,
   };
+  const primaryBranch = defaultBranch || "main";
 
-  const [commitsRes, pullsRes] = await Promise.all([
-    fetchJsonWithTimeout<
-      | {
-          sha?: string;
-          html_url?: string;
-          commit?: { message?: string; author?: { name?: string } };
-          author?: { login?: string } | null;
-        }[]
-      | { message?: string }
-    >(`${repoBase}/commits?sha=${encodeURIComponent(defaultBranch || "main")}&per_page=30`, {
-      method: "GET",
-      headers: authHeaders,
+  type RawCommit = {
+    sha?: string;
+    html_url?: string;
+    parents?: unknown[];
+    commit?: {
+      message?: string;
+      author?: { name?: string; date?: string };
+      committer?: { date?: string };
+    };
+    author?: { login?: string } | null;
+  };
+  type RawPull = {
+    number?: number;
+    title?: string;
+    body?: string | null;
+    html_url?: string;
+    state?: string;
+    draft?: boolean;
+    merged_at?: string | null;
+    updated_at?: string | null;
+    created_at?: string | null;
+    head?: { ref?: string };
+    base?: { ref?: string };
+    user?: { login?: string } | null;
+  };
+  type RawBranch = {
+    name?: string;
+    protected?: boolean;
+    commit?: { sha?: string };
+  };
+  type RawTag = {
+    name?: string;
+    commit?: { sha?: string };
+  };
+  type RawRelease = {
+    id?: number;
+    tag_name?: string;
+    name?: string | null;
+    html_url?: string;
+    draft?: boolean;
+    prerelease?: boolean;
+    published_at?: string | null;
+    created_at?: string | null;
+    author?: { login?: string } | null;
+  };
+
+  const [rawDefaultCommits, rawPulls, rawBranches, rawTags, rawReleases] = await Promise.all([
+    fetchPaginatedGitHubList<RawCommit>(
+      `${repoBase}/commits?sha=${encodeURIComponent(primaryBranch)}`,
+      authHeaders,
+      { maxPages: 10, errorLabel: "拉取仓库 Commit 记录失败", allowEmptyConflict: true }
+    ),
+    fetchPaginatedGitHubList<RawPull>(
+      `${repoBase}/pulls?state=all&sort=updated&direction=desc`,
+      authHeaders,
+      { maxPages: 10, errorLabel: "拉取仓库 Pull Request 失败" }
+    ),
+    fetchPaginatedGitHubList<RawBranch>(`${repoBase}/branches`, authHeaders, {
+      maxPages: 5,
+      errorLabel: "拉取仓库分支列表失败",
+      allowEmptyConflict: true,
     }),
-    fetchJsonWithTimeout<
-      | {
-          number?: number;
-          title?: string;
-          body?: string | null;
-          html_url?: string;
-          state?: string;
-          draft?: boolean;
-          merged_at?: string | null;
-          head?: { ref?: string };
-          user?: { login?: string } | null;
-        }[]
-      | { message?: string }
-    >(`${repoBase}/pulls?state=all&sort=updated&direction=desc&per_page=30`, {
-      method: "GET",
-      headers: authHeaders,
+    fetchPaginatedGitHubList<RawTag>(`${repoBase}/tags`, authHeaders, {
+      maxPages: 5,
+      errorLabel: "拉取仓库标签列表失败",
+      allowEmptyConflict: true,
+    }),
+    fetchPaginatedGitHubList<RawRelease>(`${repoBase}/releases`, authHeaders, {
+      maxPages: 5,
+      errorLabel: "拉取仓库 Release 列表失败",
+      allowEmptyConflict: true,
     }),
   ]);
 
-  // Empty repositories return 409 on /commits — treat gracefully as empty commits
-  let commits: GitHubRecentCommitDto[] = [];
-  if (commitsRes.ok && Array.isArray(commitsRes.data)) {
-    commits = commitsRes.data
-      .filter((c) => Boolean(c?.sha))
-      .map((c) => ({
-        sha: String(c.sha),
-        message: String(c.commit?.message ?? "").trim(),
-        htmlUrl: sanitizeGitHubHttpUrl(c.html_url),
-        author: String(c.author?.login ?? c.commit?.author?.name ?? "Developer").slice(0, 100),
-      }));
-  } else if (commitsRes.status !== 409) {
-    throw mapGitHubApiError(
-      commitsRes.status,
-      Array.isArray(commitsRes.data) ? undefined : commitsRes.data,
-      "拉取仓库最近 Commit 失败"
-    );
+  const commitsBySha = new Map<string, GitHubRecentCommitDto>();
+  const addCommit = (c: RawCommit, branchName?: string) => {
+    if (!c?.sha) return;
+    const sha = String(c.sha);
+    if (commitsBySha.has(sha)) return;
+    commitsBySha.set(sha, {
+      sha,
+      message: String(c.commit?.message ?? "").trim(),
+      htmlUrl: sanitizeGitHubHttpUrl(c.html_url),
+      author: String(c.author?.login ?? c.commit?.author?.name ?? "Developer").slice(0, 100),
+      occurredAt: c.commit?.author?.date ?? c.commit?.committer?.date ?? null,
+      parentCount: Array.isArray(c.parents) ? c.parents.length : 1,
+      branch: branchName,
+    });
+  };
+
+  for (const c of rawDefaultCommits) {
+    addCommit(c, primaryBranch);
   }
 
-  if (!pullsRes.ok || !Array.isArray(pullsRes.data)) {
-    throw mapGitHubApiError(
-      pullsRes.status,
-      Array.isArray(pullsRes.data) ? undefined : pullsRes.data,
-      "拉取仓库最近 Pull Request 失败"
+  const branches: GitHubRepoBranchDto[] = rawBranches
+    .filter((b) => Boolean(b?.name))
+    .map((b) => {
+      const name = String(b.name);
+      return {
+        name,
+        sha: String(b.commit?.sha ?? ""),
+        isProtected: Boolean(b.protected),
+        htmlUrl: `${repoWebBase}/tree/${encodeURIComponent(name)}`,
+      };
+    });
+
+  // Also capture recent commits on non-default branches whose tips aren't on the default branch yet
+  const extraBranches = branches
+    .filter((b) => b.name !== primaryBranch && b.sha && !commitsBySha.has(b.sha))
+    .slice(0, 10);
+  if (extraBranches.length > 0) {
+    const extraResults = await Promise.all(
+      extraBranches.map(async (b) => {
+        try {
+          const list = await fetchPaginatedGitHubList<RawCommit>(
+            `${repoBase}/commits?sha=${encodeURIComponent(b.name)}`,
+            authHeaders,
+            { maxPages: 1, errorLabel: `拉取分支 ${b.name} 提交失败`, allowEmptyConflict: true }
+          );
+          return { branch: b.name, list };
+        } catch {
+          return { branch: b.name, list: [] as RawCommit[] };
+        }
+      })
     );
+    for (const item of extraResults) {
+      for (const c of item.list) {
+        addCommit(c, item.branch);
+      }
+    }
   }
 
-  const pulls: GitHubRecentPrDto[] = pullsRes.data
+  const pulls: GitHubRecentPrDto[] = rawPulls
     .filter((p) => typeof p?.number === "number")
     .map((p) => ({
       number: p.number!,
@@ -912,8 +1060,40 @@ export async function fetchGitHubRepoRecentActivity(
       draft: Boolean(p.draft),
       merged: Boolean(p.merged_at),
       headRef: String(p.head?.ref ?? ""),
+      baseRef: String(p.base?.ref ?? ""),
       author: String(p.user?.login ?? "Developer").slice(0, 100),
+      occurredAt: p.merged_at ?? p.updated_at ?? p.created_at ?? null,
     }));
 
-  return { commits, pulls };
+  const tags: GitHubRepoTagDto[] = rawTags
+    .filter((t) => Boolean(t?.name))
+    .map((t) => {
+      const name = String(t.name);
+      return {
+        name,
+        sha: String(t.commit?.sha ?? ""),
+        htmlUrl: `${repoWebBase}/releases/tag/${encodeURIComponent(name)}`,
+      };
+    });
+
+  const releases: GitHubRepoReleaseDto[] = rawReleases
+    .filter((r) => Boolean(r?.tag_name || typeof r?.id === "number"))
+    .map((r) => ({
+      id: Number(r.id ?? 0),
+      tagName: String(r.tag_name ?? `release-${r.id}`),
+      name: String(r.name || r.tag_name || `Release ${r.id ?? ""}`).trim(),
+      htmlUrl: sanitizeGitHubHttpUrl(r.html_url),
+      draft: Boolean(r.draft),
+      prerelease: Boolean(r.prerelease),
+      author: String(r.author?.login ?? "Developer").slice(0, 100),
+      occurredAt: r.published_at ?? r.created_at ?? null,
+    }));
+
+  return {
+    commits: Array.from(commitsBySha.values()),
+    pulls,
+    branches,
+    tags,
+    releases,
+  };
 }

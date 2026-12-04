@@ -26,6 +26,7 @@ import {
   startOfUtcDay,
 } from "@/shared/utils";
 import { emitRealtime, recordActivity, writeActivityLog } from "./activity.service";
+import { formatTaskGitLinkItem } from "./git-webhook.service";
 
 const VALID_PRIORITIES = new Set(["URGENT", "HIGH", "MEDIUM", "LOW"]);
 const MAX_SPLIT_SUBTASKS = 50;
@@ -283,17 +284,25 @@ export async function listTasks(
   });
 
   const taskIds = tasks.map((t) => t.id);
-  const timeSums =
+  const [timeSums, gitCounts] =
     taskIds.length > 0
-      ? await prisma.timeLog.groupBy({
-          by: ["taskId"],
-          where: { taskId: { in: taskIds } },
-          _sum: { hours: true },
-        })
-      : [];
+      ? await Promise.all([
+          prisma.timeLog.groupBy({
+            by: ["taskId"],
+            where: { taskId: { in: taskIds } },
+            _sum: { hours: true },
+          }),
+          prisma.taskGitLink.groupBy({
+            by: ["taskId"],
+            where: { taskId: { in: taskIds } },
+            _count: { _all: true },
+          }),
+        ])
+      : [[], []];
   const loggedMap = new Map(
     timeSums.map((r) => [r.taskId, Math.round((r._sum.hours ?? 0) * 10) / 10])
   );
+  const gitCountMap = new Map(gitCounts.map((r) => [r.taskId, r._count._all]));
 
   const today = startOfUtcDay(new Date());
 
@@ -334,6 +343,7 @@ export async function listTasks(
         ),
         subtaskCount: totalSubs,
         subtaskDoneCount: doneSubs,
+        gitEventCount: gitCountMap.get(t.id) ?? 0,
         progressPercent:
           totalSubs > 0
             ? Math.round((doneSubs / totalSubs) * 100)
@@ -419,8 +429,11 @@ export async function getTaskDetail(actor: ActorContext, taskIdOrKey: string) {
         },
       },
       gitLinks: {
-        orderBy: { createdAt: "desc" },
-        take: 20,
+        orderBy: [{ gitEvent: { occurredAt: "desc" } }, { createdAt: "desc" }],
+        include: {
+          linkedByUser: { select: { id: true, name: true } },
+          gitEvent: true,
+        },
       },
       activities: {
         orderBy: { createdAt: "desc" },
@@ -538,18 +551,7 @@ export async function getTaskDetail(actor: ActorContext, taskIdOrKey: string) {
       user: l.user,
       createdAt: l.createdAt.toISOString(),
     })),
-    gitLinks: task.gitLinks.map((g) => ({
-      id: g.id,
-      provider: "GITHUB" as const,
-      repoFullName: g.repoFullName,
-      kind: g.kind as "COMMIT" | "PR" | "BRANCH",
-      ref: g.ref,
-      title: g.title,
-      url: g.url,
-      state: g.state,
-      author: g.author,
-      createdAt: g.createdAt.toISOString(),
-    })),
+    gitLinks: task.gitLinks.map(formatTaskGitLinkItem),
     activities: task.activities.map((a) => ({
       id: a.id,
       action: a.action,
@@ -1565,17 +1567,25 @@ export async function listBlockersAndRisks(actor: ActorContext, projectIdOrKey?:
   });
 
   const taskIds = tasks.map((t) => t.id);
-  const timeSums =
+  const [timeSums, gitCounts] =
     taskIds.length > 0
-      ? await prisma.timeLog.groupBy({
-          by: ["taskId"],
-          where: { taskId: { in: taskIds } },
-          _sum: { hours: true },
-        })
-      : [];
+      ? await Promise.all([
+          prisma.timeLog.groupBy({
+            by: ["taskId"],
+            where: { taskId: { in: taskIds } },
+            _sum: { hours: true },
+          }),
+          prisma.taskGitLink.groupBy({
+            by: ["taskId"],
+            where: { taskId: { in: taskIds } },
+            _count: { _all: true },
+          }),
+        ])
+      : [[], []];
   const loggedMap = new Map(
     timeSums.map((r) => [r.taskId, Math.round((r._sum.hours ?? 0) * 10) / 10])
   );
+  const gitCountMap = new Map(gitCounts.map((r) => [r.taskId, r._count._all]));
 
   const normalized = tasks
     .filter((t) => canAccessProject(actor, t.projectId))
@@ -1609,6 +1619,7 @@ export async function listBlockersAndRisks(actor: ActorContext, projectIdOrKey?:
         isOverdue: Boolean(t.dueDate && startOfUtcDay(t.dueDate).getTime() < today.getTime()),
         subtaskCount: totalSubs,
         subtaskDoneCount: doneSubs,
+        gitEventCount: gitCountMap.get(t.id) ?? 0,
         progressPercent: totalSubs > 0 ? Math.round((doneSubs / totalSubs) * 100) : 0,
       };
     });

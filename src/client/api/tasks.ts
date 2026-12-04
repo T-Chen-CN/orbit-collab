@@ -1,10 +1,25 @@
 import { apiFetch } from "@/client/api/http";
 import type {
   CascadeShiftItem,
+  GitEventKind,
+  GitProvider,
   Priority,
   ScheduleSnapshotItem,
   TaskDetailData,
+  TaskGitLinkItem,
 } from "@/shared/types/orbit";
+
+export interface LinkTaskGitEventInput {
+  provider?: GitProvider;
+  repoFullName?: string;
+  kind?: GitEventKind;
+  ref?: string;
+  title?: string;
+  url?: string;
+  state?: string;
+  author?: string;
+  occurredAt?: string | null;
+}
 
 export interface CreateTaskInput {
   projectId: string;
@@ -98,6 +113,36 @@ export const tasksApi = {
     return apiFetch<{ timeLog: unknown }>(`/api/tasks/${enc(taskId)}/time-logs`, {
       method: "POST",
       body: JSON.stringify(input),
+    });
+  },
+
+  linkGitEvents(
+    taskId: string,
+    input: {
+      gitEventIds?: string[];
+      events?: LinkTaskGitEventInput[];
+    }
+  ) {
+    return apiFetch<{
+      task: { id: string; key: string; title: string };
+      linkedEvents: TaskGitLinkItem[];
+      newlyLinkedCount: number;
+      totalTaskGitLinks: number;
+    }>(`/api/tasks/${enc(taskId)}/git-events`, {
+      method: "POST",
+      body: JSON.stringify(input),
+    });
+  },
+
+  unlinkGitEvent(taskId: string, gitEventId: string) {
+    return apiFetch<{
+      unlinked: boolean;
+      taskId: string;
+      taskKey: string;
+      gitEventId: string;
+      remainingTaskCountForEvent: number;
+    }>(`/api/tasks/${enc(taskId)}/git-events/${enc(gitEventId)}`, {
+      method: "DELETE",
     });
   },
 };

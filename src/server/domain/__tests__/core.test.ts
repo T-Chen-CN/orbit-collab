@@ -23,8 +23,12 @@ import {
   getClientIp,
 } from "@/server/security/rate-limit";
 import {
+  classifyCommitKind,
   computeGitHubSignature,
-  extractTaskKeys,
+  inferGitHubEventUrl,
+  normalizeGitKind,
+  normalizeGitRef,
+  parseGitHubEventUrl,
   parseGitWebhookEvents,
   sanitizeHttpUrl,
   verifyGitWebhookSignature,
@@ -718,14 +722,43 @@ describe("MCP OAuth 2.1 PKCE, Redirect URI Allowlist & Proxy-Safe Rate Limiting"
   });
 });
 
-describe("Git Webhook Extraction, Signature Verification, URL Sanitization & Parsing", () => {
-  it("extracts project task keys accurately across formats while respecting boundaries", () => {
-    const keys = extractTaskKeys(
-      "feat(core-8): wire OAuth, fixes #CORE-12 and [CORE-8], ignore XCORE-9 & CORE-1200",
-      "CORE"
+describe("Git Event Normalization, Signature Verification, URL Sanitization & Full Webhook Parsing", () => {
+  it("normalizes Git kinds, refs, commit classifications, and GitHub URLs accurately", () => {
+    expect(normalizeGitKind("commit")).toBe("COMMIT");
+    expect(normalizeGitKind("pull_request")).toBe("PR");
+    expect(normalizeGitKind("release")).toBe("RELEASE");
+    expect(() => normalizeGitKind("UNKNOWN_KIND")).toThrow(AppError);
+
+    expect(normalizeGitRef("COMMIT", "A83F21C99887766")).toEqual({
+      ref: "a83f21c",
+      fullSha: "a83f21c99887766",
+    });
+    expect(normalizeGitRef("PR", "#42")).toEqual({ ref: "PR #42" });
+    expect(normalizeGitRef("PR", "42")).toEqual({ ref: "PR #42" });
+    expect(normalizeGitRef("BRANCH", "refs/heads/feat/oauth")).toEqual({ ref: "feat/oauth" });
+    expect(normalizeGitRef("TAG", "refs/tags/v1.5.0")).toEqual({ ref: "v1.5.0" });
+
+    expect(classifyCommitKind("feat: add oauth flow", 1)).toBe("COMMIT");
+    expect(classifyCommitKind("Merge pull request #12 from acme/feat", 2)).toBe("MERGE");
+    expect(classifyCommitKind('Revert "feat: add oauth flow"', 1)).toBe("REVERT");
+
+    expect(parseGitHubEventUrl("https://github.com/acme/web/commit/ABCDEF123456")).toEqual({
+      repoFullName: "acme/web",
+      kind: "COMMIT",
+      ref: "abcdef1",
+      fullSha: "abcdef123456",
+    });
+    expect(parseGitHubEventUrl("https://github.com/acme/web/pull/88")).toEqual({
+      repoFullName: "acme/web",
+      kind: "PR",
+      ref: "PR #88",
+    });
+    expect(inferGitHubEventUrl("acme/web", "PR", "PR #88")).toBe(
+      "https://github.com/acme/web/pull/88"
     );
-    expect(keys).toEqual(["CORE-8", "CORE-12", "CORE-1200"]);
-    expect(extractTaskKeys("XCORE-8 MYCORE-3", "CORE")).toEqual([]);
+    expect(inferGitHubEventUrl("acme/web", "RELEASE", "v1.5.0")).toBe(
+      "https://github.com/acme/web/releases/tag/v1.5.0"
+    );
   });
 
   it("sanitizes untrusted webhook URLs to http/https only", () => {
@@ -739,7 +772,7 @@ describe("Git Webhook Extraction, Signature Verification, URL Sanitization & Par
 
   it("verifies GitHub HMAC-SHA256 signatures and rejects invalid or unsigned requests", () => {
     const secret = "orb_wh_test_secret_123456";
-    const body = JSON.stringify({ commits: [{ id: "abc1234", message: "fix CORE-8" }] });
+    const body = JSON.stringify({ commits: [{ id: "abc1234", message: "fix auth race" }] });
 
     const ghValidHeaders = new Headers({
       "x-github-event": "push",
@@ -759,8 +792,7 @@ describe("Git Webhook Extraction, Signature Verification, URL Sanitization & Par
     expect(verifyGitWebhookSignature(genericHeaders, body, "wrong")).toBe(false);
   });
 
-  it("maps GitHub PR actions accurately, extracts repository.full_name, handles ping, and strips dangerous URLs", () => {
-    // Ping event returns no tasks/links
+  it("captures ALL GitHub webhook actions (all push commits without cap, PR, branch, tag, release) and strips dangerous URLs", () => {
     expect(
       parseGitWebhookEvents(new Headers({ "x-github-event": "ping" }), {
         zen: "Keep it logically awesome.",
@@ -774,10 +806,10 @@ describe("Git Webhook Extraction, Signature Verification, URL Sanitization & Par
         repository: { full_name: "acme/web-app" },
         pull_request: {
           number: 42,
-          title: "feat(CORE-8): label update",
+          title: "feat: label update",
           merged: false,
           html_url: "javascript:alert(1)",
-          head: { ref: "feat/core-8" },
+          head: { ref: "feat/oauth" },
           user: { login: "chenmo" },
         },
       }
@@ -786,7 +818,9 @@ describe("Git Webhook Extraction, Signature Verification, URL Sanitization & Par
     expect(labeledEvents[0]).toMatchObject({
       provider: "GITHUB",
       repoFullName: "acme/web-app",
-      eventAction: "PR_SYNC",
+      kind: "PR",
+      ref: "PR #42",
+      state: "OPEN",
       url: "",
     });
 
@@ -797,10 +831,10 @@ describe("Git Webhook Extraction, Signature Verification, URL Sanitization & Par
         repository: { full_name: "acme/api-server" },
         pull_request: {
           number: 88,
-          title: "feat(CORE-8): complete OAuth flow",
+          title: "feat: complete OAuth flow",
           merged: true,
           html_url: "https://github.com/acme/api-server/pull/88",
-          head: { ref: "feat/core-8" },
+          head: { ref: "feat/oauth" },
           user: { login: "chenmo" },
         },
       }
@@ -809,48 +843,83 @@ describe("Git Webhook Extraction, Signature Verification, URL Sanitization & Par
       provider: "GITHUB",
       repoFullName: "acme/api-server",
       kind: "PR",
-      eventAction: "PR_MERGE",
       ref: "PR #88",
       state: "MERGED",
     });
 
-    // GitHub Draft PR opened -> PR_SYNC; ready_for_review -> PR_OPEN
     const ghDraft = parseGitWebhookEvents(new Headers({ "x-github-event": "pull_request" }), {
       action: "opened",
       pull_request: {
         number: 99,
         draft: true,
-        title: "WIP CORE-9",
+        title: "WIP oauth",
         merged: false,
         html_url: "https://github.com/org/repo/pull/99",
       },
     });
-    expect(ghDraft[0]?.eventAction).toBe("PR_SYNC");
+    expect(ghDraft[0]?.state).toBe("DRAFT");
 
-    const ghReady = parseGitWebhookEvents(new Headers({ "x-github-event": "pull_request" }), {
-      action: "ready_for_review",
-      pull_request: {
-        number: 99,
+    const ghBranchCreate = parseGitWebhookEvents(new Headers({ "x-github-event": "create" }), {
+      ref_type: "branch",
+      ref: "feat/new-engine",
+      repository: { full_name: "acme/web-app" },
+      sender: { login: "alice" },
+    });
+    expect(ghBranchCreate[0]).toMatchObject({
+      kind: "BRANCH",
+      ref: "feat/new-engine",
+      state: "ACTIVE",
+      author: "alice",
+    });
+
+    const ghTagDelete = parseGitWebhookEvents(new Headers({ "x-github-event": "delete" }), {
+      ref_type: "tag",
+      ref: "v1.4.0-rc1",
+      repository: { full_name: "acme/web-app" },
+      sender: { login: "alice" },
+    });
+    expect(ghTagDelete[0]).toMatchObject({
+      kind: "TAG",
+      ref: "v1.4.0-rc1",
+      state: "DELETED",
+    });
+
+    const ghRelease = parseGitWebhookEvents(new Headers({ "x-github-event": "release" }), {
+      action: "published",
+      repository: { full_name: "acme/web-app" },
+      release: {
+        id: 501,
+        tag_name: "v1.5.0",
+        name: "Orbit v1.5.0",
+        html_url: "https://github.com/acme/web-app/releases/tag/v1.5.0",
         draft: false,
-        title: "feat CORE-9",
-        merged: false,
-        html_url: "https://github.com/org/repo/pull/99",
+        prerelease: false,
+        author: { login: "chenmo" },
       },
     });
-    expect(ghReady[0]?.eventAction).toBe("PR_OPEN");
+    expect(ghRelease[0]).toMatchObject({
+      kind: "RELEASE",
+      ref: "v1.5.0",
+      title: "Orbit v1.5.0",
+      state: "PUBLISHED",
+    });
 
-    // Push webhook caps commit parsing at 50 items and attaches repoFullName
+    // Push webhook captures ALL commits without capping at 50 and classifies MERGE / REVERT
     const manyCommits = Array.from({ length: 65 }, (_, i) => ({
-      id: `sha${String(i).padStart(7, "0")}`,
-      message: `chore(CORE-1): commit ${i}`,
+      id: `${String(i).padStart(7, "a")}12345`,
+      message: i === 0 ? "Merge pull request #5 from org/feat" : i === 1 ? 'Revert "bad change"' : `chore: commit ${i}`,
       url: `https://github.com/org/repo/commit/${i}`,
     }));
-    const capped = parseGitWebhookEvents(new Headers({ "x-github-event": "push" }), {
+    const allParsed = parseGitWebhookEvents(new Headers({ "x-github-event": "push" }), {
+      ref: "refs/heads/main",
       repository: { full_name: "org/repo" },
       commits: manyCommits,
     });
-    expect(capped).toHaveLength(50);
-    expect(capped[0]?.repoFullName).toBe("org/repo");
+    expect(allParsed).toHaveLength(65);
+    expect(allParsed[0]?.kind).toBe("MERGE");
+    expect(allParsed[1]?.kind).toBe("REVERT");
+    expect(allParsed[2]?.kind).toBe("COMMIT");
+    expect(allParsed[0]?.repoFullName).toBe("org/repo");
   });
 
   it("validates GitHub repo full names, public webhook origins, and AES-256-GCM secret round-trips", () => {

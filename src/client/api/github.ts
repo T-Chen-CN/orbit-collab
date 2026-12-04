@@ -86,7 +86,7 @@ export const githubApi = {
       {
         method: "POST",
         body: JSON.stringify({}),
-        timeoutMs: 30_000,
+        timeoutMs: 60_000,
       }
     );
   },

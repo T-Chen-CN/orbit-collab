@@ -1,12 +1,28 @@
 import { apiFetch } from "@/client/api/http";
 import type {
+  GitEventItem,
+  GitEventKind,
   GitIntegrationPayload,
+  GitProvider,
   MilestoneItem,
   ModuleItem,
   ProjectSummary,
   ProjectWorkspaceData,
   WorkflowStatusItem,
 } from "@/shared/types/orbit";
+
+export interface RecordGitEventInput {
+  provider?: GitProvider;
+  repoFullName?: string;
+  kind?: GitEventKind;
+  ref?: string;
+  title?: string;
+  url?: string;
+  state?: string;
+  author?: string;
+  occurredAt?: string | null;
+  taskIds?: string[];
+}
 
 export type CreatedMilestoneDto = Omit<MilestoneItem, "progress">;
 export type CreatedModuleDto = Omit<ModuleItem, "progress">;
@@ -117,10 +133,7 @@ export const projectsApi = {
   updateGitConfig(
     projectId: string,
     input: {
-      enabled: boolean;
-      onCommitStatusId: string | null;
-      onPrOpenStatusId: string | null;
-      onPrMergeStatusId: string | null;
+      enabled?: boolean;
       rotateSecret?: boolean;
     }
   ) {
@@ -131,5 +144,41 @@ export const projectsApi = {
         body: JSON.stringify(input),
       }
     );
+  },
+
+  listGitEvents(
+    projectId: string,
+    params?: {
+      attribution?: "all" | "unlinked" | "linked";
+      kind?: GitEventKind;
+      repo?: string;
+      task?: string;
+      q?: string;
+      signal?: AbortSignal;
+    }
+  ) {
+    const qs = new URLSearchParams();
+    if (params?.attribution && params.attribution !== "all") {
+      qs.set("attribution", params.attribution);
+    }
+    if (params?.kind) qs.set("kind", params.kind);
+    if (params?.repo) qs.set("repo", params.repo);
+    if (params?.task) qs.set("task", params.task);
+    if (params?.q) qs.set("q", params.q);
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    return apiFetch<{
+      projectKey: string;
+      summary: { totalEvents: number; linkedEvents: number; unlinkedEvents: number };
+      events: GitEventItem[];
+    }>(`/api/projects/${enc(projectId)}/git-events${suffix}`, {
+      signal: params?.signal,
+    });
+  },
+
+  recordGitEvent(projectId: string, input: RecordGitEventInput) {
+    return apiFetch<{ event: GitEventItem }>(`/api/projects/${enc(projectId)}/git-events`, {
+      method: "POST",
+      body: JSON.stringify(input),
+    });
   },
 };

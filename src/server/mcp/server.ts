@@ -55,10 +55,10 @@ export interface OrbitMcpServerOptions {
 /**
  * Create a per-request MCP Server bound strictly to the authenticated ActorContext.
  * - Registers tools dynamically according to the token's effective permission scopes
- *   (read: 12 tools, write: +9 tools, admin: +9 tools; total 30 tools).
+ *   (read: 13 tools, write: +11 tools, admin: +9 tools; total 33 tools).
  * - Every tool calls the exact same unified Domain Services used by the Web UI,
  *   guaranteeing identical RBAC, onlyAssignedToSelf, allowedProjectIds, cascade shift,
- *   activity auditing (actorType = "AGENT"), and real-time SSE broadcasting.
+ *   explicit Git event attribution, activity auditing (actorType = "AGENT"), and real-time SSE broadcasting.
  * - Ultra-sensitive credential operations (minting/revoking MCP tokens, resetting human passwords,
  *   physical user deletion, rotating/reading raw Git webhook secrets) remain Web-UI HUMAN only.
  */
@@ -78,7 +78,7 @@ export function createOrbitMcpServer(
   });
 
   // =========================================================================
-  // READ TOOLS (12 tools — available to VIEWER / MEMBER / ADMIN with "read" scope)
+  // READ TOOLS (13 tools — available to VIEWER / MEMBER / ADMIN with "read" scope)
   // =========================================================================
 
   server.tool(
@@ -190,7 +190,7 @@ export function createOrbitMcpServer(
 
   server.tool(
     "get_task_detail",
-    "查看单个任务的完整详情，包括子任务进度、前后置依赖、工时记录、Git 关联与人机操作审计日志。",
+    "查看单个任务的完整详情，包括子任务进度、前后置依赖、工时记录、全量已关联的 Git 动作（Commit/PR/Branch/Tag/Release 等）与人机操作审计日志。",
     {
       task: z.string().describe("任务 ID 或编号（例如 CORE-8）"),
     },
@@ -296,7 +296,7 @@ export function createOrbitMcpServer(
 
   server.tool(
     "get_git_integration",
-    "查看指定项目的 GitHub 代码仓联动状态、已绑定仓库、自动流转规则及近期关联的 Commit / PR 记录（密钥自动脱敏）。",
+    "查看指定项目的 GitHub 代码仓绑定状态、Webhook 接收配置、未归属统计及全量 Git 动作记录（密钥自动脱敏）。",
     {
       project: z.string().describe("项目 ID 或 Key（例如 CORE）"),
     },
@@ -307,8 +307,37 @@ export function createOrbitMcpServer(
       })
   );
 
+  server.tool(
+    "list_project_git_events",
+    "全量查询项目下的所有 Git 动作（Commit / PR / Branch / Tag / Release / Merge / Revert 等），支持按归属状态筛选（例如 attribution=\"unlinked\" 查出所有尚未归属任务的 Git 动作）。",
+    {
+      project: z.string().describe("项目 ID 或 Key（例如 CORE）"),
+      attribution: z
+        .enum(["all", "unlinked", "linked"])
+        .optional()
+        .describe("按任务归属状态筛选：all（全部，默认）、unlinked（仅未归属）、linked（仅已归属）"),
+      kind: z
+        .enum(["COMMIT", "PR", "BRANCH", "TAG", "RELEASE", "MERGE", "REVERT", "OTHER"])
+        .optional()
+        .describe("可选：按 Git 动作类型筛选"),
+      repoFullName: z.string().optional().describe("可选：按仓库全名筛选，如 owner/repo"),
+      task: z.string().optional().describe("可选：仅看归属到指定任务 ID 或编号（如 CORE-8）的动作"),
+      search: z.string().optional().describe("可选：按 ref / 标题 / 作者 / 仓库名关键词搜索"),
+    },
+    async ({ project, attribution, kind, repoFullName, task, search }) =>
+      safeTool(() =>
+        gitWebhookService.listProjectGitEvents(actor, project, {
+          attribution,
+          kind,
+          repoFullName,
+          taskIdOrKey: task,
+          search,
+        })
+      )
+  );
+
   // =========================================================================
-  // WRITE TOOLS (+9 tools — exposed only when actor has "write" scope)
+  // WRITE TOOLS (+11 tools — exposed only when actor has "write" scope)
   // =========================================================================
 
   if (hasScope(actor, "write")) {
@@ -505,6 +534,82 @@ export function createOrbitMcpServer(
           return taskService.restoreTaskScheduleBatch(actor, proj.id, items);
         })
     );
+
+    server.tool(
+      "link_task_git_events",
+      "将一条或多条 Git 动作（Commit / PR / Branch / Tag / Release / Merge / Revert 等）显式关联到指定任务。单任务支持反复多次累加关联；可传已同步入库的 gitEventIds 认领未归属动作，也可直接传 events 明细自动建档/去重并关联。不会自动修改任务状态。",
+      {
+        task: z.string().describe("目标任务 ID 或编号（例如 CORE-8）"),
+        gitEventIds: z
+          .array(z.string().min(1))
+          .max(100)
+          .optional()
+          .describe("可选：已存在于当前项目中的 GitEvent ID 列表（可通过 list_project_git_events 获取）"),
+        events: z
+          .array(
+            z.object({
+              kind: z
+                .enum(["COMMIT", "PR", "BRANCH", "TAG", "RELEASE", "MERGE", "REVERT", "OTHER"])
+                .optional()
+                .describe("Git 动作类型，默认 COMMIT（传 GitHub 链接时可自动推断）"),
+              ref: z
+                .string()
+                .optional()
+                .describe("引用标识：Commit SHA（自动规范为7位短哈希）、PR 编号（如 #42 或 PR #42）、分支名或标签名"),
+              title: z.string().optional().describe("提交说明、PR 标题或动作描述"),
+              repoFullName: z
+                .string()
+                .optional()
+                .describe("可选：仓库全名 owner/repo（项目仅绑定 1 个仓库时可省略自动补全）"),
+              url: z.string().optional().describe("可选：GitHub Commit / PR / Branch / Release 链接"),
+              state: z
+                .string()
+                .optional()
+                .describe("可选：动作状态，如 COMMITTED / PUSHED / OPEN / MERGED / CLOSED / ACTIVE / PUBLISHED"),
+              author: z.string().optional().describe("可选：提交者或动作执行者，默认当前成员"),
+              provider: z.enum(["GITHUB", "GIT"]).optional().describe("可选：来源，默认按仓库/链接自动推断"),
+              occurredAt: z.string().optional().describe("可选：动作真实发生时间（ISO-8601 字符串）"),
+              metadata: z.record(z.unknown()).optional().describe("可选：附加上下文（如分支名、变更文件摘要等）"),
+            })
+          )
+          .max(100)
+          .optional()
+          .describe("可选：直接登记并关联到该任务的 Git 动作列表（支持单次关联多条）"),
+      },
+      async ({ task, gitEventIds, events }) =>
+        safeTool(() =>
+          gitWebhookService.linkGitEventsToTask(actor, task, {
+            gitEventIds,
+            events,
+          })
+        )
+    );
+
+    server.tool(
+      "unlink_task_git_event",
+      "解除指定任务与某条 Git 动作的归属关系（原 Git 动作记录会保留在项目中；若不再归属任何任务将自动标记为未归属）。",
+      {
+        task: z.string().describe("任务 ID 或编号（例如 CORE-8）"),
+        gitEventId: z.string().optional().describe("GitEvent ID（推荐，最精确）"),
+        linkId: z.string().optional().describe("TaskGitLink 关联记录 ID"),
+        ref: z.string().optional().describe("按引用标识解除（如 Commit 短哈希或 PR #42）"),
+        kind: z
+          .enum(["COMMIT", "PR", "BRANCH", "TAG", "RELEASE", "MERGE", "REVERT", "OTHER"])
+          .optional()
+          .describe("配合 ref 使用，消除歧义"),
+        repoFullName: z.string().optional().describe("配合 ref 使用，指定仓库名消除歧义"),
+      },
+      async ({ task, gitEventId, linkId, ref, kind, repoFullName }) =>
+        safeTool(() =>
+          gitWebhookService.unlinkGitEventFromTask(actor, task, {
+            gitEventId,
+            linkId,
+            ref,
+            kind,
+            repoFullName,
+          })
+        )
+    );
   }
 
   // =========================================================================
@@ -642,7 +747,7 @@ export function createOrbitMcpServer(
 
     server.tool(
       "delete_workflow_status",
-      "【管理员】删除项目下无任务的冗余工作流状态列（禁止删除最后一个状态列，并自动清理悬空 Git 规则引用）。",
+      "【管理员】删除项目下无任务的冗余工作流状态列（禁止删除最后一个状态列）。",
       {
         project: z.string().describe("项目 ID 或 Key"),
         statusId: z.string().describe("目标状态列 ID"),
@@ -656,39 +761,21 @@ export function createOrbitMcpServer(
 
     server.tool(
       "update_git_config",
-      "【管理员】启停项目 GitHub 自动联动并配置 Commit / PR Open / PR Merge 对应的流转目标状态（不轮换或返回明文密钥）。",
+      "【管理员】启停项目的 GitHub Webhook 事件采集接收开关（不轮换或返回明文密钥，也不会修改任何任务状态）。",
       {
         project: z.string().describe("项目 ID 或 Key"),
-        enabled: z.boolean().optional().describe("是否启用该项目的 GitHub 代码联动"),
-        onCommitStatusId: z
-          .string()
-          .nullable()
-          .optional()
-          .describe("收到 Commit 时目标状态列 ID，传 null 关闭自动流转"),
-        onPrOpenStatusId: z
-          .string()
-          .nullable()
-          .optional()
-          .describe("PR 新建/重开时目标状态列 ID，传 null 关闭自动流转"),
-        onPrMergeStatusId: z
-          .string()
-          .nullable()
-          .optional()
-          .describe("PR 合并时目标状态列 ID，传 null 关闭自动流转"),
+        enabled: z.boolean().describe("是否启用该项目的 GitHub Webhook 事件接收"),
       },
-      async ({ project, ...patch }) =>
+      async ({ project, enabled }) =>
         safeTool(async () => {
           const proj = await projectService.resolveProjectId(actor, project);
           const updated = await gitWebhookService.updateProjectGitConfig(actor, proj.id, {
-            ...patch,
+            enabled,
             rotateSecret: false,
           });
           return {
             projectKey: proj.key,
             enabled: updated.enabled,
-            onCommitStatusId: updated.onCommitStatusId,
-            onPrOpenStatusId: updated.onPrOpenStatusId,
-            onPrMergeStatusId: updated.onPrMergeStatusId,
           };
         })
     );

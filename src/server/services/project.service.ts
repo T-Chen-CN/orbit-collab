@@ -186,19 +186,30 @@ export async function getProjectWorkspace(actor: ActorContext, projectIdOrKey: s
   }
   assertProjectAccess(actor, project.id);
 
-  // Aggregate TimeLog hours in PostgreSQL via groupBy instead of hydrating every TimeLog row
+  // Aggregate TimeLog hours & TaskGitLink counts in PostgreSQL via groupBy
   const taskIds = project.tasks.map((t) => t.id);
-  const timeSums =
+  const [timeSums, gitCounts] =
     taskIds.length > 0
-      ? await prisma.timeLog.groupBy({
-          by: ["taskId"],
-          where: { taskId: { in: taskIds } },
-          _sum: { hours: true },
-        })
-      : [];
+      ? await Promise.all([
+          prisma.timeLog.groupBy({
+            by: ["taskId"],
+            where: { taskId: { in: taskIds } },
+            _sum: { hours: true },
+          }),
+          prisma.taskGitLink.groupBy({
+            by: ["taskId"],
+            where: { taskId: { in: taskIds } },
+            _count: { _all: true },
+          }),
+        ])
+      : [[], []];
   const loggedHoursByTaskId = new Map<string, number>();
   for (const row of timeSums) {
     loggedHoursByTaskId.set(row.taskId, Math.round((row._sum.hours ?? 0) * 10) / 10);
+  }
+  const gitEventCountByTaskId = new Map<string, number>();
+  for (const row of gitCounts) {
+    gitEventCountByTaskId.set(row.taskId, row._count._all);
   }
 
   const progress = computeHierarchyProgress(
@@ -265,6 +276,7 @@ export async function getProjectWorkspace(actor: ActorContext, projectIdOrKey: s
       isOverdue,
       sortOrder: t.sortOrder,
       subtaskCount: subtaskIds.length,
+      gitEventCount: gitEventCountByTaskId.get(t.id) ?? 0,
       progress: progress.tasks[t.id] ?? { completed: 0, total: 1, percent: 0 },
       predecessorIds: t.predecessors.map((p) => p.predecessorId),
       successorIds: t.successors.map((s) => s.successorId),
@@ -406,19 +418,11 @@ export async function createProject(
     createdStatuses.sort((a, b) => a.position - b.position);
 
     // Pre-initialize GitWebhookConfig on project creation so GET/Webhook never need to write on read
-    const inProg = createdStatuses.find((s) => s.category === "IN_PROGRESS")?.id ?? null;
-    const reviews = createdStatuses.filter((s) => s.category === "REVIEW");
-    const prOpen = reviews[0]?.id ?? inProg;
-    const prMerge = reviews[1]?.id ?? createdStatuses.find((s) => s.category === "DONE")?.id ?? null;
-
     await tx.gitWebhookConfig.create({
       data: {
         projectId: project.id,
         enabled: true,
         webhookSecret: `orb_wh_${crypto.randomBytes(16).toString("hex")}`,
-        onCommitStatusId: inProg,
-        onPrOpenStatusId: prOpen,
-        onPrMergeStatusId: prMerge,
       },
     });
 
@@ -718,18 +722,6 @@ export async function deleteWorkflowStatus(
         409,
         "STATUS_IN_USE"
       );
-    }
-
-    // Clear any GitWebhookConfig rules referencing this status
-    const gitCfg = await tx.gitWebhookConfig.findUnique({ where: { projectId } });
-    if (gitCfg) {
-      const updates: Record<string, null> = {};
-      if (gitCfg.onCommitStatusId === statusId) updates.onCommitStatusId = null;
-      if (gitCfg.onPrOpenStatusId === statusId) updates.onPrOpenStatusId = null;
-      if (gitCfg.onPrMergeStatusId === statusId) updates.onPrMergeStatusId = null;
-      if (Object.keys(updates).length > 0) {
-        await tx.gitWebhookConfig.update({ where: { id: gitCfg.id }, data: updates });
-      }
     }
 
     await tx.workflowStatus.delete({ where: { id: statusId } });

@@ -50,7 +50,11 @@ import { prisma } from "@/server/prisma";
 import {
   computeGitHubSignature,
   getProjectGitIntegration,
+  linkGitEventsToTask,
+  listProjectGitEvents,
   processGitWebhook,
+  recordProjectGitEvent,
+  unlinkGitEventFromTask,
   updateProjectGitConfig,
 } from "@/server/services/git-webhook.service";
 import {
@@ -137,7 +141,8 @@ async function resetTestDatabase() {
     TRUNCATE TABLE
       "ActivityLog",
       "TimeLog",
-      "GitLink",
+      "TaskGitLink",
+      "GitEvent",
       "ProjectGitHubRepo",
       "GitHubConnection",
       "GitWebhookConfig",
@@ -468,18 +473,12 @@ describe("PostgreSQL Integration: Tasks, Mandatory estimatedHours, DAG & RBAC", 
     expect(detail.projectTasks.some((pt) => pt.id === t2.id)).toBe(true);
   });
 
-  it("blocks deleting the last workflow status and cleans dangling GitWebhookConfig refs", async () => {
+  it("blocks deleting the last workflow status and reorders statuses atomically", async () => {
     const { adminActor } = await seedBaseUsers();
     const proj = await createProject(adminActor, { key: "FLOW", name: "流程测试" });
     const statuses = await prisma.workflowStatus.findMany({
       where: { projectId: proj.id },
       orderBy: { position: "asc" },
-    });
-
-    // Bind git config to statuses[1] & statuses[2]
-    await updateProjectGitConfig(adminActor, proj.id, {
-      onPrOpenStatusId: statuses[1].id,
-      onPrMergeStatusId: statuses[2].id,
     });
 
     // Atomic status reorder reverses status positions cleanly without collisions
@@ -491,11 +490,6 @@ describe("PostgreSQL Integration: Tasks, Mandatory estimatedHours, DAG & RBAC", 
     for (let i = 0; i < statuses.length - 1; i++) {
       await deleteWorkflowStatus(adminActor, proj.id, statuses[i].id);
     }
-
-    // Dangling GitWebhookConfig status refs must now be null
-    const cfg = await prisma.gitWebhookConfig.findUniqueOrThrow({ where: { projectId: proj.id } });
-    expect(cfg.onPrOpenStatusId).toBeNull();
-    expect(cfg.onPrMergeStatusId).toBeNull();
 
     // Deleting the final remaining status is blocked
     await expect(
@@ -625,17 +619,25 @@ describe("PostgreSQL Integration: OAuth 2.1, Atomic Refresh Rotation & Device Fl
   });
 });
 
-describe("PostgreSQL Integration: Real Signed Git Webhooks & Time Report Date Filter", () => {
-  it("masks secret for non-admins, processes signed GitHub webhooks across repos without regressing DONE tasks", async () => {
-    const { adminActor, memberAActor } = await seedBaseUsers();
-    const proj = await createProject(adminActor, { key: "GIT", name: "代码联动测试" });
-    const task = await createTask(adminActor, {
+describe("PostgreSQL Integration: Full Git Event Ingestion, Explicit Attribution & Time Report Date Filter", () => {
+  it("ingests ALL webhook events without regex matching or status changes, marks unlinked events, supports multi-commit & many-to-many attribution without truncation", async () => {
+    const { adminActor, memberAActor, memberA, memberB } = await seedBaseUsers();
+    const proj = await createProject(adminActor, { key: "GIT", name: "代码追踪测试" });
+    const task1 = await createTask(adminActor, {
       projectIdOrKey: proj.id,
-      title: "实现 Webhook 验签",
+      title: "实现 OAuth 与 Webhook 全量采集",
+      assigneeId: memberA.id,
       estimatedHours: 8,
     });
+    const task2 = await createTask(adminActor, {
+      projectIdOrKey: proj.id,
+      title: "联调验证",
+      assigneeId: memberB.id,
+      estimatedHours: 4,
+    });
+    const initialStatusId = task1.statusId;
 
-    // Non-admin sees fully masked webhookSecret (zero real characters leaked)
+    // Non-admin sees fully masked webhookSecret
     const memberCfg = await getProjectGitIntegration(memberAActor, proj.id, "https://orbit.test");
     expect(memberCfg.config.secretVisible).toBe(false);
     expect(memberCfg.config.webhookSecret).not.toContain("orb_wh_");
@@ -645,68 +647,128 @@ describe("PostgreSQL Integration: Real Signed Git Webhooks & Time Report Date Fi
     const secret = adminCfg.config.webhookSecret;
     expect(secret.startsWith("orb_wh_")).toBe(true);
 
-    // 1. GitHub PR labeled (PR_SYNC) must NOT change task status
-    const labeledPayload = {
-      action: "labeled",
+    // 1. Signed PR webhook containing task key in title MUST still ingest as UNLINKED (no regex matching, no status transition)
+    const prPayload = {
+      action: "opened",
+      repository: { full_name: "org/app" },
       pull_request: {
         number: 10,
-        title: `feat(${task.key}): add label`,
+        title: `feat(${task1.key}): open PR with unsafe url`,
         merged: false,
         html_url: "javascript:alert(1)",
-        head: { ref: `feat/${task.key.toLowerCase()}` },
+        head: { ref: "feat/oauth" },
         user: { login: "alice" },
       },
     };
-    const labeledRaw = JSON.stringify(labeledPayload);
-    const labeledRes = await processGitWebhook(
+    const prRaw = JSON.stringify(prPayload);
+    const prRes = await processGitWebhook(
       proj.key,
       new Headers({
         "x-github-event": "pull_request",
-        "x-hub-signature-256": computeGitHubSignature(labeledRaw, secret),
+        "x-hub-signature-256": computeGitHubSignature(prRaw, secret),
       }),
-      labeledRaw,
-      labeledPayload
+      prRaw,
+      prPayload
     );
-    expect(labeledRes.linkedCount).toBe(1);
-    expect(labeledRes.transitions).toHaveLength(0);
+    expect(prRes.newEventsCount).toBe(1);
+    expect(prRes.unlinkedEventsCount).toBe(1);
 
-    // Confirm javascript: URL was sanitized to "" in DB
-    const links = await prisma.gitLink.findMany({ where: { taskId: task.id } });
-    expect(links[0]?.url).toBe("");
+    // Confirm javascript: URL sanitized to "", task1 status untouched, task1 has 0 links
+    const afterPrEvents = await listProjectGitEvents(adminActor, proj.id, { attribution: "unlinked" });
+    expect(afterPrEvents.events).toHaveLength(1);
+    expect(afterPrEvents.events[0].url).toBe("");
+    expect(afterPrEvents.events[0].isUnlinked).toBe(true);
+    expect((await prisma.task.findUniqueOrThrow({ where: { id: task1.id } })).statusId).toBe(initialStatusId);
 
-    // 2. GitHub PR opened -> transitions to REVIEW
-    const openPayload = {
-      action: "opened",
-      pull_request: {
-        number: 10,
-        title: `feat(${task.key}): open PR`,
-        merged: false,
-        html_url: "https://github.com/org/repo/pull/10",
-        head: { ref: `feat/${task.key.toLowerCase()}` },
-        user: { login: "alice" },
+    // 2. Signed Push webhook with 25 commits (none with task keys) + Branch + Tag + Release -> ALL ingested unlinked!
+    const pushPayload = {
+      ref: "refs/heads/main",
+      repository: { full_name: "org/app" },
+      commits: Array.from({ length: 25 }, (_, i) => ({
+        id: `${(i + 1).toString(16).padStart(7, "0")}abcdef`,
+        message: `feat: incremental work item ${i + 1}`,
+        url: `https://github.com/org/app/commit/${(i + 1).toString(16).padStart(7, "0")}`,
+        author: { username: "alice" },
+      })),
+    };
+    const pushRaw = JSON.stringify(pushPayload);
+    const pushRes = await processGitWebhook(
+      proj.key,
+      new Headers({
+        "x-github-event": "push",
+        "x-hub-signature-256": computeGitHubSignature(pushRaw, secret),
+      }),
+      pushRaw,
+      pushPayload
+    );
+    expect(pushRes.newEventsCount).toBe(25);
+
+    const releasePayload = {
+      action: "published",
+      repository: { full_name: "org/app" },
+      release: {
+        id: 101,
+        tag_name: "v1.5.0",
+        name: "Release v1.5.0",
+        html_url: "https://github.com/org/app/releases/tag/v1.5.0",
+        draft: false,
+        prerelease: false,
+        author: { login: "alice" },
       },
     };
-    const openRaw = JSON.stringify(openPayload);
-    const openRes = await processGitWebhook(
+    const releaseRaw = JSON.stringify(releasePayload);
+    await processGitWebhook(
       proj.key,
       new Headers({
-        "x-github-event": "pull_request",
-        "x-hub-signature-256": computeGitHubSignature(openRaw, secret),
+        "x-github-event": "release",
+        "x-hub-signature-256": computeGitHubSignature(releaseRaw, secret),
       }),
-      openRaw,
-      openPayload
+      releaseRaw,
+      releasePayload
     );
-    expect(openRes.transitions).toHaveLength(1);
 
-    // 3. GitHub PR merged -> advances to default PR_MERGE status ("测试验收")
+    const fullProjView = await getProjectGitIntegration(adminActor, proj.id, "https://orbit.test");
+    expect(fullProjView.summary.totalEvents).toBe(27); // 1 PR + 25 commits + 1 release
+    expect(fullProjView.summary.unlinkedEvents).toBe(27);
+    expect(fullProjView.events).toHaveLength(27);
+
+    // 3. MEMBER explicitly links all 25 commits + PR + Release to their own task1 (27 links total, NO 20-item truncation!)
+    const allIds = fullProjView.events.map((e) => e.id);
+    const linkRes = await linkGitEventsToTask(memberAActor, task1.key, { gitEventIds: allIds });
+    expect(linkRes.newlyLinkedCount).toBe(27);
+    expect(linkRes.totalTaskGitLinks).toBe(27);
+
+    // Task status STILL unchanged!
+    const detail1 = await getTaskDetail(memberAActor, task1.id);
+    expect(detail1.statusId).toBe(initialStatusId);
+    expect(detail1.gitLinks).toHaveLength(27); // Full untruncated!
+
+    // MEMBER cannot link to task2 (assigned to memberB), ADMIN can (many-to-many on same PR)
+    const prEventId = afterPrEvents.events[0].id;
+    await expect(
+      linkGitEventsToTask(memberAActor, task2.key, { gitEventIds: [prEventId] })
+    ).rejects.toThrow(PermissionError);
+    await linkGitEventsToTask(adminActor, task2.key, { gitEventIds: [prEventId] });
+
+    // Unlinking PR from task1 keeps PR linked to task2; unlinking from task2 returns PR to unlinked while preserving GitEvent
+    const unlink1 = await unlinkGitEventFromTask(memberAActor, task1.key, { gitEventId: prEventId });
+    expect(unlink1.remainingTaskCountForEvent).toBe(1);
+    const unlink2 = await unlinkGitEventFromTask(adminActor, task2.key, { gitEventId: prEventId });
+    expect(unlink2.remainingTaskCountForEvent).toBe(0);
+
+    const unlinkedNow = await listProjectGitEvents(adminActor, proj.id, { attribution: "unlinked" });
+    expect(unlinkedNow.events.map((e) => e.id)).toEqual([prEventId]);
+
+    // 4. Subsequent PR merge webhook updates PR state in-place without changing task status or creating duplicates
     const mergePayload = {
       action: "closed",
+      repository: { full_name: "org/app" },
       pull_request: {
         number: 10,
-        title: `feat(${task.key}): merge PR`,
+        title: `feat(${task1.key}): merged PR`,
         merged: true,
-        html_url: "https://github.com/org/repo/pull/10",
-        head: { ref: `feat/${task.key.toLowerCase()}` },
+        html_url: "https://github.com/org/app/pull/10",
+        head: { ref: "feat/oauth" },
         user: { login: "alice" },
       },
     };
@@ -720,76 +782,25 @@ describe("PostgreSQL Integration: Real Signed Git Webhooks & Time Report Date Fi
       mergeRaw,
       mergePayload
     );
-    expect(mergeRes.transitions).toHaveLength(1);
-    expect(mergeRes.transitions[0].toStatus).toBe("测试中");
+    expect(mergeRes.newEventsCount).toBe(0);
+    expect(mergeRes.updatedEventsCount).toBe(1);
 
-    // Mark task DONE, then verify a late PR_MERGE NEVER regresses DONE back to 测试验收
-    const doneStatus = (
-      await prisma.workflowStatus.findFirstOrThrow({
-        where: { projectId: proj.id, category: "DONE" },
-      })
-    );
-    await updateTask(adminActor, task.id, { statusId: doneStatus.id });
-
-    const lateMergePayload = {
-      action: "closed",
-      pull_request: {
-        number: 11,
-        title: `chore(${task.key}): late follow-up PR`,
-        merged: true,
-        html_url: "https://github.com/org/repo/pull/11",
-        head: { ref: `chore/${task.key.toLowerCase()}` },
-        user: { login: "alice" },
-      },
-    };
-    const lateMergeRaw = JSON.stringify(lateMergePayload);
-    const lateMergeRes = await processGitWebhook(
-      proj.key,
-      new Headers({
-        "x-github-event": "pull_request",
-        "x-hub-signature-256": computeGitHubSignature(lateMergeRaw, secret),
-      }),
-      lateMergeRaw,
-      lateMergePayload
-    );
-    expect(lateMergeRes.transitions).toHaveLength(0);
-
-    const taskAfterLateMerge = await prisma.task.findUniqueOrThrow({
-      where: { id: task.id },
-      include: { status: true },
+    // 5. Manual project-level Git event recording & workspace gitEventCount
+    const recorded = await recordProjectGitEvent(adminActor, proj.id, {
+      kind: "BRANCH",
+      ref: "feat/hotfix",
+      repoFullName: "org/app",
+      title: "分支 feat/hotfix",
+      taskIds: [task2.id],
     });
-    expect(taskAfterLateMerge.status.category).toBe("DONE");
+    expect(recorded.event.isUnlinked).toBe(false);
+    expect(recorded.event.tasks.map((t) => t.key)).toEqual([task2.key]);
 
-    // 4. GitHub push commit from a second repository links cleanly with distinct repoFullName without regressing DONE task
-    const pushPayload = {
-      ref: "refs/heads/main",
-      repository: { full_name: "org/docs-repo" },
-      commits: [
-        {
-          id: "abcdef1234567",
-          message: `chore(${task.key}): follow-up docs`,
-          url: "https://github.com/org/docs-repo/commit/abcdef1",
-          author: { username: "alice" },
-        },
-      ],
-    };
-    const pushRaw = JSON.stringify(pushPayload);
-    const pushRes = await processGitWebhook(
-      proj.key,
-      new Headers({
-        "x-github-event": "push",
-        "x-hub-signature-256": computeGitHubSignature(pushRaw, secret),
-      }),
-      pushRaw,
-      pushPayload
-    );
-    expect(pushRes.linkedCount).toBe(1);
-    const taskAfterPush = await prisma.task.findUniqueOrThrow({
-      where: { id: task.id },
-      include: { status: true, gitLinks: true },
-    });
-    expect(taskAfterPush.status.category).toBe("DONE");
-    expect(taskAfterPush.gitLinks.some((l) => l.repoFullName === "org/docs-repo")).toBe(true);
+    const ws = await getProjectWorkspace(adminActor, proj.id);
+    const wsTask1 = ws.tasks.find((t) => t.id === task1.id);
+    const wsTask2 = ws.tasks.find((t) => t.id === task2.id);
+    expect(wsTask1?.gitEventCount).toBe(26);
+    expect(wsTask2?.gitEventCount).toBe(1);
   });
 
   it("filters time report leaf tasks by date range while excluding parent containers", async () => {
@@ -861,17 +872,19 @@ describe("PostgreSQL Integration: MCP Server Protocol & Role-Scoped Tools", () =
     ]);
     const viewerTools = await viewerClient.listTools();
     const viewerToolNames = viewerTools.tools.map((t) => t.name);
-    expect(viewerToolNames).toHaveLength(12);
+    expect(viewerToolNames).toHaveLength(13);
     expect(viewerToolNames).toContain("list_projects");
     expect(viewerToolNames).toContain("get_time_report");
     expect(viewerToolNames).toContain("get_git_integration");
+    expect(viewerToolNames).toContain("list_project_git_events");
     expect(viewerToolNames).not.toContain("create_task");
+    expect(viewerToolNames).not.toContain("link_task_git_events");
     expect(viewerToolNames).not.toContain("delete_task");
     expect(viewerToolNames).not.toContain("create_team_member");
     await viewerClient.close();
     await viewerServer.close();
 
-    // 2. MEMBER MCP session exposes 21 tools (read + write), hides admin tools, enforces estimatedHours, supports moduleId move & delete_task
+    // 2. MEMBER MCP session exposes 24 tools (read + write), including explicit Git event link/unlink tools
     const mod1 = await createModule(adminActor, proj.id, { name: "MCP 模块" });
     const memberPat = await createMcpToken(memberAActor, {
       name: "Member MCP",
@@ -888,10 +901,13 @@ describe("PostgreSQL Integration: MCP Server Protocol & Role-Scoped Tools", () =
 
     const memberTools = await memberClient.listTools();
     const memberToolNames = memberTools.tools.map((t) => t.name);
-    expect(memberToolNames).toHaveLength(21);
+    expect(memberToolNames).toHaveLength(24);
     expect(memberToolNames).toContain("create_task");
     expect(memberToolNames).toContain("delete_task");
     expect(memberToolNames).toContain("restore_schedule_batch");
+    expect(memberToolNames).toContain("list_project_git_events");
+    expect(memberToolNames).toContain("link_task_git_events");
+    expect(memberToolNames).toContain("unlink_task_git_event");
     expect(memberToolNames).not.toContain("create_team_member");
     expect(memberToolNames).not.toContain("create_workflow_status");
     expect(memberToolNames).not.toContain("update_git_config");
@@ -938,17 +954,73 @@ describe("PostgreSQL Integration: MCP Server Protocol & Role-Scoped Tools", () =
     );
     expect(reportJson.summary.totalEstimatedHours).toBe(6);
 
+    // MCP link_task_git_events -> multiple commits & branch on same task, then list & unlink
+    const statusBeforeLink = tasksInDb[0].statusId;
+    const mcpLinkCall = await memberClient.callTool({
+      name: "link_task_git_events",
+      arguments: {
+        task: tasksInDb[0].key,
+        events: [
+          {
+            kind: "COMMIT",
+            ref: "a1b2c3d4e5f6",
+            title: "feat: initial implementation",
+            repoFullName: "acme/mcp-repo",
+          },
+          {
+            kind: "COMMIT",
+            ref: "b2c3d4e5f6a7",
+            title: "test: add edge cases",
+            repoFullName: "acme/mcp-repo",
+          },
+          {
+            kind: "BRANCH",
+            ref: "feat/mcp-task",
+            repoFullName: "acme/mcp-repo",
+          },
+        ],
+      },
+    });
+    expect(mcpLinkCall.isError).not.toBe(true);
+    const mcpLinkJson = JSON.parse(
+      (mcpLinkCall.content as Array<{ type: string; text: string }>)[0].text
+    );
+    expect(mcpLinkJson.newlyLinkedCount).toBe(3);
+    expect(mcpLinkJson.totalTaskGitLinks).toBe(3);
+    expect(
+      (await prisma.task.findUniqueOrThrow({ where: { id: tasksInDb[0].id } })).statusId
+    ).toBe(statusBeforeLink);
+
+    const mcpUnlinkCall = await memberClient.callTool({
+      name: "unlink_task_git_event",
+      arguments: { task: tasksInDb[0].key, ref: "a1b2c3d" },
+    });
+    expect(mcpUnlinkCall.isError).not.toBe(true);
+
+    const mcpUnlinkedList = await memberClient.callTool({
+      name: "list_project_git_events",
+      arguments: { project: proj.key, attribution: "unlinked" },
+    });
+    expect(mcpUnlinkedList.isError).not.toBe(true);
+    const mcpUnlinkedJson = JSON.parse(
+      (mcpUnlinkedList.content as Array<{ type: string; text: string }>)[0].text
+    );
+    expect(mcpUnlinkedJson.events).toHaveLength(1);
+    expect(mcpUnlinkedJson.events[0].ref).toBe("a1b2c3d");
+
     const deleteCall = await memberClient.callTool({
       name: "delete_task",
       arguments: { task: tasksInDb[0].key },
     });
     expect(deleteCall.isError).not.toBe(true);
     expect(await prisma.task.count({ where: { projectId: proj.id } })).toBe(0);
+    // Deleting the task keeps all 3 GitEvents intact in the project as unlinked
+    expect(await prisma.gitEvent.count({ where: { projectId: proj.id } })).toBe(3);
 
     await memberClient.close();
     await memberServer.close();
 
-    // 3. ADMIN MCP session exposes all 30 tools: member management, workflow CRUD, masked Git config
+    // 3. ADMIN MCP session exposes all 33 tools: member management, workflow CRUD, masked Git config
     const adminPat = await createMcpToken(adminActor, {
       name: "Admin MCP",
       scopes: ["read", "write", "admin"],
@@ -963,7 +1035,7 @@ describe("PostgreSQL Integration: MCP Server Protocol & Role-Scoped Tools", () =
     ]);
 
     const adminTools = await adminClient.listTools();
-    expect(adminTools.tools).toHaveLength(30);
+    expect(adminTools.tools).toHaveLength(33);
 
     // Create & soft-disable a team member via MCP
     const createUserCall = await adminClient.callTool({
@@ -1020,7 +1092,7 @@ describe("PostgreSQL Integration: MCP Server Protocol & Role-Scoped Tools", () =
 
     const gitUpdateCall = await adminClient.callTool({
       name: "update_git_config",
-      arguments: { project: proj.key, enabled: true, onPrOpenStatusId: addedStatus.id },
+      arguments: { project: proj.key, enabled: true },
     });
     expect(gitUpdateCall.isError).not.toBe(true);
     expect(JSON.stringify(gitUpdateCall.content)).not.toContain("orb_wh_");

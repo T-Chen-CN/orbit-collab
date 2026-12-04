@@ -250,8 +250,11 @@ describe("GitHub OAuth Device Flow & Repository API Service", () => {
       .mockResolvedValueOnce(jsonResponse({ id: 777, active: true }))
       // DELETE hook -> already removed (404) should succeed cleanly
       .mockResolvedValueOnce(jsonResponse({ message: "Not Found" }, 404))
-      // fetch recent activity: empty repo commits -> 409, pulls -> []
+      // fetch recent activity: empty repo commits -> 409, pulls -> [], branches -> [], tags -> [], releases -> []
       .mockResolvedValueOnce(jsonResponse({ message: "Git Repository is empty." }, 409))
+      .mockResolvedValueOnce(jsonResponse([]))
+      .mockResolvedValueOnce(jsonResponse([]))
+      .mockResolvedValueOnce(jsonResponse([]))
       .mockResolvedValueOnce(jsonResponse([]));
 
     globalThis.fetch = fetchMock;
@@ -263,11 +266,14 @@ describe("GitHub OAuth Device Flow & Repository API Service", () => {
       "orb_wh_secret"
     );
     expect(hookRes).toEqual({ hookId: 777 });
+    // Verify webhook subscribes to full Git events
+    const patchBody = JSON.parse(String(fetchMock.mock.calls[1]?.[1]?.body ?? "{}"));
+    expect(patchBody.events).toEqual(["push", "pull_request", "create", "delete", "release"]);
 
     await expect(deleteGitHubRepoWebhook("gho_token", "acme/web-app", 777)).resolves.toBeUndefined();
 
     const activity = await fetchGitHubRepoRecentActivity("gho_token", "acme/web-app", "main");
-    expect(activity).toEqual({ commits: [], pulls: [] });
+    expect(activity).toEqual({ commits: [], pulls: [], branches: [], tags: [], releases: [] });
 
     // Invalid repo names are rejected before any outbound HTTP call
     await expect(

@@ -20,7 +20,15 @@ import {
   verticalListSortingStrategy,
 } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
-import { AlertOctagon, Calendar, CheckSquare, Plus, Search, SlidersHorizontal } from "lucide-react";
+import {
+  AlertOctagon,
+  Calendar,
+  CheckSquare,
+  GitCommitHorizontal,
+  Plus,
+  Search,
+  SlidersHorizontal,
+} from "lucide-react";
 import { projectsApi, tasksApi } from "@/client/api";
 import { PriorityBadge, RoleTagBadge } from "@/components/domain";
 import {
@@ -141,6 +149,15 @@ function KanbanCard({
             <span className="inline-flex items-center gap-0.5 font-mono-code">
               <CheckSquare className="h-3 w-3" />
               {task.progress.completed}/{task.progress.total}
+            </span>
+          )}
+          {task.gitEventCount > 0 && (
+            <span
+              className="inline-flex items-center gap-0.5 font-mono-code text-accent"
+              title={`已关联 ${task.gitEventCount} 条 Git 动作`}
+            >
+              <GitCommitHorizontal className="h-3 w-3" />
+              {task.gitEventCount}
             </span>
           )}
           {task.dueDate && (

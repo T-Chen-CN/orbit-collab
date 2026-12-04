@@ -29,6 +29,7 @@ model User {
   oauthDevices      OAuthDeviceCode[]
   activities        ActivityLog[]
   githubConnections GitHubConnection[] @relation("GitHubConnectedBy")
+  taskGitLinks      TaskGitLink[]      @relation("TaskGitLinkedBy")
 }
 
 model McpToken {
@@ -138,6 +139,7 @@ model Project {
   activities  ActivityLog[]
   gitConfig   GitWebhookConfig?
   githubRepos ProjectGitHubRepo[]
+  gitEvents   GitEvent[]
 }
 
 model GitHubConnection {
@@ -184,20 +186,14 @@ model ProjectGitHubRepo {
 }
 
 model GitWebhookConfig {
-  id                String   @id @default(cuid())
-  projectId         String   @unique
-  enabled           Boolean  @default(true)
-  webhookSecret     String
-  onCommitStatusId  String?
-  onPrOpenStatusId  String?
-  onPrMergeStatusId String?
-  createdAt         DateTime @default(now())
-  updatedAt         DateTime @updatedAt
+  id            String   @id @default(cuid())
+  projectId     String   @unique
+  enabled       Boolean  @default(true)
+  webhookSecret String
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
 
-  project        Project         @relation(fields: [projectId], references: [id], onDelete: Cascade)
-  onCommitStatus WorkflowStatus? @relation("GitOnCommitStatus", fields: [onCommitStatusId], references: [id], onDelete: SetNull)
-  onPrOpenStatus WorkflowStatus? @relation("GitOnPrOpenStatus", fields: [onPrOpenStatusId], references: [id], onDelete: SetNull)
-  onPrMergeStatus WorkflowStatus? @relation("GitOnPrMergeStatus", fields: [onPrMergeStatusId], references: [id], onDelete: SetNull)
+  project Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
 }
 
 model WorkflowStatus {
@@ -209,11 +205,8 @@ model WorkflowStatus {
   position  Int
   isDefault Boolean @default(false)
 
-  project           Project            @relation(fields: [projectId], references: [id], onDelete: Cascade)
-  tasks             Task[]
-  gitCommitConfigs  GitWebhookConfig[] @relation("GitOnCommitStatus")
-  gitPrOpenConfigs  GitWebhookConfig[] @relation("GitOnPrOpenStatus")
-  gitPrMergeConfigs GitWebhookConfig[] @relation("GitOnPrMergeStatus")
+  project Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  tasks   Task[]
 
   @@index([projectId, position])
 }
@@ -286,7 +279,7 @@ model Task {
   predecessors TaskDependency[] @relation("SuccessorTask")
   successors   TaskDependency[] @relation("PredecessorTask")
   timeLogs     TimeLog[]
-  gitLinks     GitLink[]
+  gitLinks     TaskGitLink[]
   activities   ActivityLog[]
 
   @@index([projectId, statusId, sortOrder])
@@ -329,23 +322,47 @@ model TimeLog {
   @@index([loggedDate])
 }
 
-model GitLink {
+model GitEvent {
   id           String   @id @default(cuid())
-  taskId       String
-  provider     String   @default("GITHUB") // GITHUB
+  projectId    String
+  provider     String   @default("GITHUB") // GITHUB | GIT
   repoFullName String   @default("")
-  kind         String // COMMIT | PR | BRANCH
+  kind         String // COMMIT | PR | BRANCH | TAG | RELEASE | MERGE | REVERT | OTHER
   ref          String
   title        String
   url          String   @default("")
-  state        String   @default("OPEN")
+  state        String   @default("RECORDED")
   author       String   @default("")
+  occurredAt   DateTime @default(now())
+  metadataJson String?
   createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
 
-  task Task @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  project   Project       @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  taskLinks TaskGitLink[]
 
-  @@unique([taskId, provider, repoFullName, kind, ref])
+  @@unique([projectId, provider, repoFullName, kind, ref])
+  @@index([projectId, occurredAt])
+  @@index([projectId, kind])
   @@index([createdAt])
+}
+
+model TaskGitLink {
+  id             String   @id @default(cuid())
+  taskId         String
+  gitEventId     String
+  linkedByUserId String?
+  actorType      String   @default("HUMAN") // HUMAN | AGENT
+  createdAt      DateTime @default(now())
+
+  task         Task     @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  gitEvent     GitEvent @relation(fields: [gitEventId], references: [id], onDelete: Cascade)
+  linkedByUser User?    @relation("TaskGitLinkedBy", fields: [linkedByUserId], references: [id], onDelete: SetNull)
+
+  @@unique([taskId, gitEventId])
+  @@index([taskId, createdAt])
+  @@index([gitEventId])
+  @@index([linkedByUserId])
 }
 
 model ActivityLog {

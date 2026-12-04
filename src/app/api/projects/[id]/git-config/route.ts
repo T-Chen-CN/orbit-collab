@@ -9,9 +9,6 @@ import { getPublicOrigin } from "@/server/services/oauth.service";
 
 const patchSchema = z.object({
   enabled: z.boolean().optional(),
-  onCommitStatusId: z.string().nullable().optional(),
-  onPrOpenStatusId: z.string().nullable().optional(),
-  onPrMergeStatusId: z.string().nullable().optional(),
   rotateSecret: z.boolean().optional(),
 });
 

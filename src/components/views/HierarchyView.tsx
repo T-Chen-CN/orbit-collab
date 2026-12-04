@@ -6,6 +6,7 @@ import {
   ChevronRight,
   Flag,
   FolderPlus,
+  GitCommitHorizontal,
   GitFork,
   Plus,
   Sparkles,
@@ -268,6 +269,16 @@ export function HierarchyView({
               {task.title}
             </Text>
             <RoleTagBadge tag={task.roleTag} />
+            {task.gitEventCount > 0 && (
+              <Badge
+                tone="neutral"
+                size="xs"
+                className="shrink-0 gap-1 font-mono-code text-fg-secondary"
+              >
+                <GitCommitHorizontal className="h-3 w-3 text-accent" />
+                {task.gitEventCount}
+              </Badge>
+            )}
             {task.isBlocked && <BlockerBadge reason={task.blockReason} />}
             {task.isOverdue && (
               <Badge tone="warning" size="xs">

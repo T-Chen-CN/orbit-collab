@@ -1,5 +1,61 @@
 export type UserRole = "ADMIN" | "MEMBER" | "VIEWER";
 export type Priority = "URGENT" | "HIGH" | "MEDIUM" | "LOW";
+export type GitProvider = "GITHUB" | "GIT";
+export type GitEventKind =
+  | "COMMIT"
+  | "PR"
+  | "BRANCH"
+  | "TAG"
+  | "RELEASE"
+  | "MERGE"
+  | "REVERT"
+  | "OTHER";
+
+export interface GitEventTaskRef {
+  id: string;
+  key: string;
+  title: string;
+  status: { name: string; color: string; category?: string };
+  linkedAt: string;
+  actorType: "HUMAN" | "AGENT";
+}
+
+export interface GitEventItem {
+  id: string;
+  projectId: string;
+  provider: GitProvider;
+  repoFullName: string;
+  kind: GitEventKind;
+  ref: string;
+  title: string;
+  url: string;
+  state: string;
+  author: string;
+  occurredAt: string;
+  createdAt: string;
+  updatedAt: string;
+  metadata: Record<string, unknown> | null;
+  isUnlinked: boolean;
+  tasks: GitEventTaskRef[];
+}
+
+export interface TaskGitLinkItem {
+  id: string;
+  gitEventId: string;
+  provider: GitProvider;
+  repoFullName: string;
+  kind: GitEventKind;
+  ref: string;
+  title: string;
+  url: string;
+  state: string;
+  author: string;
+  occurredAt: string;
+  createdAt: string;
+  actorType: "HUMAN" | "AGENT";
+  linkedBy: { id: string; name: string } | null;
+  metadata: Record<string, unknown> | null;
+}
 
 export interface ProgressStat {
   completed: number;
@@ -101,6 +157,7 @@ export interface TaskItem {
   isOverdue: boolean;
   sortOrder: string;
   subtaskCount: number;
+  gitEventCount: number;
   progress: ProgressStat;
   predecessorIds: string[];
   successorIds: string[];
@@ -243,18 +300,7 @@ export interface TaskDetailData {
     user: { id: string; name: string; avatarColor: string };
     createdAt: string;
   }[];
-  gitLinks: {
-    id: string;
-    provider: "GITHUB";
-    repoFullName: string;
-    kind: "COMMIT" | "PR" | "BRANCH";
-    ref: string;
-    title: string;
-    url: string;
-    state: string;
-    author: string;
-    createdAt: string;
-  }[];
+  gitLinks: TaskGitLinkItem[];
   activities: ActivityItem[];
 }
 
@@ -502,10 +548,13 @@ export interface GitHubRepoSyncResult {
   repoFullName: string;
   scannedCommits: number;
   scannedPrs: number;
-  matchedKeys: string[];
-  linkedCount: number;
-  newLinksCount: number;
-  transitions: { taskKey: string; fromStatus: string; toStatus: string }[];
+  scannedBranches: number;
+  scannedTags: number;
+  scannedReleases: number;
+  totalEventsProcessed: number;
+  newEventsCount: number;
+  updatedEventsCount: number;
+  unlinkedEventsCount: number;
 }
 
 export interface GitIntegrationPayload {
@@ -522,34 +571,13 @@ export interface GitIntegrationPayload {
     configured?: boolean;
     webhookSecret: string;
     secretVisible: boolean;
-    onCommitStatusId: string | null;
-    onPrOpenStatusId: string | null;
-    onPrMergeStatusId: string | null;
   };
-  statuses: {
-    id: string;
-    name: string;
-    category: string;
-    color: string;
-  }[];
-  recentLinks: {
-    id: string;
-    provider: "GITHUB";
-    repoFullName: string;
-    kind: "COMMIT" | "PR" | "BRANCH";
-    ref: string;
-    title: string;
-    url: string;
-    state: string;
-    author: string;
-    task: {
-      id: string;
-      key: string;
-      title: string;
-      status: { name: string; color: string };
-    };
-    createdAt: string;
-  }[];
+  summary: {
+    totalEvents: number;
+    linkedEvents: number;
+    unlinkedEvents: number;
+  };
+  events: GitEventItem[];
 }
 
 export interface ReleasePollingInfo {
