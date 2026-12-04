@@ -62,9 +62,11 @@ cp .env.production.example .env
 docker compose -f docker-compose.prod.yml up -d --build
 # 启动后直接打开 https://你的域名，在浏览器交互式创建首位管理员（创建后初始化入口自动永久锁定）
 
-# 后续版本安全升级（自动先备份 PostgreSQL + 保留上一版回滚镜像）与回滚：
+# 后续版本更新：
+# 方式一（推荐）：Orbit 后台默认每 6 小时自动轮询 GitHub Releases，发现新版本后管理员可在「团队与工作流 → 系统版本与安全升级」直接点击「一键升级」（由内置隔离 updater 容器拉取 GHCR 正式镜像、备份数据库、平滑替换并支持失败自动回滚）。
+# 方式二（宿主机 CLI 备选）：
 ./deploy/upgrade.sh            # 升至最新 main
-./deploy/upgrade.sh v1.3.0     # 或升至指定 Release Tag
+./deploy/upgrade.sh v1.4.0     # 或升至指定 Release Tag
 ./deploy/upgrade.sh --rollback # 一键回滚上一版本镜像
 ```
 
