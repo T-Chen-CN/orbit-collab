@@ -1,6 +1,6 @@
 {
   "name": "orbit-collab",
-  "version": "1.4.2",
+  "version": "1.4.3",
   "private": true,
   "packageManager": "pnpm@12.26.0",
   "scripts": {
