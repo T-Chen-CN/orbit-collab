@@ -2,11 +2,13 @@ import { NextResponse } from "next/server";
 import { getHumanActor } from "@/lib/auth/session";
 import { prisma } from "@/lib/prisma";
 import { getSetupStatus } from "@/lib/services/setup.service";
+import { getAppVersionInfo } from "@/lib/version";
 
 export const dynamic = "force-dynamic";
 
 export async function GET() {
   const [actor, setupStatus] = await Promise.all([getHumanActor(), getSetupStatus()]);
+  const appVersion = getAppVersionInfo();
 
   // Only expose demo quick-login user directory when explicitly enabled (local dev/demo)
   const allowDemoDirectory =
@@ -44,6 +46,10 @@ export async function GET() {
         : null,
       demoUsers,
       needsSetup: setupStatus.needsSetup,
+      appVersion: {
+        version: appVersion.version,
+        commitSha: appVersion.commitSha,
+      },
     },
     { headers: { "Cache-Control": "no-store" } }
   );

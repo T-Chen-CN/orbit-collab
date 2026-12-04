@@ -127,7 +127,10 @@ docker compose -f docker-compose.prod.yml exec -T postgres \
 gunzip -c orbit-backup-YYYY-MM-DD.sql.gz | \
   docker compose -f docker-compose.prod.yml exec -T postgres psql -U orbit orbit
 
-# 平滑升级代码、执行新迁移并重启
-git pull
-docker compose -f docker-compose.prod.yml up -d --build orbit
+# 推荐：使用内置一键安全升级脚本（自动先备份数据库 + 保留上一版回滚镜像 + 注入版本元数据）
+./deploy/upgrade.sh              # 升级至最新 main
+./deploy/upgrade.sh v1.1.0       # 或升级至指定 GitHub Release 版本
+./deploy/upgrade.sh --rollback   # 升级异常时一键切回上一版镜像
 ```
+
+> 管理员登录后也可在工作台 **「团队与工作流 → 系统版本与安全升级」** 面板查看当前版本号/Commit，并一键检查 GitHub Releases 最新版本与更新说明。

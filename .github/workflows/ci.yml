@@ -1,0 +1,76 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_call:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    name: Typecheck, Lint, Test & Build
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: orbit
+          POSTGRES_PASSWORD: orbit_ci_password
+          POSTGRES_DB: orbit
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U orbit -d orbit"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+
+    env:
+      DATABASE_URL: postgresql://orbit:orbit_ci_password@127.0.0.1:5432/orbit?schema=public
+      TEST_DATABASE_URL: postgresql://orbit:orbit_ci_password@127.0.0.1:5432/orbit_test?schema=public
+      JWT_SECRET: orbit-ci-jwt-secret-0123456789abcdef0123456789abcdef
+      NEXT_TELEMETRY_DISABLED: "1"
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 12.26.0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Generate Prisma Client
+        run: pnpm db:generate
+
+      - name: Prepare PostgreSQL databases & apply migrations
+        run: |
+          PGPASSWORD=orbit_ci_password psql -h 127.0.0.1 -U orbit -d orbit -c "CREATE DATABASE orbit_test;"
+          pnpm exec prisma migrate deploy
+          DATABASE_URL="$TEST_DATABASE_URL" pnpm exec prisma migrate deploy
+
+      - name: TypeScript typecheck
+        run: pnpm typecheck
+
+      - name: ESLint
+        run: pnpm lint
+
+      - name: Unit & PostgreSQL integration tests
+        run: pnpm test
+
+      - name: Production Next.js build
+        run: pnpm build

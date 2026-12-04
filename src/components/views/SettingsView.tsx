@@ -1,18 +1,23 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useCallback, useEffect, useState } from "react";
 import {
   ArrowDown,
   ArrowUp,
   Ban,
   Check,
+  Copy,
+  Download,
+  ExternalLink,
   KeyRound,
   Lock,
   Pencil,
   Plus,
+  RefreshCw,
   RotateCcw,
   Settings,
   Shield,
+  Sparkles,
   Trash2,
   UserPlus,
   X,
@@ -29,6 +34,27 @@ import {
 } from "@/types/orbit";
 
 type StatusCategory = WorkflowStatusItem["category"];
+
+interface SystemVersionPayload {
+  current: {
+    version: string;
+    commitSha: string;
+    buildTime: string | null;
+    repo: string;
+    repoUrl: string;
+  };
+  release: {
+    status: "update_available" | "up_to_date" | "no_release" | "rate_limited" | "unreachable";
+    checkedAt: string;
+    cached: boolean;
+    latestVersion: string | null;
+    releaseName: string | null;
+    releaseNotes: string | null;
+    releaseUrl: string | null;
+    publishedAt: string | null;
+    message: string;
+  };
+}
 
 export function SettingsView({
   workspace,
@@ -83,6 +109,57 @@ export function SettingsView({
     color: string;
   } | null>(null);
   const [deleteStatusTarget, setDeleteStatusTarget] = useState<WorkflowStatusItem | null>(null);
+
+  // Admin system version & update checker state
+  const [versionInfo, setVersionInfo] = useState<SystemVersionPayload | null>(null);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [copiedCmd, setCopiedCmd] = useState<string | null>(null);
+
+  const loadSystemVersion = useCallback(
+    async (forceRefresh = false) => {
+      if (!isAdmin) return;
+      setCheckingUpdate(true);
+      try {
+        const res = await apiFetch<SystemVersionPayload>(
+          `/api/system/version${forceRefresh ? "?refresh=true" : ""}`
+        );
+        setVersionInfo(res);
+        if (forceRefresh) {
+          onToast({
+            title: res.release.message,
+            variant: res.release.status === "update_available" ? "success" : "default",
+          });
+        }
+      } catch (err) {
+        if (forceRefresh) {
+          onToast({
+            title: err instanceof Error ? err.message : "检查更新失败",
+            variant: "error",
+          });
+        }
+      } finally {
+        setCheckingUpdate(false);
+      }
+    },
+    [isAdmin, onToast]
+  );
+
+  useEffect(() => {
+    if (isAdmin) {
+      void loadSystemVersion(false);
+    }
+  }, [isAdmin, loadSystemVersion]);
+
+  async function copyUpgradeCommand(key: string, text: string) {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedCmd(key);
+      setTimeout(() => setCopiedCmd(null), 2000);
+      onToast({ title: "升级命令已复制到剪贴板", variant: "success" });
+    } catch {
+      onToast({ title: "复制失败，请手动选中命令复制", variant: "error" });
+    }
+  }
 
   async function handleChangeMyPassword(e: React.FormEvent) {
     e.preventDefault();
@@ -707,6 +784,172 @@ export function SettingsView({
                 添加状态
               </button>
             </form>
+          )}
+        </section>
+      )}
+
+      {/* System Version & Upgrade Center (ADMIN only) */}
+      {isAdmin && (
+        <section className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-5">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h3 className="flex items-center gap-2 text-sm font-semibold text-[var(--text-primary)]">
+                <Download className="h-4 w-4 text-indigo-500" />
+                系统版本与安全升级
+              </h3>
+              <p className="mt-0.5 text-xs text-[var(--text-secondary)]">
+                查看当前运行版本、检测 GitHub Releases 新版本，并通过宿主机安全脚本完成自动备份与可回滚升级。
+              </p>
+            </div>
+            <button
+              type="button"
+              disabled={checkingUpdate}
+              onClick={() => void loadSystemVersion(true)}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3 py-1.5 text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-50"
+            >
+              <RefreshCw className={cn("h-3.5 w-3.5", checkingUpdate && "animate-spin")} />
+              {checkingUpdate ? "正在检查..." : "检查新版本"}
+            </button>
+          </div>
+
+          {versionInfo ? (
+            <div className="mt-4 space-y-3 text-xs">
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                <div className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-3">
+                  <div className="text-[11px] text-[var(--text-muted)]">当前运行版本</div>
+                  <div className="mt-1 flex items-center gap-2 font-mono-code text-sm font-semibold text-[var(--text-primary)]">
+                    <span>v{versionInfo.current.version}</span>
+                    <span className="rounded bg-[var(--bg-subtle)] px-1.5 py-0.5 text-[10px] font-normal text-[var(--text-secondary)]">
+                      {versionInfo.current.commitSha}
+                    </span>
+                  </div>
+                </div>
+
+                <div className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-3">
+                  <div className="text-[11px] text-[var(--text-muted)]">版本状态</div>
+                  <div className="mt-1 flex items-center gap-1.5 text-xs font-medium">
+                    {versionInfo.release.status === "update_available" ? (
+                      <span className="inline-flex items-center gap-1 text-indigo-600 dark:text-indigo-400">
+                        <Sparkles className="h-3.5 w-3.5" />
+                        可升级至 v{versionInfo.release.latestVersion}
+                      </span>
+                    ) : versionInfo.release.status === "up_to_date" ? (
+                      <span className="inline-flex items-center gap-1 text-emerald-600 dark:text-emerald-400">
+                        <Check className="h-3.5 w-3.5" />
+                        已是最新版本
+                      </span>
+                    ) : (
+                      <span className="text-[var(--text-secondary)]">
+                        {versionInfo.release.status === "no_release"
+                          ? "暂无正式 Release"
+                          : versionInfo.release.status === "rate_limited"
+                            ? "API 频次受限"
+                            : "离线或暂不可达"}
+                      </span>
+                    )}
+                  </div>
+                </div>
+
+                <div className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-3">
+                  <div className="text-[11px] text-[var(--text-muted)]">开源仓库与发行版</div>
+                  <div className="mt-1 flex items-center gap-2">
+                    <a
+                      href={versionInfo.release.releaseUrl ?? `${versionInfo.current.repoUrl}/releases`}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 font-mono-code text-xs text-indigo-600 hover:underline dark:text-indigo-400"
+                    >
+                      {versionInfo.current.repo}
+                      <ExternalLink className="h-3 w-3" />
+                    </a>
+                  </div>
+                </div>
+              </div>
+
+              <div
+                className={cn(
+                  "rounded-lg border px-3.5 py-2.5 text-xs",
+                  versionInfo.release.status === "update_available"
+                    ? "border-indigo-500/40 bg-indigo-500/10 text-indigo-800 dark:text-indigo-200"
+                    : versionInfo.release.status === "up_to_date"
+                      ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-800 dark:text-emerald-200"
+                      : "border-[var(--border-hairline)] bg-[var(--bg-canvas)] text-[var(--text-secondary)]"
+                )}
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-medium">{versionInfo.release.message}</span>
+                  {versionInfo.current.buildTime && (
+                    <span className="font-mono-code text-[10px] opacity-75">
+                      构建于 {versionInfo.current.buildTime}
+                    </span>
+                  )}
+                </div>
+                {versionInfo.release.status === "update_available" &&
+                  versionInfo.release.releaseNotes && (
+                    <pre className="mt-2 max-h-40 overflow-auto whitespace-pre-wrap rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-2.5 font-sans text-[11px] leading-relaxed text-[var(--text-secondary)]">
+                      {versionInfo.release.releaseNotes}
+                    </pre>
+                  )}
+              </div>
+
+              <div className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-3.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-[11px] font-medium text-[var(--text-primary)]">
+                    服务器一键安全升级命令（升级前自动备份数据库并保留上一版镜像，支持随时回滚）
+                  </span>
+                  <div className="flex items-center gap-1.5">
+                    {(() => {
+                      const targetTag =
+                        versionInfo.release.status === "update_available" &&
+                        versionInfo.release.latestVersion
+                          ? ` v${versionInfo.release.latestVersion}`
+                          : "";
+                      const upgradeCmd = `./deploy/upgrade.sh${targetTag}`;
+                      const rollbackCmd = `./deploy/upgrade.sh --rollback`;
+                      return (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => void copyUpgradeCommand("upgrade", upgradeCmd)}
+                            className="inline-flex items-center gap-1 rounded border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2 py-1 text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                          >
+                            {copiedCmd === "upgrade" ? (
+                              <Check className="h-3 w-3 text-emerald-500" />
+                            ) : (
+                              <Copy className="h-3 w-3" />
+                            )}
+                            复制升级命令
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void copyUpgradeCommand("rollback", rollbackCmd)}
+                            className="inline-flex items-center gap-1 rounded border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2 py-1 text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                          >
+                            {copiedCmd === "rollback" ? (
+                              <Check className="h-3 w-3 text-emerald-500" />
+                            ) : (
+                              <RotateCcw className="h-3 w-3" />
+                            )}
+                            复制回滚命令
+                          </button>
+                        </>
+                      );
+                    })()}
+                  </div>
+                </div>
+                <pre className="mt-2 overflow-x-auto rounded-md bg-[var(--bg-sidebar)] px-3 py-2 font-mono-code text-[11px] text-[var(--text-primary)]">
+                  {versionInfo.release.status === "update_available" &&
+                  versionInfo.release.latestVersion
+                    ? `./deploy/upgrade.sh v${versionInfo.release.latestVersion}`
+                    : "./deploy/upgrade.sh"}
+                </pre>
+                <p className="mt-1.5 text-[11px] text-[var(--text-muted)]">
+                  出于容器安全最小权限原则，Web 容器不挂载宿主机 docker.sock；在服务器部署目录执行上述脚本即可零配置完成自动备份、滚动更新与健康检查。
+                </p>
+              </div>
+            </div>
+          ) : (
+            <div className="mt-3 text-xs text-[var(--text-muted)]">正在读取当前版本信息...</div>
           )}
         </section>
       )}

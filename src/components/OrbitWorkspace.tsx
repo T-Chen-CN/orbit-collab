@@ -53,6 +53,7 @@ export function OrbitWorkspace() {
 
   const [authChecked, setAuthChecked] = useState(false);
   const [needsSetup, setNeedsSetup] = useState(false);
+  const [appVersion, setAppVersion] = useState<{ version: string; commitSha: string } | null>(null);
   const [currentUser, setCurrentUser] = useState<UserSummary | null>(null);
   const [demoUsers, setDemoUsers] = useState<
     { id: string; email: string; name: string; title: string; avatarColor: string; role: string }[]
@@ -142,10 +143,12 @@ export function OrbitWorkspace() {
           role: string;
         }[];
         needsSetup?: boolean;
+        appVersion?: { version: string; commitSha: string };
       }>("/api/auth/me");
       setCurrentUser(res.user);
       setDemoUsers(res.demoUsers);
       setNeedsSetup(Boolean(res.needsSetup));
+      if (res.appVersion) setAppVersion(res.appVersion);
     } catch {
       setCurrentUser(null);
     } finally {
@@ -643,11 +646,21 @@ export function OrbitWorkspace() {
 
         {/* Footer: SSE status + Current User */}
         <div className="border-t border-[var(--border-hairline)] p-3">
-          <div className="mb-2 flex items-center gap-1.5 text-[10px] text-[var(--text-muted)]">
-            <Radio
-              className={cn("h-3 w-3", sseConnected ? "text-emerald-400" : "text-amber-400")}
-            />
-            <span>{sseConnected ? "SSE 实时协同已连接" : "正在重连实时推送..."}</span>
+          <div className="mb-2 flex items-center justify-between gap-1.5 text-[10px] text-[var(--text-muted)]">
+            <span className="flex items-center gap-1.5">
+              <Radio
+                className={cn("h-3 w-3", sseConnected ? "text-emerald-400" : "text-amber-400")}
+              />
+              <span>{sseConnected ? "SSE 实时协同已连接" : "正在重连实时推送..."}</span>
+            </span>
+            {appVersion && (
+              <span
+                title={`Orbit v${appVersion.version} (${appVersion.commitSha})`}
+                className="font-mono-code text-[10px] opacity-75"
+              >
+                v{appVersion.version}
+              </span>
+            )}
           </div>
           <div className="flex items-center justify-between gap-2">
             <div className="flex min-w-0 items-center gap-2">

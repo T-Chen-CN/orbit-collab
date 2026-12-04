@@ -20,6 +20,10 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
+      args:
+        APP_VERSION: ${APP_VERSION:-}
+        APP_COMMIT_SHA: ${APP_COMMIT_SHA:-unknown}
+        APP_BUILD_TIME: ${APP_BUILD_TIME:-}
     restart: unless-stopped
     depends_on:
       postgres:

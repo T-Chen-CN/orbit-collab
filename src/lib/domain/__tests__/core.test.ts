@@ -40,11 +40,19 @@ import {
   taskMatchesDateRange,
 } from "@/lib/services/report.service";
 import { generateRankBetween, parseDateInput, startOfUtcDay } from "@/lib/utils";
+import {
+  checkLatestRelease,
+  clearReleaseCacheForTests,
+  compareSemver,
+  isNewerVersion,
+} from "@/lib/version";
 
 afterEach(() => {
   delete process.env.ORBIT_TRUST_PROXY;
   delete process.env.ORBIT_OAUTH_EXTRA_SCHEMES;
+  delete process.env.ORBIT_APP_VERSION;
   clearRateLimitStoreForTests();
+  clearReleaseCacheForTests();
 });
 
 describe("Hierarchy Progress Rollup (Pure Count-Based)", () => {
@@ -743,5 +751,72 @@ describe("Time Retrospective Report, Date Range Matching & Safe CSV Export", () 
     expect(csv.startsWith("\uFEFF")).toBe(true);
     expect(csv).toContain("\"'=HYPERLINK(\"\"http://evil\"\",\"\"恶意公式标题\"\")\"");
     expect(csv).toContain("SUMMARY");
+  });
+});
+
+describe("System Version SemVer Comparison & GitHub Release Checker", () => {
+  it("compares SemVer versions accurately including prereleases and v-prefixes", () => {
+    expect(compareSemver("v1.2.0", "1.1.9")).toBe(1);
+    expect(compareSemver("1.0.0", "v1.0.0")).toBe(0);
+    expect(compareSemver("1.0.0", "1.0.0-rc.1")).toBe(1);
+    expect(compareSemver("1.0.0-alpha.2", "1.0.0-alpha.10")).toBe(-1);
+    expect(compareSemver("invalid", "1.0.0")).toBeNull();
+
+    expect(isNewerVersion("v1.1.0", "1.0.0")).toBe(true);
+    expect(isNewerVersion("v1.0.0", "1.0.0")).toBe(false);
+    expect(isNewerVersion("v0.9.9", "1.0.0")).toBe(false);
+  });
+
+  it("checks GitHub releases with caching, forceRefresh, and graceful offline/404/403 fallbacks", async () => {
+    process.env.ORBIT_APP_VERSION = "1.0.0";
+    let calls = 0;
+
+    const mockUpdateFetch: typeof fetch = async () => {
+      calls += 1;
+      return new Response(
+        JSON.stringify({
+          tag_name: "v1.2.0",
+          name: "Orbit v1.2.0",
+          body: "- Added feature X",
+          html_url: "https://github.com/T-Chen-CN/orbit-collab/releases/tag/v1.2.0",
+          published_at: "2026-12-05T00:00:00Z",
+        }),
+        { status: 200, headers: { "content-type": "application/json" } }
+      );
+    };
+
+    const first = await checkLatestRelease({ fetchImpl: mockUpdateFetch });
+    expect(first.status).toBe("update_available");
+    expect(first.latestVersion).toBe("1.2.0");
+    expect(first.cached).toBe(false);
+    expect(calls).toBe(1);
+
+    // Second call hits TTL cache
+    const second = await checkLatestRelease({ fetchImpl: mockUpdateFetch });
+    expect(second.cached).toBe(true);
+    expect(calls).toBe(1);
+
+    // forceRefresh bypasses cache
+    const refreshed = await checkLatestRelease({
+      forceRefresh: true,
+      fetchImpl: async () => new Response(null, { status: 404 }),
+    });
+    expect(refreshed.status).toBe("no_release");
+    expect(refreshed.cached).toBe(false);
+
+    // Rate-limited and network failures degrade gracefully without throwing
+    const limited = await checkLatestRelease({
+      forceRefresh: true,
+      fetchImpl: async () => new Response(null, { status: 403 }),
+    });
+    expect(limited.status).toBe("rate_limited");
+
+    const offline = await checkLatestRelease({
+      forceRefresh: true,
+      fetchImpl: async () => {
+        throw new Error("ETIMEDOUT");
+      },
+    });
+    expect(offline.status).toBe("unreachable");
   });
 });

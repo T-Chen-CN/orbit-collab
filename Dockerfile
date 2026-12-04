@@ -36,6 +36,9 @@ RUN PRISMA_VER="$(node -p "require('/tmp/prisma-pkg.json').version")" \
   && rm -f /tmp/prisma-pkg.json
 
 FROM node:22-alpine AS runner
+ARG APP_VERSION=
+ARG APP_COMMIT_SHA=unknown
+ARG APP_BUILD_TIME=
 RUN apk add --no-cache libc6-compat openssl
 WORKDIR /app
 
@@ -43,6 +46,9 @@ ENV NODE_ENV=production
 ENV NEXT_TELEMETRY_DISABLED=1
 ENV HOSTNAME=0.0.0.0
 ENV PORT=3000
+ENV ORBIT_APP_VERSION=${APP_VERSION}
+ENV ORBIT_COMMIT_SHA=${APP_COMMIT_SHA}
+ENV ORBIT_BUILD_TIME=${APP_BUILD_TIME}
 
 RUN addgroup --system --gid 1001 nodejs \
   && adduser --system --uid 1001 orbit
