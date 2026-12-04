@@ -1,0 +1,23 @@
+name: orbit-dev
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: orbit-dev-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: orbit
+      POSTGRES_USER: orbit
+      POSTGRES_PASSWORD: orbit_dev_password
+    ports:
+      - "127.0.0.1:${ORBIT_PG_PORT:-5433}:5432"
+    volumes:
+      - orbit_dev_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U orbit -d orbit"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+volumes:
+  orbit_dev_pgdata:

@@ -1,0 +1,26 @@
+import { z } from "zod";
+import { requireActor } from "@/lib/auth/session";
+import { handleApiError, ok } from "@/lib/http";
+import * as projectService from "@/lib/services/project.service";
+
+const schema = z.object({
+  name: z.string().min(1).max(100),
+  description: z.string().optional(),
+  startDate: z.string().nullable().optional(),
+  dueDate: z.string().nullable().optional(),
+});
+
+export async function POST(
+  request: Request,
+  context: { params: Promise<{ id: string }> }
+) {
+  try {
+    const actor = await requireActor(request);
+    const { id } = await context.params;
+    const body = schema.parse(await request.json());
+    const milestone = await projectService.createMilestone(actor, id, body);
+    return ok({ milestone }, 201);
+  } catch (err) {
+    return handleApiError(err);
+  }
+}

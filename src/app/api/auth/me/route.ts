@@ -1,0 +1,47 @@
+import { NextResponse } from "next/server";
+import { getHumanActor } from "@/lib/auth/session";
+import { prisma } from "@/lib/prisma";
+
+export const dynamic = "force-dynamic";
+
+export async function GET() {
+  const actor = await getHumanActor();
+
+  // Only expose demo quick-login user directory when explicitly enabled (local dev/demo)
+  const allowDemoDirectory =
+    process.env.ORBIT_DEMO_MODE === "true" || process.env.NODE_ENV !== "production";
+
+  const demoUsers = allowDemoDirectory
+    ? await prisma.user.findMany({
+        where: { disabledAt: null },
+        orderBy: { createdAt: "asc" },
+        select: {
+          id: true,
+          email: true,
+          name: true,
+          title: true,
+          avatarColor: true,
+          role: true,
+        },
+      })
+    : [];
+
+  return NextResponse.json(
+    {
+      user: actor
+        ? {
+            id: actor.userId,
+            email: actor.email,
+            name: actor.name,
+            title: actor.title,
+            avatarColor: actor.avatarColor,
+            role: actor.role,
+            dailyCapacityHours: actor.dailyCapacityHours,
+            scopes: actor.scopes,
+          }
+        : null,
+      demoUsers,
+    },
+    { headers: { "Cache-Control": "no-store" } }
+  );
+}

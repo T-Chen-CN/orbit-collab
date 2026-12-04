@@ -1,0 +1,309 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model User {
+  id                 String    @id @default(cuid())
+  email              String    @unique
+  name               String
+  title              String    @default("研发工程师")
+  avatarColor        String    @default("#6366f1")
+  passwordHash       String
+  role               String    @default("MEMBER") // ADMIN | MEMBER | VIEWER
+  dailyCapacityHours Float     @default(8)
+  tokenVersion       Int       @default(0)
+  disabledAt         DateTime?
+  createdAt          DateTime  @default(now())
+  updatedAt          DateTime  @updatedAt
+
+  assignedTasks  Task[]            @relation("TaskAssignee")
+  createdTasks   Task[]            @relation("TaskCreator")
+  timeLogs       TimeLog[]
+  mcpTokens      McpToken[]
+  oauthAuthCodes OAuthAuthCode[]
+  oauthDevices   OAuthDeviceCode[]
+  activities     ActivityLog[]
+}
+
+model McpToken {
+  id                    String    @id @default(cuid())
+  userId                String
+  name                  String
+  source                String    @default("PAT") // PAT | OAUTH | DEVICE
+  oauthClientId         String?
+  tokenPrefix           String
+  tokenHash             String    @unique
+  refreshTokenHash      String?   @unique
+  refreshExpiresAt      DateTime?
+  scopesJson            String    @default("[\"read\",\"write\"]")
+  onlyAssignedToSelf    Boolean   @default(false)
+  allowedProjectIdsJson String?
+  lastUsedAt            DateTime?
+  expiresAt             DateTime?
+  revokedAt             DateTime?
+  createdAt             DateTime  @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+}
+
+model OAuthClient {
+  id               String    @id @default(cuid())
+  clientId         String    @unique
+  clientName       String
+  redirectUrisJson String    @default("[]")
+  grantTypesJson   String    @default("[\"authorization_code\",\"refresh_token\"]")
+  lastUsedAt       DateTime?
+  createdAt        DateTime  @default(now())
+}
+
+model OAuthAuthCode {
+  id                    String    @id @default(cuid())
+  codeHash              String    @unique
+  clientId              String
+  clientName            String
+  userId                String
+  redirectUri           String
+  codeChallenge         String
+  codeChallengeMethod   String    @default("S256")
+  scopesJson            String    @default("[\"read\",\"write\"]")
+  onlyAssignedToSelf    Boolean   @default(false)
+  allowedProjectIdsJson String?
+  expiresAt             DateTime
+  consumedAt            DateTime?
+  createdAt             DateTime  @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([expiresAt])
+}
+
+model OAuthDeviceCode {
+  id                    String    @id @default(cuid())
+  deviceCodeHash        String    @unique
+  userCode              String    @unique
+  clientName            String    @default("AI Agent")
+  status                String    @default("PENDING") // PENDING | APPROVED | DENIED | CONSUMED
+  userId                String?
+  scopesJson            String    @default("[\"read\",\"write\"]")
+  onlyAssignedToSelf    Boolean   @default(false)
+  allowedProjectIdsJson String?
+  lastPolledAt          DateTime?
+  expiresAt             DateTime
+  createdAt             DateTime  @default(now())
+
+  user User? @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userCode])
+  @@index([expiresAt])
+}
+
+model Project {
+  id          String    @id @default(cuid())
+  key         String    @unique
+  name        String
+  description String    @default("")
+  color       String    @default("#6366f1")
+  startDate   DateTime?
+  targetDate  DateTime?
+  taskSeq     Int       @default(0)
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  statuses   WorkflowStatus[]
+  milestones Milestone[]
+  modules    Module[]
+  tasks      Task[]
+  activities ActivityLog[]
+  gitConfig  GitWebhookConfig?
+}
+
+model GitWebhookConfig {
+  id                String   @id @default(cuid())
+  projectId         String   @unique
+  enabled           Boolean  @default(true)
+  webhookSecret     String
+  onCommitStatusId  String?
+  onPrOpenStatusId  String?
+  onPrMergeStatusId String?
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+
+  project        Project         @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  onCommitStatus WorkflowStatus? @relation("GitOnCommitStatus", fields: [onCommitStatusId], references: [id], onDelete: SetNull)
+  onPrOpenStatus WorkflowStatus? @relation("GitOnPrOpenStatus", fields: [onPrOpenStatusId], references: [id], onDelete: SetNull)
+  onPrMergeStatus WorkflowStatus? @relation("GitOnPrMergeStatus", fields: [onPrMergeStatusId], references: [id], onDelete: SetNull)
+}
+
+model WorkflowStatus {
+  id        String  @id @default(cuid())
+  projectId String
+  name      String
+  category  String // BACKLOG | TODO | IN_PROGRESS | REVIEW | DONE
+  color     String  @default("#64748b")
+  position  Int
+  isDefault Boolean @default(false)
+
+  project           Project            @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  tasks             Task[]
+  gitCommitConfigs  GitWebhookConfig[] @relation("GitOnCommitStatus")
+  gitPrOpenConfigs  GitWebhookConfig[] @relation("GitOnPrOpenStatus")
+  gitPrMergeConfigs GitWebhookConfig[] @relation("GitOnPrMergeStatus")
+
+  @@index([projectId, position])
+}
+
+model Milestone {
+  id          String    @id @default(cuid())
+  projectId   String
+  name        String
+  description String    @default("")
+  startDate   DateTime?
+  dueDate     DateTime?
+  position    Int       @default(0)
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  project Project  @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  modules Module[]
+
+  @@index([projectId, position])
+}
+
+model Module {
+  id          String   @id @default(cuid())
+  projectId   String
+  milestoneId String?
+  name        String
+  description String   @default("")
+  color       String   @default("#6366f1")
+  position    Int      @default(0)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  project   Project    @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  milestone Milestone? @relation(fields: [milestoneId], references: [id], onDelete: SetNull)
+  tasks     Task[]
+
+  @@index([projectId, position])
+  @@index([milestoneId])
+}
+
+model Task {
+  id             String    @id @default(cuid())
+  key            String    @unique
+  projectId      String
+  moduleId       String?
+  parentId       String?
+  statusId       String
+  assigneeId     String?
+  creatorId      String?
+  title          String
+  description    String    @default("")
+  priority       String    @default("MEDIUM") // URGENT | HIGH | MEDIUM | LOW
+  roleTag        String?
+  startDate      DateTime?
+  dueDate        DateTime?
+  estimatedHours Float
+  isBlocked      Boolean   @default(false)
+  blockReason    String    @default("")
+  sortOrder      String    @default("n")
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  project      Project          @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  module       Module?          @relation(fields: [moduleId], references: [id], onDelete: SetNull)
+  parent       Task?            @relation("TaskSubtasks", fields: [parentId], references: [id], onDelete: Cascade)
+  subtasks     Task[]           @relation("TaskSubtasks")
+  status       WorkflowStatus   @relation(fields: [statusId], references: [id], onDelete: Restrict)
+  assignee     User?            @relation("TaskAssignee", fields: [assigneeId], references: [id], onDelete: SetNull)
+  creator      User?            @relation("TaskCreator", fields: [creatorId], references: [id], onDelete: SetNull)
+  predecessors TaskDependency[] @relation("SuccessorTask")
+  successors   TaskDependency[] @relation("PredecessorTask")
+  timeLogs     TimeLog[]
+  gitLinks     GitLink[]
+  activities   ActivityLog[]
+
+  @@index([projectId, statusId])
+  @@index([projectId, moduleId])
+  @@index([projectId, startDate, dueDate])
+  @@index([parentId])
+  @@index([assigneeId])
+}
+
+model TaskDependency {
+  id            String   @id @default(cuid())
+  predecessorId String
+  successorId   String
+  type          String   @default("FS") // Finish-to-Start
+  createdAt     DateTime @default(now())
+
+  predecessor Task @relation("PredecessorTask", fields: [predecessorId], references: [id], onDelete: Cascade)
+  successor   Task @relation("SuccessorTask", fields: [successorId], references: [id], onDelete: Cascade)
+
+  @@unique([predecessorId, successorId])
+  @@index([predecessorId])
+  @@index([successorId])
+}
+
+model TimeLog {
+  id         String   @id @default(cuid())
+  taskId     String
+  userId     String
+  hours      Float
+  note       String   @default("")
+  loggedDate DateTime @default(now())
+  createdAt  DateTime @default(now())
+
+  task Task @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  user User @relation(fields: [userId], references: [id], onDelete: Restrict)
+
+  @@index([taskId])
+  @@index([userId])
+  @@index([loggedDate])
+}
+
+model GitLink {
+  id        String   @id @default(cuid())
+  taskId    String
+  provider  String // GITHUB | GITLAB | GITEE
+  kind      String // COMMIT | PR | BRANCH
+  ref       String
+  title     String
+  url       String   @default("")
+  state     String   @default("OPEN")
+  author    String   @default("")
+  createdAt DateTime @default(now())
+
+  task Task @relation(fields: [taskId], references: [id], onDelete: Cascade)
+
+  @@unique([taskId, provider, kind, ref])
+  @@index([taskId])
+}
+
+model ActivityLog {
+  id           String   @id @default(cuid())
+  projectId    String?
+  taskId       String?
+  actorUserId  String?
+  actorType    String   @default("HUMAN") // HUMAN | AGENT
+  mcpTokenName String?
+  action       String
+  summary      String
+  metadataJson String?
+  createdAt    DateTime @default(now())
+
+  project   Project? @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  task      Task?    @relation(fields: [taskId], references: [id], onDelete: SetNull)
+  actorUser User?    @relation(fields: [actorUserId], references: [id], onDelete: SetNull)
+
+  @@index([projectId, createdAt])
+  @@index([taskId, createdAt])
+}

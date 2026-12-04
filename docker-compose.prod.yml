@@ -1,0 +1,71 @@
+name: orbit
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: orbit
+      POSTGRES_USER: orbit
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+    volumes:
+      - orbit_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U orbit -d orbit"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  orbit:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      NODE_ENV: production
+      HOSTNAME: 0.0.0.0
+      PORT: 3000
+      DATABASE_URL: postgresql://orbit:${POSTGRES_PASSWORD}@postgres:5432/orbit?schema=public
+      JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET (>=32 chars) in .env}
+      ORBIT_PUBLIC_URL: https://${ORBIT_DOMAIN:?Set ORBIT_DOMAIN in .env}
+      ORBIT_HTTPS: "true"
+      ORBIT_TRUST_PROXY: ${ORBIT_TRUST_PROXY:-true}
+      ORBIT_DEMO_MODE: ${ORBIT_DEMO_MODE:-false}
+      ORBIT_BOOTSTRAP_ADMIN: ${ORBIT_BOOTSTRAP_ADMIN:-true}
+      ORBIT_ADMIN_EMAIL: ${ORBIT_ADMIN_EMAIL:-}
+      ORBIT_ADMIN_NAME: ${ORBIT_ADMIN_NAME:-系统管理员}
+      ORBIT_ADMIN_PASSWORD: ${ORBIT_ADMIN_PASSWORD:-}
+      ORBIT_OAUTH_EXTRA_SCHEMES: ${ORBIT_OAUTH_EXTRA_SCHEMES:-}
+    expose:
+      - "3000"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:3000/api/health || exit 1"]
+      interval: 20s
+      timeout: 5s
+      start_period: 25s
+      retries: 3
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    depends_on:
+      orbit:
+        condition: service_healthy
+    environment:
+      ORBIT_DOMAIN: ${ORBIT_DOMAIN:?Set ORBIT_DOMAIN in .env}
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+
+volumes:
+  orbit_pgdata:
+  caddy_data:
+  caddy_config:

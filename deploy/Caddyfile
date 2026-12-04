@@ -1,0 +1,29 @@
+{$ORBIT_DOMAIN} {
+    @compressible {
+        not path /api/events /api/mcp
+    }
+    encode @compressible zstd gzip
+
+    header {
+        Strict-Transport-Security "max-age=31536000; includeSubDomains"
+        X-Content-Type-Options "nosniff"
+        X-Frame-Options "SAMEORIGIN"
+        Referrer-Policy "strict-origin-when-cross-origin"
+        -Server
+    }
+
+    # SSE real-time updates & Streamable HTTP MCP require immediate unbuffered flushing
+    @streaming path /api/events /api/mcp
+    reverse_proxy @streaming orbit:3000 {
+        flush_interval -1
+        header_up X-Real-IP {remote_host}
+        header_up X-Forwarded-Proto {scheme}
+        header_up X-Forwarded-Host {host}
+    }
+
+    reverse_proxy orbit:3000 {
+        header_up X-Real-IP {remote_host}
+        header_up X-Forwarded-Proto {scheme}
+        header_up X-Forwarded-Host {host}
+    }
+}

@@ -1,0 +1,12 @@
+node_modules/
+.next/
+out/
+coverage/
+prisma/*.db
+prisma/*.db-journal
+.env
+.env.local
+.env.*.local
+tsconfig.tsbuildinfo
+.eslintcache
+*.log

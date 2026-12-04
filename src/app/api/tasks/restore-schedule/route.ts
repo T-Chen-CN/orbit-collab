@@ -1,0 +1,32 @@
+import { z } from "zod";
+import { requireActor } from "@/lib/auth/session";
+import { handleApiError, ok } from "@/lib/http";
+import * as taskService from "@/lib/services/task.service";
+
+const schema = z.object({
+  projectId: z.string().min(1),
+  items: z
+    .array(
+      z.object({
+        taskId: z.string().min(1),
+        startDate: z.string().nullable(),
+        dueDate: z.string().nullable(),
+      })
+    )
+    .min(1),
+});
+
+export async function POST(request: Request) {
+  try {
+    const actor = await requireActor(request);
+    const body = schema.parse(await request.json());
+    const result = await taskService.restoreTaskScheduleBatch(
+      actor,
+      body.projectId,
+      body.items
+    );
+    return ok(result);
+  } catch (err) {
+    return handleApiError(err);
+  }
+}

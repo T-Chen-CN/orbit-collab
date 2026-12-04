@@ -1,0 +1,32 @@
+#!/bin/sh
+set -eu
+
+if [ "${NODE_ENV:-production}" = "production" ]; then
+  if [ -z "${JWT_SECRET:-}" ] || [ "${#JWT_SECRET}" -lt 32 ]; then
+    echo "ERROR: JWT_SECRET must be set to at least 32 characters in production." >&2
+    exit 1
+  fi
+  if [ "${JWT_SECRET}" = "replace_with_at_least_32_characters_random_hex_secret" ]; then
+    echo "ERROR: JWT_SECRET cannot use the example placeholder value in production." >&2
+    exit 1
+  fi
+fi
+
+PRISMA_BIN="/opt/prisma/node_modules/.bin/prisma"
+if [ ! -x "${PRISMA_BIN}" ]; then
+  PRISMA_BIN="./node_modules/.bin/prisma"
+fi
+
+echo "[Orbit] Applying database migrations (prisma migrate deploy)..."
+"${PRISMA_BIN}" migrate deploy
+
+if [ "${ORBIT_BOOTSTRAP_ADMIN:-false}" = "true" ]; then
+  echo "[Orbit] Checking initial admin bootstrap..."
+  node prisma/bootstrap.mjs
+fi
+
+export HOSTNAME="${HOSTNAME:-0.0.0.0}"
+export PORT="${PORT:-3000}"
+
+echo "[Orbit] Starting standalone Next.js server on ${HOSTNAME}:${PORT}..."
+exec node server.js

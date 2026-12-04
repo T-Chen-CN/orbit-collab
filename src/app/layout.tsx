@@ -1,0 +1,20 @@
+import type { Metadata } from "next";
+import { ThemeProvider } from "next-themes";
+import "./globals.css";
+
+export const metadata: Metadata = {
+  title: "Orbit · 星轨研发协作平台",
+  description: "面向多人长周期大型项目的现代化看板、甘特排期、人员负载与开放 MCP 协作平台",
+};
+
+export default function RootLayout({ children }: { children: React.ReactNode }) {
+  return (
+    <html lang="zh-CN" suppressHydrationWarning>
+      <body className="antialiased selection:bg-indigo-500/20 selection:text-indigo-400">
+        <ThemeProvider attribute="class" defaultTheme="dark" enableSystem={false}>
+          {children}
+        </ThemeProvider>
+      </body>
+    </html>
+  );
+}

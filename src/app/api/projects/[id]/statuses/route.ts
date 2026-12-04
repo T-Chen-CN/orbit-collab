@@ -1,0 +1,28 @@
+import { z } from "zod";
+import { requireActor } from "@/lib/auth/session";
+import { handleApiError, ok } from "@/lib/http";
+import * as projectService from "@/lib/services/project.service";
+
+const schema = z.object({
+  name: z.string().min(1).max(40),
+  category: z.enum(["BACKLOG", "TODO", "IN_PROGRESS", "REVIEW", "DONE"]),
+  color: z
+    .string()
+    .regex(/^#[0-9a-fA-F]{6}$/, "颜色须为 6 位十六进制格式")
+    .optional(),
+});
+
+export async function POST(
+  request: Request,
+  context: { params: Promise<{ id: string }> }
+) {
+  try {
+    const actor = await requireActor(request);
+    const { id } = await context.params;
+    const body = schema.parse(await request.json());
+    const status = await projectService.createWorkflowStatus(actor, id, body);
+    return ok({ status }, 201);
+  } catch (err) {
+    return handleApiError(err);
+  }
+}
