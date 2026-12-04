@@ -23,6 +23,7 @@ import {
   Users,
 } from "lucide-react";
 import { LoginView } from "@/components/auth/LoginView";
+import { SetupView } from "@/components/auth/SetupView";
 import { CommandPalette } from "@/components/CommandPalette";
 import { TaskDetailDrawer } from "@/components/drawer/TaskDetailDrawer";
 import { Avatar, Modal, ProgressBar, ToastStack } from "@/components/ui/primitives";
@@ -51,6 +52,8 @@ export function OrbitWorkspace() {
   const [mounted, setMounted] = useState(false);
 
   const [authChecked, setAuthChecked] = useState(false);
+  const [needsSetup, setNeedsSetup] = useState(false);
+  const [setupTokenRequired, setSetupTokenRequired] = useState(false);
   const [currentUser, setCurrentUser] = useState<UserSummary | null>(null);
   const [demoUsers, setDemoUsers] = useState<
     { id: string; email: string; name: string; title: string; avatarColor: string; role: string }[]
@@ -139,9 +142,13 @@ export function OrbitWorkspace() {
           avatarColor: string;
           role: string;
         }[];
+        needsSetup?: boolean;
+        setupTokenRequired?: boolean;
       }>("/api/auth/me");
       setCurrentUser(res.user);
       setDemoUsers(res.demoUsers);
+      setNeedsSetup(Boolean(res.needsSetup));
+      setSetupTokenRequired(Boolean(res.setupTokenRequired));
     } catch {
       setCurrentUser(null);
     } finally {
@@ -445,6 +452,28 @@ export function OrbitWorkspace() {
   }
 
   if (!currentUser) {
+    if (needsSetup) {
+      return (
+        <SetupView
+          setupTokenRequired={setupTokenRequired}
+          onInitialized={(u) => {
+            setNeedsSetup(false);
+            setSetupTokenRequired(false);
+            setCurrentUser(u);
+            pushToast({
+              title: `工作台初始化完成，欢迎 ${u.name}`,
+              description: "初始化入口已自动永久锁定",
+              variant: "success",
+            });
+          }}
+          onAlreadyInitialized={() => {
+            setNeedsSetup(false);
+            loadSession();
+          }}
+        />
+      );
+    }
+
     return (
       <LoginView
         demoUsers={demoUsers}

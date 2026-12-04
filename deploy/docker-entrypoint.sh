@@ -21,8 +21,12 @@ echo "[Orbit] Applying database migrations (prisma migrate deploy)..."
 "${PRISMA_BIN}" migrate deploy
 
 if [ "${ORBIT_BOOTSTRAP_ADMIN:-false}" = "true" ]; then
-  echo "[Orbit] Checking initial admin bootstrap..."
+  echo "[Orbit] Checking unattended initial admin bootstrap..."
   node prisma/bootstrap.mjs
+elif [ -n "${ORBIT_SETUP_TOKEN:-}" ]; then
+  echo "[Orbit] Interactive first-run Web Setup enabled (protected by ORBIT_SETUP_TOKEN)."
+else
+  echo "[Orbit] Interactive first-run Web Setup enabled (will permanently lock after first admin is created)."
 fi
 
 export HOSTNAME="${HOSTNAME:-0.0.0.0}"

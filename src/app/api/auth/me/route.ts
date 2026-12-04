@@ -1,15 +1,17 @@
 import { NextResponse } from "next/server";
 import { getHumanActor } from "@/lib/auth/session";
 import { prisma } from "@/lib/prisma";
+import { getSetupStatus } from "@/lib/services/setup.service";
 
 export const dynamic = "force-dynamic";
 
 export async function GET() {
-  const actor = await getHumanActor();
+  const [actor, setupStatus] = await Promise.all([getHumanActor(), getSetupStatus()]);
 
   // Only expose demo quick-login user directory when explicitly enabled (local dev/demo)
   const allowDemoDirectory =
-    process.env.ORBIT_DEMO_MODE === "true" || process.env.NODE_ENV !== "production";
+    !setupStatus.needsSetup &&
+    (process.env.ORBIT_DEMO_MODE === "true" || process.env.NODE_ENV !== "production");
 
   const demoUsers = allowDemoDirectory
     ? await prisma.user.findMany({
@@ -41,6 +43,8 @@ export async function GET() {
           }
         : null,
       demoUsers,
+      needsSetup: setupStatus.needsSetup,
+      setupTokenRequired: setupStatus.setupTokenRequired,
     },
     { headers: { "Cache-Control": "no-store" } }
   );

@@ -80,6 +80,11 @@ import {
 } from "@/lib/services/project.service";
 import { getTimeReport } from "@/lib/services/report.service";
 import {
+  getSetupStatus,
+  initializeFirstAdmin,
+  verifySetupToken,
+} from "@/lib/services/setup.service";
+import {
   addTaskDependency,
   createTask,
   deleteTask,
@@ -870,5 +875,111 @@ describe("PostgreSQL Integration: MCP Server Protocol & Role-Scoped Tools", () =
 
     await memberClient.close();
     await memberServer.close();
+  });
+});
+
+describe("PostgreSQL Integration: Interactive First-Run Setup Wizard", () => {
+  it("enforces setup token, blocks weak passwords, handles concurrent races safely, and permanently locks after creation", async () => {
+    const prevSetupToken = process.env.ORBIT_SETUP_TOKEN;
+    try {
+      // 1. Without ORBIT_SETUP_TOKEN configured
+      delete process.env.ORBIT_SETUP_TOKEN;
+      expect(await getSetupStatus()).toEqual({
+        needsSetup: true,
+        setupTokenRequired: false,
+      });
+      expect(verifySetupToken("")).toBe(true);
+
+      // 2. With ORBIT_SETUP_TOKEN configured
+      process.env.ORBIT_SETUP_TOKEN = "setup-secret-token-2026";
+      expect(await getSetupStatus()).toEqual({
+        needsSetup: true,
+        setupTokenRequired: true,
+      });
+      expect(verifySetupToken("wrong-token")).toBe(false);
+      expect(verifySetupToken("setup-secret-token-2026")).toBe(true);
+
+      // Rejects missing / wrong token
+      await expect(
+        initializeFirstAdmin({
+          email: "founder@orbit.dev",
+          name: "创始人",
+          password: "FounderStrong!2026",
+          setupToken: "bad-token",
+        })
+      ).rejects.toMatchObject({ status: 403, code: "INVALID_SETUP_TOKEN" });
+
+      // Rejects weak password
+      await expect(
+        initializeFirstAdmin({
+          email: "founder@orbit.dev",
+          name: "创始人",
+          password: "orbit123",
+          setupToken: "setup-secret-token-2026",
+        })
+      ).rejects.toMatchObject({ status: 400, code: "WEAK_PASSWORD" });
+
+      // 3. Concurrent race: 3 simultaneous requests -> exactly 1 succeeds, 2 get 403 SETUP_ALREADY_COMPLETED
+      const raceResults = await Promise.allSettled([
+        initializeFirstAdmin({
+          email: "first@orbit.dev",
+          name: "首位管理员",
+          password: "FounderStrong!2026",
+          setupToken: "setup-secret-token-2026",
+        }),
+        initializeFirstAdmin({
+          email: "second@orbit.dev",
+          name: "并发管理员2",
+          password: "FounderStrong!2026",
+          setupToken: "setup-secret-token-2026",
+        }),
+        initializeFirstAdmin({
+          email: "third@orbit.dev",
+          name: "并发管理员3",
+          password: "FounderStrong!2026",
+          setupToken: "setup-secret-token-2026",
+        }),
+      ]);
+
+      const fulfilled = raceResults.filter((r) => r.status === "fulfilled");
+      const rejected = raceResults.filter((r) => r.status === "rejected");
+      expect(fulfilled).toHaveLength(1);
+      expect(rejected).toHaveLength(2);
+      for (const rej of rejected) {
+        expect((rej as PromiseRejectedResult).reason).toMatchObject({
+          status: 403,
+          code: "SETUP_ALREADY_COMPLETED",
+        });
+      }
+
+      // Only 1 ADMIN user exists in DB + 1 SYSTEM_INITIALIZED audit log
+      const usersInDb = await prisma.user.findMany();
+      expect(usersInDb).toHaveLength(1);
+      expect(usersInDb[0].role).toBe("ADMIN");
+      const initLog = await prisma.activityLog.findFirst({
+        where: { action: "SYSTEM_INITIALIZED" },
+      });
+      expect(initLog).not.toBeNull();
+
+      // 4. Permanently locked afterwards (even if someone supplies a wrong token)
+      expect(await getSetupStatus()).toEqual({
+        needsSetup: false,
+        setupTokenRequired: false,
+      });
+      await expect(
+        initializeFirstAdmin({
+          email: "attacker@orbit.dev",
+          name: "攻击者",
+          password: "AttackerStrong!2026",
+          setupToken: "wrong-token",
+        })
+      ).rejects.toMatchObject({ status: 403, code: "SETUP_ALREADY_COMPLETED" });
+    } finally {
+      if (prevSetupToken === undefined) {
+        delete process.env.ORBIT_SETUP_TOKEN;
+      } else {
+        process.env.ORBIT_SETUP_TOKEN = prevSetupToken;
+      }
+    }
   });
 });

@@ -58,8 +58,9 @@ Orbit 面向中小团队单机单实例部署（无需额外运维 Redis），�
 
 ```bash
 cp .env.production.example .env
-# 填写域名、高强度 POSTGRES_PASSWORD、JWT_SECRET 及初始管理员 ORBIT_ADMIN_EMAIL / ORBIT_ADMIN_PASSWORD
+# 填写域名、高强度 POSTGRES_PASSWORD、JWT_SECRET 及一次性初始化防抢注口令 ORBIT_SETUP_TOKEN
 docker compose -f docker-compose.prod.yml up -d --build
+# 启动后打开 https://你的域名，在浏览器交互式创建首位管理员（创建后初始化入口自动永久锁定）
 ```
 
 完整部署、Nginx 替代方案、远程 MCP OAuth 2.1 验证与数据备份说明请参阅 [DEPLOY.md](./DEPLOY.md)。
