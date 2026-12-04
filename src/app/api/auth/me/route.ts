@@ -44,7 +44,6 @@ export async function GET() {
         : null,
       demoUsers,
       needsSetup: setupStatus.needsSetup,
-      setupTokenRequired: setupStatus.setupTokenRequired,
     },
     { headers: { "Cache-Control": "no-store" } }
   );

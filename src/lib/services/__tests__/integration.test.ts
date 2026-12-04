@@ -83,8 +83,6 @@ import { POST as postSetupRoute } from "@/app/api/auth/setup/route";
 import {
   getSetupStatus,
   initializeFirstAdmin,
-  isInsecureSetupToken,
-  verifySetupToken,
 } from "@/lib/services/setup.service";
 import {
   addTaskDependency,
@@ -881,138 +879,84 @@ describe("PostgreSQL Integration: MCP Server Protocol & Role-Scoped Tools", () =
 });
 
 describe("PostgreSQL Integration: Interactive First-Run Setup Wizard", () => {
-  it("enforces setup token, blocks weak passwords, handles concurrent races safely, and permanently locks after creation", async () => {
-    const prevSetupToken = process.env.ORBIT_SETUP_TOKEN;
-    try {
-      // 1. Without ORBIT_SETUP_TOKEN configured
-      delete process.env.ORBIT_SETUP_TOKEN;
-      expect(await getSetupStatus()).toEqual({
-        needsSetup: true,
-        setupTokenRequired: false,
+  it("validates request format, blocks weak passwords, handles concurrent races safely, and permanently locks after creation", async () => {
+    expect(await getSetupStatus()).toEqual({ needsSetup: true });
+
+    // 1. Route handler rejects non-JSON Content-Type (415) and malformed JSON (400)
+    const nonJsonRes = await postSetupRoute(
+      new Request("http://localhost:3000/api/auth/setup", {
+        method: "POST",
+        headers: { "content-type": "text/plain" },
+        body: JSON.stringify({ email: "a@b.com", name: "x", password: "StrongPassword!2026" }),
+      })
+    );
+    expect(nonJsonRes.status).toBe(415);
+
+    const badJsonRes = await postSetupRoute(
+      new Request("http://localhost:3000/api/auth/setup", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: "{not-valid-json",
+      })
+    );
+    expect(badJsonRes.status).toBe(400);
+
+    // 2. Rejects weak password
+    await expect(
+      initializeFirstAdmin({
+        email: "founder@orbit.dev",
+        name: "创始人",
+        password: "orbit123",
+      })
+    ).rejects.toMatchObject({ status: 400, code: "WEAK_PASSWORD" });
+
+    // 3. Concurrent race: 3 simultaneous requests -> exactly 1 succeeds, 2 get 403 SETUP_ALREADY_COMPLETED
+    const raceResults = await Promise.allSettled([
+      initializeFirstAdmin({
+        email: "first@orbit.dev",
+        name: "首位管理员",
+        password: "FounderStrong!2026",
+      }),
+      initializeFirstAdmin({
+        email: "second@orbit.dev",
+        name: "并发管理员2",
+        password: "FounderStrong!2026",
+      }),
+      initializeFirstAdmin({
+        email: "third@orbit.dev",
+        name: "并发管理员3",
+        password: "FounderStrong!2026",
+      }),
+    ]);
+
+    const fulfilled = raceResults.filter((r) => r.status === "fulfilled");
+    const rejected = raceResults.filter((r) => r.status === "rejected");
+    expect(fulfilled).toHaveLength(1);
+    expect(rejected).toHaveLength(2);
+    for (const rej of rejected) {
+      expect((rej as PromiseRejectedResult).reason).toMatchObject({
+        status: 403,
+        code: "SETUP_ALREADY_COMPLETED",
       });
-      expect(verifySetupToken("")).toBe(true);
-
-      // 1b. Placeholder ORBIT_SETUP_TOKEN must be rejected to prevent open-source config footgun
-      expect(isInsecureSetupToken("replace_with_random_setup_token")).toBe(true);
-      process.env.ORBIT_SETUP_TOKEN = "replace_with_random_setup_token";
-      await expect(
-        initializeFirstAdmin({
-          email: "founder@orbit.dev",
-          name: "创始人",
-          password: "FounderStrong!2026",
-          setupToken: "replace_with_random_setup_token",
-        })
-      ).rejects.toMatchObject({ status: 500, code: "INSECURE_SETUP_TOKEN" });
-
-      // 1c. Route handler rejects non-JSON Content-Type (415) and malformed JSON (400)
-      const nonJsonRes = await postSetupRoute(
-        new Request("http://localhost:3000/api/auth/setup", {
-          method: "POST",
-          headers: { "content-type": "text/plain" },
-          body: JSON.stringify({ email: "a@b.com", name: "x", password: "StrongPassword!2026" }),
-        })
-      );
-      expect(nonJsonRes.status).toBe(415);
-
-      const badJsonRes = await postSetupRoute(
-        new Request("http://localhost:3000/api/auth/setup", {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: "{not-valid-json",
-        })
-      );
-      expect(badJsonRes.status).toBe(400);
-
-      // 2. With strong ORBIT_SETUP_TOKEN configured
-      process.env.ORBIT_SETUP_TOKEN = "setup-secret-token-2026";
-      expect(await getSetupStatus()).toEqual({
-        needsSetup: true,
-        setupTokenRequired: true,
-      });
-      expect(verifySetupToken("wrong-token")).toBe(false);
-      expect(verifySetupToken("setup-secret-token-2026")).toBe(true);
-
-      // Rejects missing / wrong token
-      await expect(
-        initializeFirstAdmin({
-          email: "founder@orbit.dev",
-          name: "创始人",
-          password: "FounderStrong!2026",
-          setupToken: "bad-token",
-        })
-      ).rejects.toMatchObject({ status: 403, code: "INVALID_SETUP_TOKEN" });
-
-      // Rejects weak password
-      await expect(
-        initializeFirstAdmin({
-          email: "founder@orbit.dev",
-          name: "创始人",
-          password: "orbit123",
-          setupToken: "setup-secret-token-2026",
-        })
-      ).rejects.toMatchObject({ status: 400, code: "WEAK_PASSWORD" });
-
-      // 3. Concurrent race: 3 simultaneous requests -> exactly 1 succeeds, 2 get 403 SETUP_ALREADY_COMPLETED
-      const raceResults = await Promise.allSettled([
-        initializeFirstAdmin({
-          email: "first@orbit.dev",
-          name: "首位管理员",
-          password: "FounderStrong!2026",
-          setupToken: "setup-secret-token-2026",
-        }),
-        initializeFirstAdmin({
-          email: "second@orbit.dev",
-          name: "并发管理员2",
-          password: "FounderStrong!2026",
-          setupToken: "setup-secret-token-2026",
-        }),
-        initializeFirstAdmin({
-          email: "third@orbit.dev",
-          name: "并发管理员3",
-          password: "FounderStrong!2026",
-          setupToken: "setup-secret-token-2026",
-        }),
-      ]);
-
-      const fulfilled = raceResults.filter((r) => r.status === "fulfilled");
-      const rejected = raceResults.filter((r) => r.status === "rejected");
-      expect(fulfilled).toHaveLength(1);
-      expect(rejected).toHaveLength(2);
-      for (const rej of rejected) {
-        expect((rej as PromiseRejectedResult).reason).toMatchObject({
-          status: 403,
-          code: "SETUP_ALREADY_COMPLETED",
-        });
-      }
-
-      // Only 1 ADMIN user exists in DB + 1 SYSTEM_INITIALIZED audit log
-      const usersInDb = await prisma.user.findMany();
-      expect(usersInDb).toHaveLength(1);
-      expect(usersInDb[0].role).toBe("ADMIN");
-      const initLog = await prisma.activityLog.findFirst({
-        where: { action: "SYSTEM_INITIALIZED" },
-      });
-      expect(initLog).not.toBeNull();
-
-      // 4. Permanently locked afterwards (even if someone supplies a wrong token)
-      expect(await getSetupStatus()).toEqual({
-        needsSetup: false,
-        setupTokenRequired: false,
-      });
-      await expect(
-        initializeFirstAdmin({
-          email: "attacker@orbit.dev",
-          name: "攻击者",
-          password: "AttackerStrong!2026",
-          setupToken: "wrong-token",
-        })
-      ).rejects.toMatchObject({ status: 403, code: "SETUP_ALREADY_COMPLETED" });
-    } finally {
-      if (prevSetupToken === undefined) {
-        delete process.env.ORBIT_SETUP_TOKEN;
-      } else {
-        process.env.ORBIT_SETUP_TOKEN = prevSetupToken;
-      }
     }
+
+    // Only 1 ADMIN user exists in DB + 1 SYSTEM_INITIALIZED audit log
+    const usersInDb = await prisma.user.findMany();
+    expect(usersInDb).toHaveLength(1);
+    expect(usersInDb[0].role).toBe("ADMIN");
+    const initLog = await prisma.activityLog.findFirst({
+      where: { action: "SYSTEM_INITIALIZED" },
+    });
+    expect(initLog).not.toBeNull();
+
+    // 4. Permanently locked afterwards
+    expect(await getSetupStatus()).toEqual({ needsSetup: false });
+    await expect(
+      initializeFirstAdmin({
+        email: "attacker@orbit.dev",
+        name: "攻击者",
+        password: "AttackerStrong!2026",
+      })
+    ).rejects.toMatchObject({ status: 403, code: "SETUP_ALREADY_COMPLETED" });
   });
 });

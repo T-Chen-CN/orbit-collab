@@ -7,7 +7,6 @@ import {
   CheckCircle2,
   Eye,
   EyeOff,
-  KeyRound,
   Layers,
   Lock,
   Moon,
@@ -18,19 +17,15 @@ import { ApiClientError, apiFetch } from "@/lib/api-client";
 import { UserSummary } from "@/types/orbit";
 
 export function SetupView({
-  setupTokenRequired,
   onInitialized,
   onAlreadyInitialized,
 }: {
-  setupTokenRequired: boolean;
   onInitialized: (user: UserSummary) => void;
   onAlreadyInitialized: () => void;
 }) {
   const { theme, setTheme } = useTheme();
   const [mounted, setMounted] = useState(false);
 
-  const [setupToken, setSetupToken] = useState("");
-  const [showSetupToken, setShowSetupToken] = useState(false);
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
   const [title, setTitle] = useState("系统管理员");
@@ -51,10 +46,6 @@ export function SetupView({
     e.preventDefault();
     setError("");
 
-    if (setupTokenRequired && !setupToken.trim()) {
-      setError("请输入部署配置中的初始化口令（ORBIT_SETUP_TOKEN）。");
-      return;
-    }
     if (!name.trim()) {
       setError("请输入管理员姓名。");
       return;
@@ -81,7 +72,6 @@ export function SetupView({
           email: email.trim(),
           title: title.trim() || "系统管理员",
           password,
-          ...(setupTokenRequired ? { setupToken: setupToken.trim() } : {}),
         }),
       });
       onInitialized(res.user);
@@ -161,20 +151,6 @@ export function SetupView({
                 </div>
               </div>
 
-              {setupTokenRequired && (
-                <div className="flex items-start gap-2.5 rounded-xl border border-amber-500/30 bg-amber-500/10 p-3">
-                  <KeyRound className="mt-0.5 h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
-                  <div>
-                    <div className="text-xs font-medium text-amber-800 dark:text-amber-300">
-                      已开启 ORBIT_SETUP_TOKEN 防抢注保护
-                    </div>
-                    <div className="mt-0.5 text-[11px] leading-relaxed text-amber-700/90 dark:text-amber-200/80">
-                      本次初始化需要输入服务器部署时生成的初始化口令，防止公网扫描器抢先注册管理员。
-                    </div>
-                  </div>
-                </div>
-              )}
-
               <div className="flex items-start gap-2.5 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-3">
                 <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-indigo-500" />
                 <div>
@@ -202,33 +178,6 @@ export function SetupView({
           </p>
 
           <form className="mt-5 space-y-3.5" onSubmit={handleSubmit}>
-            {setupTokenRequired && (
-              <div>
-                <label className="mb-1.5 block text-xs font-medium text-[var(--text-secondary)]">
-                  初始化口令 <span className="text-rose-500">*</span>
-                </label>
-                <div className="relative">
-                  <input
-                    type={showSetupToken ? "text" : "password"}
-                    autoComplete="off"
-                    placeholder="输入部署生成的 ORBIT_SETUP_TOKEN"
-                    value={setupToken}
-                    onChange={(e) => setSetupToken(e.target.value)}
-                    required
-                    className="h-9 w-full rounded-lg border border-amber-500/50 bg-[var(--bg-canvas)] pl-3 pr-9 font-mono-code text-xs text-[var(--text-primary)] outline-none focus:border-indigo-500"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setShowSetupToken((v) => !v)}
-                    title={showSetupToken ? "隐藏口令" : "显示口令"}
-                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-                  >
-                    {showSetupToken ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
-                  </button>
-                </div>
-              </div>
-            )}
-
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <div>
                 <label className="mb-1.5 block text-xs font-medium text-[var(--text-secondary)]">

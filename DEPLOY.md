@@ -38,9 +38,9 @@ docker compose -f docker-compose.prod.yml logs -f orbit
 ### 首次启动初始化行为（支持 Web 交互引导与脚本无人值守两种模式）
 
 - 容器启动时会自动执行 **`prisma migrate deploy`**，仅运行受版本控制的正式 SQL 迁移，不会执行破坏性的 `db push`。
-- **模式 A（推荐默认）：Web 浏览器交互式初始化（`ORBIT_BOOTSTRAP_ADMIN=false`）**
-  - 在 `.env` 中设置一个一次性防抢注口令 `ORBIT_SETUP_TOKEN`（推荐 `openssl rand -hex 16`），**无需在 `.env` 中存放管理员密码**。
-  - 容器启动后，在浏览器访问 `https://orbit.your-company.com`，系统检测到空库会自动进入「首次初始化工作台」页面，由你输入 `ORBIT_SETUP_TOKEN` 并亲自设置管理员姓名、邮箱与密码。
+- **模式 A（推荐默认）：Web 浏览器直接交互式初始化（`ORBIT_BOOTSTRAP_ADMIN=false`）**
+  - **无需在 `.env` 中存放管理员密码**。
+  - 容器启动后，直接在浏览器访问 `https://orbit.your-company.com`，系统检测到空库会自动进入「首次初始化工作台」页面，由你亲自设置管理员姓名、邮箱与密码。
   - 首位管理员创建成功后，`/api/auth/setup` 将通过数据库级并发锁**永久锁定失效**（后续任何请求返回 `403`），并自动登录进入工作台。
 - **模式 B（可选）：环境变量无人值守初始化（`ORBIT_BOOTSTRAP_ADMIN=true`）**
   - 数据库为空时，启动脚本执行 `node prisma/bootstrap.mjs`，依据 `ORBIT_ADMIN_EMAIL` / `ORBIT_ADMIN_NAME` / `ORBIT_ADMIN_PASSWORD` 创建唯一初始管理员（要求密码 ≥ 8 位且拒绝常见弱口令/占位符，绝不写入演示账号或默认密码）。

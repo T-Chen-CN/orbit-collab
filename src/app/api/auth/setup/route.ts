@@ -16,7 +16,6 @@ const setupSchema = z.object({
     .string()
     .min(8, "密码至少需要 8 位字符")
     .max(128, "密码长度不能超过 128 位字符"),
-  setupToken: z.string().max(256).optional(),
   dailyCapacityHours: z.coerce.number().min(0.5).max(24).optional(),
 });
 
@@ -37,7 +36,6 @@ export async function POST(request: Request) {
       throw new AppError("请求头 Content-Type 必须为 application/json。", 415, "UNSUPPORTED_MEDIA_TYPE");
     }
 
-    // Both per-IP and global rate limits guard ORBIT_SETUP_TOKEN against brute-force
     enforceRateLimit(request, "auth-setup-ip", 10, 15 * 60_000);
     enforceKeyRateLimit("auth-setup-global", "setup", 30, 15 * 60_000);
 
@@ -49,7 +47,6 @@ export async function POST(request: Request) {
       name: parsed.name,
       title: parsed.title,
       password: parsed.password,
-      setupToken: parsed.setupToken,
       dailyCapacityHours: parsed.dailyCapacityHours,
     });
 

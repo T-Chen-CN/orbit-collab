@@ -53,7 +53,6 @@ export function OrbitWorkspace() {
 
   const [authChecked, setAuthChecked] = useState(false);
   const [needsSetup, setNeedsSetup] = useState(false);
-  const [setupTokenRequired, setSetupTokenRequired] = useState(false);
   const [currentUser, setCurrentUser] = useState<UserSummary | null>(null);
   const [demoUsers, setDemoUsers] = useState<
     { id: string; email: string; name: string; title: string; avatarColor: string; role: string }[]
@@ -143,12 +142,10 @@ export function OrbitWorkspace() {
           role: string;
         }[];
         needsSetup?: boolean;
-        setupTokenRequired?: boolean;
       }>("/api/auth/me");
       setCurrentUser(res.user);
       setDemoUsers(res.demoUsers);
       setNeedsSetup(Boolean(res.needsSetup));
-      setSetupTokenRequired(Boolean(res.setupTokenRequired));
     } catch {
       setCurrentUser(null);
     } finally {
@@ -455,10 +452,8 @@ export function OrbitWorkspace() {
     if (needsSetup) {
       return (
         <SetupView
-          setupTokenRequired={setupTokenRequired}
           onInitialized={(u) => {
             setNeedsSetup(false);
-            setSetupTokenRequired(false);
             setCurrentUser(u);
             pushToast({
               title: `工作台初始化完成，欢迎 ${u.name}`,

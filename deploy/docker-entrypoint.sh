@@ -10,12 +10,6 @@ if [ "${NODE_ENV:-production}" = "production" ]; then
     echo "ERROR: JWT_SECRET cannot use the example placeholder value in production." >&2
     exit 1
   fi
-  if [ -n "${ORBIT_SETUP_TOKEN:-}" ]; then
-    if [ "${ORBIT_SETUP_TOKEN}" = "replace_with_random_setup_token" ] || [ "${#ORBIT_SETUP_TOKEN}" -lt 16 ]; then
-      echo "ERROR: ORBIT_SETUP_TOKEN must be at least 16 random characters and cannot use the example placeholder in production." >&2
-      exit 1
-    fi
-  fi
 fi
 
 PRISMA_BIN="/opt/prisma/node_modules/.bin/prisma"
@@ -29,8 +23,6 @@ echo "[Orbit] Applying database migrations (prisma migrate deploy)..."
 if [ "${ORBIT_BOOTSTRAP_ADMIN:-false}" = "true" ]; then
   echo "[Orbit] Checking unattended initial admin bootstrap..."
   node prisma/bootstrap.mjs
-elif [ -n "${ORBIT_SETUP_TOKEN:-}" ]; then
-  echo "[Orbit] Interactive first-run Web Setup enabled (protected by ORBIT_SETUP_TOKEN)."
 else
   echo "[Orbit] Interactive first-run Web Setup enabled (will permanently lock after first admin is created)."
 fi
