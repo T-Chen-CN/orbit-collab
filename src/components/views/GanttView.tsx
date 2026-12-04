@@ -1,13 +1,42 @@
 "use client";
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { AlertOctagon, Calendar, GitCommitHorizontal, ZoomIn, ZoomOut } from "lucide-react";
+import {
+  AlertOctagon,
+  AlertTriangle,
+  Calendar,
+  ChevronDown,
+  ChevronRight,
+  ChevronsDownUp,
+  ChevronsUpDown,
+  CornerDownRight,
+  GitCommitHorizontal,
+  Layers,
+  ListTree,
+  Users,
+  ZoomIn,
+  ZoomOut,
+} from "lucide-react";
 import { Avatar } from "@/components/ui/primitives";
 import { apiFetch } from "@/lib/api-client";
 import { addDays, cn, diffDays, formatIsoDate, startOfUtcDay } from "@/lib/utils";
-import { ProjectWorkspaceData, TaskItem, ToastItem, UserSummary } from "@/types/orbit";
+import {
+  ProjectWorkspaceData,
+  TaskItem,
+  ToastItem,
+  UserSummary,
+  WorkloadResponse,
+} from "@/types/orbit";
 
 type ZoomMode = "day" | "week" | "month";
+export type GanttGroupMode = "module" | "assignee";
+
+export interface GanttNavTarget {
+  groupBy: GanttGroupMode;
+  focusAssigneeId?: string;
+  focusTaskId?: string;
+  nonce: number;
+}
 
 const ZOOM_ORDER: ZoomMode[] = ["month", "week", "day"];
 const ZOOM_PX: Record<ZoomMode, number> = {
@@ -16,98 +45,503 @@ const ZOOM_PX: Record<ZoomMode, number> = {
   month: 12,
 };
 
-const LEFT_COL_W = 290;
-const ROW_HEIGHT = 40;
+const LEFT_COL_W = 336;
+const ROW_HEIGHT = 44;
 const HEADER_HEIGHT = 50;
+const UNASSIGNED_KEY = "__unassigned__";
 
 interface DragState {
   taskId: string;
+  key: string;
+  title: string;
   mode: "move" | "resize-end" | "resize-start";
   startX: number;
+  startY: number;
   origStart: string;
   origDue: string;
+  fromAssigneeKey: string;
+  targetAssigneeKey: string;
+  overAssigneeHeader: boolean;
   deltaDays: number;
+  clientX: number;
+  clientY: number;
 }
+
+type FlatRow =
+  | {
+      kind: "module";
+      rowKey: string;
+      id: string;
+      name: string;
+      color: string;
+      percent: number;
+      taskCount: number;
+      completedCount: number;
+      collapsed: boolean;
+      summaryStart: string | null;
+      summaryDue: string | null;
+    }
+  | {
+      kind: "assignee";
+      rowKey: string;
+      assigneeKey: string;
+      userId: string | null;
+      name: string;
+      title: string;
+      avatarColor: string;
+      dailyCapacityHours: number | null;
+      taskCount: number;
+      activeCount: number;
+      totalEstimatedHours: number;
+      overloadedDays: number;
+      collapsed: boolean;
+      miniSpans: { taskId: string; key: string; start: string; due: string; isBlocked: boolean; isDone: boolean }[];
+    }
+  | {
+      kind: "task";
+      rowKey: string;
+      task: TaskItem;
+      assigneeKey: string;
+      isSubtask: boolean;
+      hasSubtasks: boolean;
+      parentCollapsed: boolean;
+      parentTask: TaskItem | null;
+      moduleName: string | null;
+      moduleColor: string | null;
+    };
 
 export function GanttView({
   workspace,
   currentUser,
+  users,
+  navTarget,
   onSelectTask,
+  onOpenWorkloadForMember,
   onRefresh,
   onToast,
 }: {
   workspace: ProjectWorkspaceData;
   currentUser: UserSummary;
+  users: UserSummary[];
+  navTarget?: GanttNavTarget | null;
   onSelectTask: (id: string) => void;
+  onOpenWorkloadForMember?: (userId: string, startDate?: string) => void;
   onRefresh: () => Promise<void>;
   onToast: (t: Omit<ToastItem, "id">) => void;
 }) {
   const { project, modules, tasks, dependencies } = workspace;
   const canWrite = currentUser.role !== "VIEWER";
 
+  const [groupBy, setGroupBy] = useState<GanttGroupMode>(() => navTarget?.groupBy ?? "module");
   const [zoom, setZoom] = useState<ZoomMode>("day");
   const [hoveredTaskId, setHoveredTaskId] = useState<string | null>(null);
   const [dragState, setDragState] = useState<DragState | null>(null);
-  const [pendingDates, setPendingDates] = useState<
-    Record<string, { start: string; due: string }>
+  const [pendingPatch, setPendingPatch] = useState<
+    Record<string, { start: string; due: string; assigneeId?: string | null }>
   >({});
+
+  // Independent collapse states for modules, parent tasks (WBS), and assignees (By-Person)
+  const [collapsedModules, setCollapsedModules] = useState<Set<string>>(() => new Set());
+  const [collapsedParents, setCollapsedParents] = useState<Set<string>>(() => new Set());
+  const [collapsedAssignees, setCollapsedAssignees] = useState<Set<string>>(() => new Set());
+
+  // Cross-view highlight & scroll target
+  const [highlightedRowKey, setHighlightedRowKey] = useState<string | null>(null);
+  const pendingScrollRowKeyRef = useRef<{ rowKey: string; focusDate?: string | null } | null>(null);
+
+  // Live cross-project overload counts (loaded silently when viewing By-Assignee mode)
+  const [overloadByUserId, setOverloadByUserId] = useState<Record<string, number>>({});
+
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const hasAutoScrolledProject = useRef<string | null>(null);
   const dragCleanupRef = useRef<(() => void) | null>(null);
+  const highlightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
     return () => {
       dragCleanupRef.current?.();
+      if (highlightTimerRef.current) clearTimeout(highlightTimerRef.current);
     };
+  }, []);
+
+  // Fetch true cross-project overload summary when in By-Assignee mode so badges stay consistent with WorkloadView
+  useEffect(() => {
+    if (groupBy !== "assignee") return;
+    let cancelled = false;
+    const qs = new URLSearchParams({
+      startDate: formatIsoDate(addDays(new Date(), -2)),
+      days: "21",
+    });
+    apiFetch<WorkloadResponse>(`/api/workload?${qs.toString()}`)
+      .then((res) => {
+        if (cancelled) return;
+        const map: Record<string, number> = {};
+        for (const r of res.rows) {
+          map[r.user.id] = r.overloadedDays;
+        }
+        setOverloadByUserId(map);
+      })
+      .catch(() => {
+        // Non-blocking enrichment; ignore transient failures
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [groupBy, tasks]);
+
+  const flashRowHighlight = useCallback((rowKey: string) => {
+    setHighlightedRowKey(rowKey);
+    if (highlightTimerRef.current) clearTimeout(highlightTimerRef.current);
+    highlightTimerRef.current = setTimeout(() => {
+      setHighlightedRowKey((prev) => (prev === rowKey ? null : prev));
+    }, 2600);
   }, []);
 
   const dayWidth = ZOOM_PX[zoom];
 
-  // Build ordered flat rows (Module header rows + parent tasks + indented subtasks)
-  const rows = useMemo(() => {
-    type Row =
-      | { kind: "module"; id: string; name: string; color: string; percent: number }
-      | { kind: "task"; task: TaskItem; isSubtask: boolean };
+  const taskById = useMemo(() => {
+    const map = new Map<string, TaskItem>();
+    for (const t of tasks) map.set(t.id, t);
+    return map;
+  }, [tasks]);
 
-    const out: Row[] = [];
-    const seenTaskIds = new Set<string>();
+  const moduleById = useMemo(() => {
+    const map = new Map<string, { name: string; color: string }>();
+    for (const m of modules) map.set(m.id, { name: m.name, color: m.color });
+    return map;
+  }, [modules]);
 
-    for (const mod of modules) {
-      const topTasks = tasks.filter((t) => t.moduleId === mod.id && !t.parentId);
-      out.push({
-        kind: "module",
-        id: mod.id,
-        name: mod.name,
-        color: mod.color,
-        percent: mod.progress.percent,
+  const userNameByKey = useMemo(() => {
+    const map = new Map<string, string>();
+    map.set(UNASSIGNED_KEY, "未指派");
+    for (const u of users) map.set(u.id, u.name);
+    for (const t of tasks) {
+      if (t.assignee) map.set(t.assignee.id, t.assignee.name);
+    }
+    return map;
+  }, [users, tasks]);
+
+  // Apply external navigation target (e.g. jump from WorkloadView -> Gantt By-Assignee focused on a member)
+  useEffect(() => {
+    if (!navTarget) return;
+    setGroupBy(navTarget.groupBy);
+    if (navTarget.groupBy === "assignee" && navTarget.focusAssigneeId) {
+      const targetKey = navTarget.focusAssigneeId;
+      setCollapsedAssignees((prev) => {
+        if (!prev.has(targetKey)) return prev;
+        const next = new Set(prev);
+        next.delete(targetKey);
+        return next;
       });
-      for (const t of topTasks) {
-        out.push({ kind: "task", task: t, isSubtask: false });
-        seenTaskIds.add(t.id);
-        const subs = tasks.filter((s) => s.parentId === t.id);
-        for (const s of subs) {
-          out.push({ kind: "task", task: s, isSubtask: true });
-          seenTaskIds.add(s.id);
+      const rk = `a:${targetKey}`;
+      pendingScrollRowKeyRef.current = { rowKey: rk };
+      flashRowHighlight(rk);
+    } else if (navTarget.groupBy === "module" && navTarget.focusTaskId) {
+      const t = taskById.get(navTarget.focusTaskId);
+      if (t) {
+        const modKey = t.moduleId ?? "unassigned";
+        setCollapsedModules((prev) => {
+          if (!prev.has(modKey)) return prev;
+          const next = new Set(prev);
+          next.delete(modKey);
+          return next;
+        });
+        if (t.parentId) {
+          setCollapsedParents((prev) => {
+            if (!prev.has(t.parentId!)) return prev;
+            const next = new Set(prev);
+            next.delete(t.parentId!);
+            return next;
+          });
+        }
+        const rk = `t:${t.id}`;
+        pendingScrollRowKeyRef.current = { rowKey: rk, focusDate: t.startDate ?? t.dueDate };
+        flashRowHighlight(rk);
+      }
+    }
+  }, [navTarget, taskById, flashRowHighlight]);
+
+  // Compute ordered flat rows for either By-Module (WBS) or By-Assignee (Leaf execution tasks)
+  const { rows, allCollapsibleKeys, isAllCollapsed } = useMemo(() => {
+    const out: FlatRow[] = [];
+    const collapsible: string[] = [];
+
+    const effectiveAssigneeId = (t: TaskItem): string | null => {
+      const p = pendingPatch[t.id];
+      if (p && p.assigneeId !== undefined) return p.assigneeId;
+      return t.assigneeId ?? null;
+    };
+
+    if (groupBy === "module") {
+      const seenTaskIds = new Set<string>();
+
+      const appendModuleGroup = (
+        modId: string,
+        modName: string,
+        modColor: string,
+        modPercent: number,
+        topTasks: TaskItem[]
+      ) => {
+        // Gather all tasks under this module to calculate summary bounds
+        const groupAllTasks: TaskItem[] = [];
+        for (const t of topTasks) {
+          groupAllTasks.push(t);
+          for (const s of tasks) {
+            if (s.parentId === t.id) groupAllTasks.push(s);
+          }
+        }
+        let minS: string | null = null;
+        let maxD: string | null = null;
+        let leafTotal = 0;
+        let leafDone = 0;
+        for (const gt of groupAllTasks) {
+          if (gt.subtaskCount === 0) {
+            leafTotal += 1;
+            if (gt.status.category === "DONE") leafDone += 1;
+          }
+          const s = pendingPatch[gt.id]?.start ?? gt.startDate ?? gt.dueDate;
+          const d = pendingPatch[gt.id]?.due ?? gt.dueDate ?? gt.startDate;
+          if (s && (!minS || s < minS)) minS = s;
+          if (d && (!maxD || d > maxD)) maxD = d;
+        }
+
+        const isModCollapsed = collapsedModules.has(modId);
+        collapsible.push(`m:${modId}`);
+        out.push({
+          kind: "module",
+          rowKey: `m:${modId}`,
+          id: modId,
+          name: modName,
+          color: modColor,
+          percent: modPercent,
+          taskCount: leafTotal,
+          completedCount: leafDone,
+          collapsed: isModCollapsed,
+          summaryStart: minS,
+          summaryDue: maxD,
+        });
+
+        for (const t of topTasks) {
+          seenTaskIds.add(t.id);
+          const subs = tasks.filter((s) => s.parentId === t.id);
+          for (const s of subs) seenTaskIds.add(s.id);
+
+          if (isModCollapsed) continue;
+
+          const hasSubs = subs.length > 0;
+          const isParentCollapsed = hasSubs && collapsedParents.has(t.id);
+          if (hasSubs) collapsible.push(`p:${t.id}`);
+
+          out.push({
+            kind: "task",
+            rowKey: `t:${t.id}`,
+            task: t,
+            assigneeKey: effectiveAssigneeId(t) ?? UNASSIGNED_KEY,
+            isSubtask: false,
+            hasSubtasks: hasSubs,
+            parentCollapsed: isParentCollapsed,
+            parentTask: null,
+            moduleName: modName,
+            moduleColor: modColor,
+          });
+
+          if (!isParentCollapsed) {
+            for (const s of subs) {
+              out.push({
+                kind: "task",
+                rowKey: `t:${s.id}`,
+                task: s,
+                assigneeKey: effectiveAssigneeId(s) ?? UNASSIGNED_KEY,
+                isSubtask: true,
+                hasSubtasks: false,
+                parentCollapsed: false,
+                parentTask: t,
+                moduleName: modName,
+                moduleColor: modColor,
+              });
+            }
+          }
+        }
+      };
+
+      for (const mod of modules) {
+        const topTasks = tasks.filter((t) => t.moduleId === mod.id && !t.parentId);
+        appendModuleGroup(mod.id, mod.name, mod.color, mod.progress.percent, topTasks);
+      }
+
+      const leftovers = tasks.filter((t) => !seenTaskIds.has(t.id));
+      if (leftovers.length > 0) {
+        const topLeftovers = leftovers.filter((t) => !t.parentId || !taskById.has(t.parentId));
+        const leafLeftovers = leftovers.filter((t) => t.subtaskCount === 0);
+        const doneLeftovers = leafLeftovers.filter((t) => t.status.category === "DONE").length;
+        const pct =
+          leafLeftovers.length > 0 ? Math.round((doneLeftovers / leafLeftovers.length) * 100) : 0;
+        appendModuleGroup("unassigned", "未归属模块", "#64748b", pct, topLeftovers);
+      }
+
+      const allCol =
+        collapsible.length > 0 &&
+        collapsible.every((k) =>
+          k.startsWith("m:")
+            ? collapsedModules.has(k.slice(2))
+            : collapsedParents.has(k.slice(2))
+        );
+
+      return { rows: out, allCollapsibleKeys: collapsible, isAllCollapsed: allCol };
+    }
+
+    // By-Assignee mode: ONLY actual executable leaf tasks (no parent containers!), with parent breadcrumbs
+    const leafTasks = tasks.filter((t) => t.subtaskCount === 0);
+    const tasksByAssignee = new Map<string, TaskItem[]>();
+    const memberInfoMap = new Map<
+      string,
+      { userId: string | null; name: string; title: string; avatarColor: string; capacity: number | null }
+    >();
+
+    for (const u of users) {
+      memberInfoMap.set(u.id, {
+        userId: u.id,
+        name: u.name,
+        title: u.title,
+        avatarColor: u.avatarColor,
+        capacity: u.dailyCapacityHours,
+      });
+    }
+
+    for (const t of leafTasks) {
+      const aId = effectiveAssigneeId(t);
+      const key = aId ?? UNASSIGNED_KEY;
+      const list = tasksByAssignee.get(key) ?? [];
+      list.push(t);
+      tasksByAssignee.set(key, list);
+
+      if (aId && !memberInfoMap.has(aId) && t.assignee) {
+        memberInfoMap.set(aId, {
+          userId: aId,
+          name: t.assignee.name,
+          title: t.assignee.title ?? "团队成员",
+          avatarColor: t.assignee.avatarColor,
+          capacity: null,
+        });
+      }
+    }
+
+    // Sort members: members with tasks in this project first, then active team members as reassignment drop targets
+    const memberKeys = Array.from(memberInfoMap.keys()).sort((a, b) => {
+      const countA = tasksByAssignee.get(a)?.length ?? 0;
+      const countB = tasksByAssignee.get(b)?.length ?? 0;
+      if ((countA > 0) !== (countB > 0)) return countA > 0 ? -1 : 1;
+      return 0;
+    });
+
+    const unassignedList = tasksByAssignee.get(UNASSIGNED_KEY) ?? [];
+    if (unassignedList.length > 0 || dragState !== null) {
+      memberInfoMap.set(UNASSIGNED_KEY, {
+        userId: null,
+        name: "未指派",
+        title: "待分配任务池",
+        avatarColor: "#64748b",
+        capacity: null,
+      });
+      memberKeys.push(UNASSIGNED_KEY);
+    }
+
+    for (const key of memberKeys) {
+      const info = memberInfoMap.get(key)!;
+      const memberTasks = (tasksByAssignee.get(key) ?? []).slice().sort((a, b) => {
+        const aDone = a.status.category === "DONE" ? 1 : 0;
+        const bDone = b.status.category === "DONE" ? 1 : 0;
+        if (aDone !== bDone) return aDone - bDone;
+        const aStart = a.startDate ?? a.dueDate ?? "9999-12-31";
+        const bStart = b.startDate ?? b.dueDate ?? "9999-12-31";
+        return aStart.localeCompare(bStart);
+      });
+
+      const activeTasks = memberTasks.filter((t) => t.status.category !== "DONE");
+      const totalHours = Math.round(
+        activeTasks.reduce((acc, t) => acc + t.estimatedHours, 0) * 10
+      ) / 10;
+
+      const miniSpans: {
+        taskId: string;
+        key: string;
+        start: string;
+        due: string;
+        isBlocked: boolean;
+        isDone: boolean;
+      }[] = [];
+      for (const mt of memberTasks) {
+        const s = pendingPatch[mt.id]?.start ?? mt.startDate ?? mt.dueDate;
+        const d = pendingPatch[mt.id]?.due ?? mt.dueDate ?? mt.startDate;
+        if (s && d) {
+          miniSpans.push({
+            taskId: mt.id,
+            key: mt.key,
+            start: s,
+            due: d,
+            isBlocked: mt.isBlocked,
+            isDone: mt.status.category === "DONE",
+          });
+        }
+      }
+
+      const isCollapsed = collapsedAssignees.has(key);
+      collapsible.push(`a:${key}`);
+      out.push({
+        kind: "assignee",
+        rowKey: `a:${key}`,
+        assigneeKey: key,
+        userId: info.userId,
+        name: info.name,
+        title: info.title,
+        avatarColor: info.avatarColor,
+        dailyCapacityHours: info.capacity,
+        taskCount: memberTasks.length,
+        activeCount: activeTasks.length,
+        totalEstimatedHours: totalHours,
+        overloadedDays: info.userId ? (overloadByUserId[info.userId] ?? 0) : 0,
+        collapsed: isCollapsed,
+        miniSpans,
+      });
+
+      if (!isCollapsed) {
+        for (const t of memberTasks) {
+          const parentTask = t.parentId ? (taskById.get(t.parentId) ?? null) : null;
+          const mod = t.moduleId ? (moduleById.get(t.moduleId) ?? null) : null;
+          out.push({
+            kind: "task",
+            rowKey: `t:${t.id}`,
+            task: t,
+            assigneeKey: key,
+            isSubtask: Boolean(parentTask),
+            hasSubtasks: false,
+            parentCollapsed: false,
+            parentTask,
+            moduleName: mod?.name ?? null,
+            moduleColor: mod?.color ?? null,
+          });
         }
       }
     }
 
-    const leftovers = tasks.filter((t) => !seenTaskIds.has(t.id));
-    if (leftovers.length > 0) {
-      out.push({
-        kind: "module",
-        id: "unassigned",
-        name: "未归属模块",
-        color: "#64748b",
-        percent: 0,
-      });
-      for (const t of leftovers) {
-        out.push({ kind: "task", task: t, isSubtask: Boolean(t.parentId) });
-      }
-    }
+    const allCol =
+      collapsible.length > 0 && collapsible.every((k) => collapsedAssignees.has(k.slice(2)));
 
-    return out;
-  }, [modules, tasks]);
+    return { rows: out, allCollapsibleKeys: collapsible, isAllCollapsed: allCol };
+  }, [
+    groupBy,
+    modules,
+    tasks,
+    users,
+    taskById,
+    moduleById,
+    collapsedModules,
+    collapsedParents,
+    collapsedAssignees,
+    overloadByUserId,
+    pendingPatch,
+    dragState,
+  ]);
 
   // Compute timeline date bounds + clean merged month spans
   const { timelineStart, days, monthSpans, todayIndex } = useMemo(() => {
@@ -162,7 +596,7 @@ export function GanttView({
   }, [tasks]);
 
   const totalWidth = days.length * dayWidth;
-  const totalBodyHeight = rows.length * ROW_HEIGHT;
+  const totalBodyHeight = Math.max(ROW_HEIGHT, rows.length * ROW_HEIGHT);
 
   const scrollToToday = useCallback(
     (behavior: ScrollBehavior = "smooth") => {
@@ -183,7 +617,104 @@ export function GanttView({
     }
   }, [project.id, scrollToToday]);
 
-  // Map taskId -> bar pixel geometry for SVG dependency arrows
+  // Execute deferred scroll when switching views to focus a parent task or member group
+  useEffect(() => {
+    const req = pendingScrollRowKeyRef.current;
+    if (!req || !scrollRef.current) return;
+    const idx = rows.findIndex((r) => r.rowKey === req.rowKey);
+    if (idx === -1) return;
+
+    pendingScrollRowKeyRef.current = null;
+    const targetTop = Math.max(0, idx * ROW_HEIGHT - 88);
+    const nextScroll: ScrollToOptions = { top: targetTop, behavior: "smooth" };
+    if (req.focusDate) {
+      const offsetDays = diffDays(timelineStart, req.focusDate);
+      nextScroll.left = Math.max(0, offsetDays * dayWidth - 180);
+    }
+    scrollRef.current.scrollTo(nextScroll);
+  }, [rows, timelineStart, dayWidth]);
+
+  // Jump from a leaf subtask in By-Assignee mode back to its parent in By-Module (WBS) view
+  function jumpToParentInWbs(parentTask: TaskItem) {
+    const modKey = parentTask.moduleId ?? "unassigned";
+    setCollapsedModules((prev) => {
+      if (!prev.has(modKey)) return prev;
+      const next = new Set(prev);
+      next.delete(modKey);
+      return next;
+    });
+    setCollapsedParents((prev) => {
+      if (!prev.has(parentTask.id)) return prev;
+      const next = new Set(prev);
+      next.delete(parentTask.id);
+      return next;
+    });
+    const rk = `t:${parentTask.id}`;
+    pendingScrollRowKeyRef.current = {
+      rowKey: rk,
+      focusDate: parentTask.startDate ?? parentTask.dueDate,
+    };
+    setGroupBy("module");
+    flashRowHighlight(rk);
+  }
+
+  function toggleModuleCollapse(modId: string) {
+    setCollapsedModules((prev) => {
+      const next = new Set(prev);
+      if (next.has(modId)) next.delete(modId);
+      else next.add(modId);
+      return next;
+    });
+  }
+
+  function toggleParentCollapse(parentId: string) {
+    setCollapsedParents((prev) => {
+      const next = new Set(prev);
+      if (next.has(parentId)) next.delete(parentId);
+      else next.add(parentId);
+      return next;
+    });
+  }
+
+  function toggleAssigneeCollapse(assigneeKey: string) {
+    setCollapsedAssignees((prev) => {
+      const next = new Set(prev);
+      if (next.has(assigneeKey)) next.delete(assigneeKey);
+      else next.add(assigneeKey);
+      return next;
+    });
+  }
+
+  function toggleAllCollapse() {
+    if (groupBy === "module") {
+      if (isAllCollapsed) {
+        setCollapsedModules(new Set());
+        setCollapsedParents(new Set());
+      } else {
+        const modIds = allCollapsibleKeys
+          .filter((k) => k.startsWith("m:"))
+          .map((k) => k.slice(2));
+        setCollapsedModules(new Set(modIds));
+      }
+    } else {
+      if (isAllCollapsed) {
+        setCollapsedAssignees(new Set());
+      } else {
+        const aKeys = allCollapsibleKeys
+          .filter((k) => k.startsWith("a:"))
+          .map((k) => k.slice(2));
+        setCollapsedAssignees(new Set(aKeys));
+      }
+    }
+  }
+
+  function getVisibleStartDateForWorkload(): string {
+    if (!scrollRef.current) return formatIsoDate(addDays(new Date(), -2));
+    const leftDays = Math.floor(scrollRef.current.scrollLeft / dayWidth);
+    return formatIsoDate(addDays(timelineStart, Math.max(0, leftDays)));
+  }
+
+  // Map visible taskId -> bar pixel geometry for SVG dependency arrows
   const taskGeometry = useMemo(() => {
     const map = new Map<
       string,
@@ -197,7 +728,7 @@ export function GanttView({
       let dueStr = t.dueDate ?? t.startDate;
       if (!startStr || !dueStr) return;
 
-      const pending = pendingDates[t.id];
+      const pending = pendingPatch[t.id];
       if (pending) {
         startStr = pending.start;
         dueStr = pending.due;
@@ -207,8 +738,9 @@ export function GanttView({
         const origS = startOfUtcDay(dragState.origStart);
         const origE = startOfUtcDay(dragState.origDue);
         if (dragState.mode === "move") {
-          startStr = formatIsoDate(addDays(origS, dragState.deltaDays));
-          dueStr = formatIsoDate(addDays(origE, dragState.deltaDays));
+          const effDelta = dragState.overAssigneeHeader ? 0 : dragState.deltaDays;
+          startStr = formatIsoDate(addDays(origS, effDelta));
+          dueStr = formatIsoDate(addDays(origE, effDelta));
         } else if (dragState.mode === "resize-end") {
           const nextE = addDays(origE, dragState.deltaDays);
           dueStr = formatIsoDate(nextE < origS ? origS : nextE);
@@ -231,46 +763,95 @@ export function GanttView({
     });
 
     return map;
-  }, [rows, timelineStart, dayWidth, dragState, pendingDates]);
+  }, [rows, timelineStart, dayWidth, dragState, pendingPatch]);
 
   function beginDrag(
     e: React.PointerEvent,
     task: TaskItem,
-    mode: "move" | "resize-end" | "resize-start"
+    mode: "move" | "resize-end" | "resize-start",
+    fromAssigneeKey: string
   ) {
+    if (e.button !== 0) return;
     const origStart = task.startDate ?? task.dueDate;
     const origDue = task.dueDate ?? task.startDate;
     if (!origStart || !origDue) return;
 
     e.stopPropagation();
 
-    const startX = e.clientX;
-    let maxMovedPx = 0;
-    let latestDelta = 0;
-
     if (!canWrite) {
       onSelectTask(task.id);
       return;
     }
 
+    const startX = e.clientX;
+    const startY = e.clientY;
+    const allowReassign = groupBy === "assignee" && mode === "move";
+    let maxMovedPx = 0;
+    let latestDelta = 0;
+    let latestTargetAssignee = fromAssigneeKey;
+    let latestOverHeader = false;
+
+    function resolveAssigneeHit(clientX: number, clientY: number) {
+      if (!allowReassign) {
+        return { hitKey: fromAssigneeKey, hitHeader: false };
+      }
+      const els = document.elementsFromPoint(clientX, clientY);
+      let hitKey = fromAssigneeKey;
+      let hitHeader = false;
+      for (const el of els) {
+        const htmlEl = el as HTMLElement;
+        if (htmlEl.dataset?.ganttAssigneeHeader === "true") {
+          hitHeader = true;
+        }
+        if (htmlEl.dataset?.ganttAssigneeKey) {
+          hitKey = htmlEl.dataset.ganttAssigneeKey;
+          break;
+        }
+      }
+      return { hitKey, hitHeader };
+    }
+
     e.preventDefault();
     setDragState({
       taskId: task.id,
+      key: task.key,
+      title: task.title,
       mode,
       startX,
+      startY,
       origStart,
       origDue,
+      fromAssigneeKey,
+      targetAssigneeKey: fromAssigneeKey,
+      overAssigneeHeader: false,
       deltaDays: 0,
+      clientX: e.clientX,
+      clientY: e.clientY,
     });
 
     function onMove(ev: PointerEvent) {
       const dx = ev.clientX - startX;
-      maxMovedPx = Math.max(maxMovedPx, Math.abs(dx));
-      const dDays = Math.round(dx / dayWidth);
-      if (dDays !== latestDelta) {
-        latestDelta = dDays;
-        setDragState((prev) => (prev ? { ...prev, deltaDays: dDays } : null));
-      }
+      const dy = ev.clientY - startY;
+      maxMovedPx = Math.max(maxMovedPx, Math.hypot(dx, dy));
+      const { hitKey, hitHeader } = resolveAssigneeHit(ev.clientX, ev.clientY);
+      const dDays = hitHeader ? 0 : Math.round(dx / dayWidth);
+
+      latestDelta = dDays;
+      latestTargetAssignee = hitKey;
+      latestOverHeader = hitHeader;
+
+      setDragState((prev) =>
+        prev
+          ? {
+              ...prev,
+              deltaDays: dDays,
+              targetAssigneeKey: hitKey,
+              overAssigneeHeader: hitHeader,
+              clientX: ev.clientX,
+              clientY: ev.clientY,
+            }
+          : null
+      );
     }
 
     const cleanupListeners = () => {
@@ -285,17 +866,22 @@ export function GanttView({
       setDragState(null);
     }
 
-    async function onUp() {
+    async function onUp(ev: PointerEvent) {
       cleanupListeners();
       setDragState(null);
 
       // Single click without drag -> open detail drawer cleanly!
-      if (maxMovedPx < 4 && mode === "move") {
+      if (maxMovedPx < 5 && mode === "move") {
         onSelectTask(task.id);
         return;
       }
 
-      if (latestDelta === 0) return;
+      const { hitKey, hitHeader } = resolveAssigneeHit(ev.clientX, ev.clientY);
+      const finalTargetAssignee = hitKey || latestTargetAssignee;
+      const finalDelta = hitHeader || latestOverHeader ? 0 : latestDelta;
+      const reassigned = allowReassign && finalTargetAssignee !== fromAssigneeKey;
+
+      if (finalDelta === 0 && !reassigned) return;
 
       const origS = startOfUtcDay(origStart!);
       const origE = startOfUtcDay(origDue!);
@@ -303,18 +889,40 @@ export function GanttView({
       let nextDue = origDue!;
 
       if (mode === "move") {
-        nextStart = formatIsoDate(addDays(origS, latestDelta));
-        nextDue = formatIsoDate(addDays(origE, latestDelta));
+        nextStart = formatIsoDate(addDays(origS, finalDelta));
+        nextDue = formatIsoDate(addDays(origE, finalDelta));
       } else if (mode === "resize-end") {
-        const candidate = addDays(origE, latestDelta);
+        const candidate = addDays(origE, finalDelta);
         nextDue = formatIsoDate(candidate < origS ? origS : candidate);
       } else {
-        const candidate = addDays(origS, latestDelta);
+        const candidate = addDays(origS, finalDelta);
         nextStart = formatIsoDate(candidate > origE ? origE : candidate);
       }
 
+      const nextAssigneeId = reassigned
+        ? finalTargetAssignee === UNASSIGNED_KEY
+          ? null
+          : finalTargetAssignee
+        : undefined;
+
+      const patchBody: Record<string, unknown> = {};
+      if (finalDelta !== 0) {
+        patchBody.startDate = nextStart;
+        patchBody.dueDate = nextDue;
+      }
+      if (reassigned) {
+        patchBody.assigneeId = nextAssigneeId;
+      }
+
       // Hold bar at its dropped position while PATCH + refresh completes (no snap-back flicker)
-      setPendingDates((prev) => ({ ...prev, [task.id]: { start: nextStart, due: nextDue } }));
+      setPendingPatch((prev) => ({
+        ...prev,
+        [task.id]: {
+          start: nextStart,
+          due: nextDue,
+          ...(reassigned ? { assigneeId: nextAssigneeId } : {}),
+        },
+      }));
 
       try {
         const res = await apiFetch<{
@@ -322,7 +930,7 @@ export function GanttView({
           undoSnapshot: { taskId: string; startDate: string | null; dueDate: string | null }[];
         }>(`/api/tasks/${task.id}`, {
           method: "PATCH",
-          body: JSON.stringify({ startDate: nextStart, dueDate: nextDue }),
+          body: JSON.stringify(patchBody),
         });
 
         await onRefresh();
@@ -330,7 +938,7 @@ export function GanttView({
         if (res.cascaded && res.cascaded.length > 0) {
           const snapshot = res.undoSnapshot;
           onToast({
-            title: `${task.key} 延期已自动级联顺延 ${res.cascaded.length} 条下游任务`,
+            title: `${task.key} 排期顺延已级联更新 ${res.cascaded.length} 条下游任务`,
             description: res.cascaded.map((c) => `${c.key} → ${c.newDueDate}`).join("，"),
             variant: "warning",
             actionLabel: "撤销本次顺延",
@@ -342,6 +950,14 @@ export function GanttView({
               await onRefresh();
             },
           });
+        } else if (reassigned) {
+          const targetName = userNameByKey.get(finalTargetAssignee) ?? "新成员";
+          onToast({
+            title: `已将 ${task.key} 改派给「${targetName}」${
+              finalDelta !== 0 ? `（排期 ${nextStart} ~ ${nextDue}）` : "（原排期不变）"
+            }`,
+            variant: "success",
+          });
         } else {
           onToast({
             title: `已更新 ${task.key} 排期（${nextStart} ~ ${nextDue}）`,
@@ -350,11 +966,11 @@ export function GanttView({
         }
       } catch (err) {
         onToast({
-          title: err instanceof Error ? err.message : "排期更新失败",
+          title: err instanceof Error ? err.message : "排期或负责人更新失败",
           variant: "error",
         });
       } finally {
-        setPendingDates((prev) => {
+        setPendingPatch((prev) => {
           const next = { ...prev };
           delete next[task.id];
           return next;
@@ -374,22 +990,85 @@ export function GanttView({
     setZoom(ZOOM_ORDER[next]);
   }
 
+  const visibleDependencyCount = useMemo(() => {
+    let count = 0;
+    for (const dep of dependencies) {
+      if (taskGeometry.has(dep.predecessorId) && taskGeometry.has(dep.successorId)) {
+        count += 1;
+      }
+    }
+    return count;
+  }, [dependencies, taskGeometry]);
+
   return (
     <div className="flex h-full flex-col">
       {/* Toolbar */}
       <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-5 py-2.5">
-        <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center gap-2.5">
           <h1 className="text-sm font-semibold text-[var(--text-primary)]">
             交互式甘特排期 & 依赖联动
           </h1>
-          <span className="hidden items-center gap-1 rounded-md border border-indigo-500/30 bg-indigo-500/10 px-2 py-0.5 text-[11px] text-indigo-700 dark:text-indigo-300 md:inline-flex">
+
+          {/* Group Mode Switcher: By Module/WBS vs By Assignee */}
+          <div className="inline-flex items-center rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-sidebar)] p-0.5 text-xs">
+            <button
+              type="button"
+              onClick={() => setGroupBy("module")}
+              className={cn(
+                "inline-flex items-center gap-1 rounded-md px-2.5 py-1 transition-colors",
+                groupBy === "module"
+                  ? "bg-[var(--bg-surface)] font-medium text-[var(--text-primary)] shadow-xs"
+                  : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+              )}
+            >
+              <Layers className="h-3.5 w-3.5" />
+              按模块 / WBS
+            </button>
+            <button
+              type="button"
+              onClick={() => setGroupBy("assignee")}
+              className={cn(
+                "inline-flex items-center gap-1 rounded-md px-2.5 py-1 transition-colors",
+                groupBy === "assignee"
+                  ? "bg-[var(--bg-surface)] font-medium text-[var(--text-primary)] shadow-xs"
+                  : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+              )}
+            >
+              <Users className="h-3.5 w-3.5" />
+              按人员
+            </button>
+          </div>
+
+          <span className="hidden items-center gap-1 rounded-md border border-indigo-500/30 bg-indigo-500/10 px-2 py-0.5 text-[11px] text-indigo-700 dark:text-indigo-300 xl:inline-flex">
             <GitCommitHorizontal className="h-3.5 w-3.5" />
-            拖拽任务条或右边缘延期将自动顺延下游任务（支持一键撤销 · 单击看详情）
+            {groupBy === "assignee"
+              ? "展示实际执行叶子任务 · 上下拖可跨人改派 / 左右拖调期并自动级联顺延"
+              : "拖拽任务条或右边缘延期将自动顺延下游任务（支持一键撤销 · 单击看详情）"}
           </span>
         </div>
 
         <div className="flex items-center gap-2">
           <button
+            type="button"
+            onClick={toggleAllCollapse}
+            title={isAllCollapsed ? "展开全部分组" : "折叠全部分组"}
+            className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-1 text-xs text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+          >
+            {isAllCollapsed ? (
+              <>
+                <ChevronsUpDown className="h-3.5 w-3.5" />
+                全部展开
+              </>
+            ) : (
+              <>
+                <ChevronsDownUp className="h-3.5 w-3.5" />
+                全部折叠
+              </>
+            )}
+          </button>
+
+          <button
+            type="button"
             onClick={() => scrollToToday("smooth")}
             className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-1 text-xs text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
           >
@@ -399,6 +1078,7 @@ export function GanttView({
 
           <div className="inline-flex items-center rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-sidebar)] p-0.5 text-xs">
             <button
+              type="button"
               onClick={() => stepZoom(-1)}
               disabled={zoom === "month"}
               title="缩小时间粒度"
@@ -408,6 +1088,7 @@ export function GanttView({
             </button>
             {(["day", "week", "month"] as ZoomMode[]).map((m) => (
               <button
+                type="button"
                 key={m}
                 onClick={() => setZoom(m)}
                 className={cn(
@@ -421,6 +1102,7 @@ export function GanttView({
               </button>
             ))}
             <button
+              type="button"
               onClick={() => stepZoom(1)}
               disabled={zoom === "day"}
               title="放大时间粒度"
@@ -431,15 +1113,15 @@ export function GanttView({
           </div>
 
           <span className="hidden text-[11px] text-[var(--text-muted)] lg:inline">
-            {dependencies.length} 条依赖线
+            {visibleDependencyCount}/{dependencies.length} 条依赖线
           </span>
         </div>
       </div>
 
-      {/* SINGLE UNIFIED SCROLL CONTAINER: guarantees 100% locked vertical sync + crisp sticky header/left column */}
+      {/* SINGLE UNIFIED SCROLL CONTAINER: 100% locked vertical sync + crisp sticky header & left column */}
       <div ref={scrollRef} className="relative min-h-0 flex-1 overflow-auto bg-[var(--bg-canvas)]">
         <div style={{ width: LEFT_COL_W + totalWidth }} className="relative">
-          {/* Sticky Top Header Row (z-30 > task bars z-10 & left col z-20) */}
+          {/* Sticky Top Header Row (z-30) */}
           <div
             style={{ height: HEADER_HEIGHT, width: LEFT_COL_W + totalWidth }}
             className="sticky top-0 z-30 flex border-b border-[var(--border-strong)] bg-[var(--bg-sidebar)]"
@@ -447,15 +1129,14 @@ export function GanttView({
             {/* Top-left frozen corner (z-40) */}
             <div
               style={{ width: LEFT_COL_W }}
-              className="sticky left-0 z-40 flex shrink-0 items-center justify-between border-r border-[var(--border-strong)] bg-[var(--bg-sidebar)] px-4 text-[11px] font-semibold text-[var(--text-secondary)]"
+              className="sticky left-0 z-40 flex shrink-0 items-center justify-between border-r border-[var(--border-strong)] bg-[var(--bg-sidebar)] px-3.5 text-[11px] font-semibold text-[var(--text-secondary)]"
             >
-              <span>模块 / 任务</span>
-              <span>负责人</span>
+              <span>{groupBy === "module" ? "模块 / 任务层级" : "研发成员 / 叶子执行任务"}</span>
+              <span>{groupBy === "module" ? "负责人" : "工时 / 负载"}</span>
             </div>
 
-            {/* 2-Row Calendar Strip (Month spans on row 1, non-colliding Day ticks on row 2) */}
+            {/* 2-Row Calendar Strip */}
             <div style={{ width: totalWidth }} className="flex shrink-0 flex-col">
-              {/* Row 1: Merged Month Headers */}
               <div className="flex h-6 border-b border-[var(--border-hairline)]">
                 {monthSpans.map((span) => (
                   <div
@@ -468,7 +1149,6 @@ export function GanttView({
                 ))}
               </div>
 
-              {/* Row 2: Clean Non-Colliding Day Ticks */}
               <div className="flex flex-1">
                 {days.map((d, i) => {
                   const dom = d.date.getUTCDate();
@@ -479,7 +1159,6 @@ export function GanttView({
                   } else if (zoom === "week") {
                     if (dow === 1) label = `${dom}日`;
                   } else {
-                    // Month zoom (12px/day): only label 1st and 15th so labels are >=160px apart, ZERO collisions!
                     if (dom === 1 || dom === 15) label = `${dom}日`;
                   }
 
@@ -495,11 +1174,7 @@ export function GanttView({
                           : "text-[var(--text-muted)]"
                       )}
                     >
-                      {label && (
-                        <span className="whitespace-nowrap">
-                          {label}
-                        </span>
-                      )}
+                      {label && <span className="whitespace-nowrap">{label}</span>}
                     </div>
                   );
                 })}
@@ -507,27 +1182,41 @@ export function GanttView({
             </div>
           </div>
 
-          {/* Unified Body Row: Sticky Left Task List + Right Timeline Canvas */}
+          {/* Unified Body Row: Sticky Left Column + Right Timeline Canvas */}
           <div className="flex" style={{ height: totalBodyHeight }}>
-            {/* Sticky Left Task Column (z-20 > bars z-10) */}
+            {/* Sticky Left Column (z-20 > bars z-10) */}
             <div
               style={{ width: LEFT_COL_W }}
               className="sticky left-0 z-20 shrink-0 border-r border-[var(--border-strong)] bg-[var(--bg-sidebar)]"
             >
               {rows.map((row) => {
+                const isRowHighlighted = highlightedRowKey === row.rowKey;
+
                 if (row.kind === "module") {
                   return (
                     <div
-                      key={`m:${row.id}`}
+                      key={row.rowKey}
                       style={{ height: ROW_HEIGHT }}
-                      className="flex items-center justify-between border-b border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-4"
+                      onClick={() => toggleModuleCollapse(row.id)}
+                      className={cn(
+                        "flex cursor-pointer select-none items-center justify-between gap-2 border-b border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-3 transition-colors hover:bg-[var(--bg-hover)]",
+                        isRowHighlighted && "ring-2 ring-inset ring-indigo-500"
+                      )}
                     >
-                      <span className="flex items-center gap-2 truncate text-xs font-semibold text-[var(--text-primary)]">
+                      <span className="flex min-w-0 items-center gap-1.5 text-xs font-semibold text-[var(--text-primary)]">
+                        {row.collapsed ? (
+                          <ChevronRight className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
+                        ) : (
+                          <ChevronDown className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
+                        )}
                         <span
                           className="h-2 w-2 shrink-0 rounded-sm"
                           style={{ backgroundColor: row.color }}
                         />
                         <span className="truncate">{row.name}</span>
+                        <span className="shrink-0 font-mono-code text-[10px] font-normal text-[var(--text-muted)]">
+                          ({row.completedCount}/{row.taskCount})
+                        </span>
                       </span>
                       <span className="shrink-0 font-mono-code text-[11px] tabular-nums text-[var(--text-muted)]">
                         {row.percent}%
@@ -535,33 +1224,210 @@ export function GanttView({
                     </div>
                   );
                 }
+
+                if (row.kind === "assignee") {
+                  const isDropTarget =
+                    dragState !== null &&
+                    groupBy === "assignee" &&
+                    dragState.mode === "move" &&
+                    dragState.targetAssigneeKey === row.assigneeKey &&
+                    dragState.fromAssigneeKey !== row.assigneeKey;
+
+                  return (
+                    <div
+                      key={row.rowKey}
+                      data-gantt-assignee-key={row.assigneeKey}
+                      data-gantt-assignee-header="true"
+                      style={{ height: ROW_HEIGHT }}
+                      onClick={() => toggleAssigneeCollapse(row.assigneeKey)}
+                      className={cn(
+                        "flex cursor-pointer select-none items-center justify-between gap-2 border-b border-[var(--border-hairline)] px-3 transition-colors",
+                        isDropTarget
+                          ? "bg-indigo-500/18 ring-2 ring-inset ring-indigo-500"
+                          : "bg-[var(--bg-subtle)] hover:bg-[var(--bg-hover)]",
+                        isRowHighlighted && "bg-indigo-500/15 ring-2 ring-inset ring-indigo-500"
+                      )}
+                    >
+                      <div className="flex min-w-0 items-center gap-1.5">
+                        {row.collapsed ? (
+                          <ChevronRight className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
+                        ) : (
+                          <ChevronDown className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
+                        )}
+                        <Avatar name={row.name} color={row.avatarColor} size="xs" />
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-1.5">
+                            <span className="truncate text-xs font-semibold text-[var(--text-primary)]">
+                              {row.name}
+                            </span>
+                            <span className="shrink-0 rounded bg-[var(--bg-surface)] px-1 py-0.5 font-mono-code text-[10px] text-[var(--text-muted)]">
+                              {row.activeCount}/{row.taskCount}
+                            </span>
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="flex shrink-0 items-center gap-1.5">
+                        {row.overloadedDays > 0 && (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              if (row.userId && onOpenWorkloadForMember) {
+                                onOpenWorkloadForMember(
+                                  row.userId,
+                                  getVisibleStartDateForWorkload()
+                                );
+                              }
+                            }}
+                            title={`全项目存在 ${row.overloadedDays} 天超载，点击直达人员负载矩阵查看热力`}
+                            className="inline-flex items-center gap-0.5 rounded border border-rose-500/40 bg-rose-500/15 px-1.5 py-0.5 text-[10px] font-medium text-rose-700 hover:bg-rose-500/25 dark:text-rose-300"
+                          >
+                            <AlertTriangle className="h-2.5 w-2.5" />
+                            超载{row.overloadedDays}天
+                          </button>
+                        )}
+                        <span className="font-mono-code text-[10px] tabular-nums text-[var(--text-muted)]">
+                          {row.totalEstimatedHours}h
+                        </span>
+                        {row.userId && onOpenWorkloadForMember && (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onOpenWorkloadForMember(
+                                row.userId!,
+                                getVisibleStartDateForWorkload()
+                              );
+                            }}
+                            title="前往「人员负载矩阵」查看该成员每日工时热力"
+                            className="rounded border border-[var(--border-strong)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10px] text-[var(--text-secondary)] hover:border-indigo-500/60 hover:text-indigo-600 dark:hover:text-indigo-300"
+                          >
+                            热力
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                }
+
+                // Task Row
                 const t = row.task;
+                const isDropAssignee =
+                  dragState !== null &&
+                  groupBy === "assignee" &&
+                  dragState.mode === "move" &&
+                  dragState.targetAssigneeKey === row.assigneeKey &&
+                  dragState.fromAssigneeKey !== row.assigneeKey;
+
                 return (
                   <div
-                    key={`t:${t.id}`}
+                    key={row.rowKey}
+                    data-gantt-assignee-key={groupBy === "assignee" ? row.assigneeKey : undefined}
                     style={{ height: ROW_HEIGHT }}
                     onMouseEnter={() => setHoveredTaskId(t.id)}
                     onMouseLeave={() => setHoveredTaskId(null)}
                     onClick={() => onSelectTask(t.id)}
                     className={cn(
-                      "flex cursor-pointer items-center justify-between gap-2 border-b border-[var(--border-hairline)] px-4 transition-colors",
-                      row.isSubtask && "pl-7",
-                      hoveredTaskId === t.id
-                        ? "bg-[var(--bg-hover)]"
-                        : "bg-[var(--bg-sidebar)] hover:bg-[var(--bg-hover)]"
+                      "flex cursor-pointer items-center justify-between gap-2 border-b border-[var(--border-hairline)] px-3 transition-colors",
+                      groupBy === "module" && row.isSubtask && "pl-8",
+                      groupBy === "assignee" && "pl-6",
+                      isDropAssignee
+                        ? "bg-indigo-500/10"
+                        : hoveredTaskId === t.id
+                          ? "bg-[var(--bg-hover)]"
+                          : "bg-[var(--bg-sidebar)] hover:bg-[var(--bg-hover)]",
+                      isRowHighlighted && "bg-indigo-500/15 ring-2 ring-inset ring-indigo-500"
                     )}
                   >
-                    <div className="flex min-w-0 items-center gap-1.5">
-                      {t.isBlocked && (
-                        <AlertOctagon className="h-3.5 w-3.5 shrink-0 text-rose-500" />
-                      )}
-                      <span className="shrink-0 font-mono-code text-[10px] text-[var(--text-muted)]">
-                        {t.key}
-                      </span>
-                      <span className="truncate text-xs text-[var(--text-primary)]">{t.title}</span>
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-1.5">
+                        {groupBy === "module" && row.hasSubtasks && (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              toggleParentCollapse(t.id);
+                            }}
+                            title={row.parentCollapsed ? "展开子任务" : "折叠子任务"}
+                            className="-ml-1 rounded p-0.5 text-[var(--text-muted)] hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)]"
+                          >
+                            {row.parentCollapsed ? (
+                              <ChevronRight className="h-3.5 w-3.5" />
+                            ) : (
+                              <ChevronDown className="h-3.5 w-3.5" />
+                            )}
+                          </button>
+                        )}
+                        {t.isBlocked && (
+                          <AlertOctagon className="h-3.5 w-3.5 shrink-0 text-rose-500" />
+                        )}
+                        <span className="shrink-0 font-mono-code text-[10px] text-[var(--text-muted)]">
+                          {t.key}
+                        </span>
+                        <span
+                          className={cn(
+                            "truncate text-xs text-[var(--text-primary)]",
+                            row.hasSubtasks && "font-medium"
+                          )}
+                        >
+                          {t.title}
+                        </span>
+                        {groupBy === "module" && row.hasSubtasks && (
+                          <span className="shrink-0 rounded bg-indigo-500/12 px-1 py-0.5 font-mono-code text-[9px] text-indigo-600 dark:text-indigo-300">
+                            {t.progress.completed}/{t.progress.total}
+                          </span>
+                        )}
+                      </div>
+
+                      {/* In By-Assignee mode: clear parent-task dual guide (Open Parent Drawer + Locate in WBS) */}
+                      {groupBy === "assignee" && row.parentTask ? (
+                        <div className="mt-0.5 flex items-center gap-1 text-[10px] text-[var(--text-muted)]">
+                          <CornerDownRight className="h-2.5 w-2.5 shrink-0 text-indigo-500/70" />
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onSelectTask(row.parentTask!.id);
+                            }}
+                            title={`点击打开父任务详情：${row.parentTask.key} ${row.parentTask.title}`}
+                            className="truncate text-left hover:text-indigo-600 hover:underline dark:hover:text-indigo-300"
+                          >
+                            父任务 {row.parentTask.key} · {row.parentTask.title}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              jumpToParentInWbs(row.parentTask!);
+                            }}
+                            title="切回「按模块/WBS」视图并展开定位该父任务与完整依赖链"
+                            className="shrink-0 rounded p-0.5 text-[var(--text-muted)] hover:bg-indigo-500/15 hover:text-indigo-600 dark:hover:text-indigo-300"
+                          >
+                            <ListTree className="h-3 w-3" />
+                          </button>
+                        </div>
+                      ) : groupBy === "assignee" && row.moduleName ? (
+                        <div className="mt-0.5 flex items-center gap-1 text-[10px] text-[var(--text-muted)]">
+                          <span
+                            className="h-1.5 w-1.5 shrink-0 rounded-full"
+                            style={{ backgroundColor: row.moduleColor ?? "#64748b" }}
+                          />
+                          <span className="truncate">{row.moduleName}</span>
+                        </div>
+                      ) : null}
                     </div>
-                    {t.assignee && (
-                      <Avatar name={t.assignee.name} color={t.assignee.avatarColor} size="xs" />
+
+                    {groupBy === "module" ? (
+                      t.assignee ? (
+                        <Avatar name={t.assignee.name} color={t.assignee.avatarColor} size="xs" />
+                      ) : (
+                        <span className="shrink-0 text-[10px] text-[var(--text-muted)]">未指派</span>
+                      )
+                    ) : (
+                      <span className="shrink-0 rounded bg-[var(--bg-subtle)] px-1.5 py-0.5 font-mono-code text-[10px] tabular-nums text-[var(--text-secondary)]">
+                        {t.estimatedHours}h
+                      </span>
                     )}
                   </div>
                 );
@@ -593,19 +1459,111 @@ export function GanttView({
                 />
               )}
 
-              {/* Horizontal Row Stripes */}
-              {rows.map((row, idx) => (
-                <div
-                  key={row.kind === "module" ? `rm:${row.id}` : `rt:${row.task.id}`}
-                  style={{ top: idx * ROW_HEIGHT, height: ROW_HEIGHT }}
-                  className={cn(
-                    "pointer-events-none absolute left-0 right-0 border-b border-[var(--border-hairline)]/70",
-                    row.kind === "module" && "bg-[var(--bg-subtle)]/55"
-                  )}
-                />
-              ))}
+              {/* Horizontal Row Stripes (carry data-gantt-assignee-key in By-Assignee mode for smooth vertical drop hit-testing) */}
+              {rows.map((row, idx) => {
+                const isGroupRow = row.kind === "module" || row.kind === "assignee";
+                const assigneeAttr =
+                  row.kind === "assignee"
+                    ? row.assigneeKey
+                    : row.kind === "task" && groupBy === "assignee"
+                      ? row.assigneeKey
+                      : undefined;
+                const isDropRow =
+                  dragState !== null &&
+                  groupBy === "assignee" &&
+                  dragState.mode === "move" &&
+                  assigneeAttr !== undefined &&
+                  dragState.targetAssigneeKey === assigneeAttr &&
+                  dragState.fromAssigneeKey !== assigneeAttr;
+                const isRowHighlighted = highlightedRowKey === row.rowKey;
 
-              {/* SVG Dependency Arrows Layer (z-[5]) */}
+                return (
+                  <div
+                    key={`stripe:${row.rowKey}`}
+                    data-gantt-assignee-key={assigneeAttr}
+                    style={{ top: idx * ROW_HEIGHT, height: ROW_HEIGHT }}
+                    className={cn(
+                      "absolute left-0 right-0 border-b border-[var(--border-hairline)]/70 transition-colors",
+                      !assigneeAttr && "pointer-events-none",
+                      isGroupRow && "bg-[var(--bg-subtle)]/55",
+                      isDropRow && "bg-indigo-500/12",
+                      isRowHighlighted && "bg-indigo-500/10"
+                    )}
+                  />
+                );
+              })}
+
+              {/* Collapsed Group Summary Bars (z-[8]) */}
+              {rows.map((row, idx) => {
+                if (row.kind === "module" && row.collapsed && row.summaryStart && row.summaryDue) {
+                  const startOffset = diffDays(timelineStart, row.summaryStart);
+                  const span = Math.max(1, diffDays(row.summaryStart, row.summaryDue) + 1);
+                  return (
+                    <div
+                      key={`msum:${row.id}`}
+                      onClick={() => toggleModuleCollapse(row.id)}
+                      style={{
+                        left: startOffset * dayWidth,
+                        top: idx * ROW_HEIGHT + 12,
+                        width: Math.max(40, span * dayWidth),
+                        height: ROW_HEIGHT - 24,
+                        borderColor: row.color,
+                      }}
+                      title={`${row.name}（${row.summaryStart} ~ ${row.summaryDue} · ${row.percent}%）· 点击展开`}
+                      className={cn(
+                        "absolute z-[8] flex cursor-pointer items-center rounded-md border bg-[var(--bg-surface)]/90 px-2 text-[10px] font-medium text-[var(--text-primary)] shadow-xs",
+                        dragState && "pointer-events-none"
+                      )}
+                    >
+                      <span
+                        className="mr-1.5 h-2 w-2 shrink-0 rounded-full"
+                        style={{ backgroundColor: row.color }}
+                      />
+                      <span className="truncate">
+                        {row.name} · {row.percent}% ({row.completedCount}/{row.taskCount})
+                      </span>
+                    </div>
+                  );
+                }
+
+                if (row.kind === "assignee" && row.collapsed && row.miniSpans.length > 0) {
+                  return (
+                    <React.Fragment key={`asum:${row.assigneeKey}`}>
+                      {row.miniSpans.map((sp) => {
+                        const startOffset = diffDays(timelineStart, sp.start);
+                        const span = Math.max(1, diffDays(sp.start, sp.due) + 1);
+                        return (
+                          <div
+                            key={`amini:${sp.taskId}`}
+                            onClick={() => toggleAssigneeCollapse(row.assigneeKey)}
+                            style={{
+                              left: startOffset * dayWidth,
+                              top: idx * ROW_HEIGHT + 13,
+                              width: Math.max(14, span * dayWidth),
+                              height: ROW_HEIGHT - 26,
+                            }}
+                            title={`${row.name} · ${sp.key}（${sp.start} ~ ${sp.due}）· 点击展开成员排期`}
+                            className={cn(
+                              "absolute z-[8] flex cursor-pointer items-center rounded border px-1.5 font-mono-code text-[9px] font-medium opacity-85 hover:opacity-100",
+                              dragState && "pointer-events-none",
+                              sp.isBlocked
+                                ? "border-rose-500 bg-rose-500/25 text-rose-800 dark:text-rose-200"
+                                : sp.isDone
+                                  ? "border-emerald-500/70 bg-emerald-500/20 text-emerald-800 dark:text-emerald-200"
+                                  : "border-indigo-500/70 bg-indigo-500/25 text-indigo-900 dark:text-indigo-100"
+                            )}
+                          >
+                            <span className="truncate">{sp.key}</span>
+                          </div>
+                        );
+                      })}
+                    </React.Fragment>
+                  );
+                }
+                return null;
+              })}
+
+              {/* SVG Dependency Arrows Layer (z-[5] — automatically skips endpoints hidden by collapse!) */}
               <svg
                 width={totalWidth}
                 height={totalBodyHeight}
@@ -669,7 +1627,7 @@ export function GanttView({
                 })}
               </svg>
 
-              {/* Draggable Task Bars (z-10, strictly below sticky header z-30 and sticky left col z-20) */}
+              {/* Draggable Task Bars (z-10) */}
               {rows.map((row, idx) => {
                 if (row.kind !== "task") return null;
                 const t = row.task;
@@ -693,14 +1651,18 @@ export function GanttView({
                     key={`bar:${t.id}`}
                     style={{
                       left: geo.left,
-                      top: idx * ROW_HEIGHT + 7,
+                      top: idx * ROW_HEIGHT + 9,
                       width: geo.width,
-                      height: ROW_HEIGHT - 14,
+                      height: ROW_HEIGHT - 18,
                     }}
                     onMouseEnter={() => setHoveredTaskId(t.id)}
                     onMouseLeave={() => setHoveredTaskId(null)}
-                    onPointerDown={(e) => beginDrag(e, t, "move")}
-                    title={`${t.key} ${t.title}（${geo.start} ~ ${geo.due}）· 单击看详情 / 拖动调期`}
+                    onPointerDown={(e) => beginDrag(e, t, "move", row.assigneeKey)}
+                    title={`${t.key} ${t.title}（${geo.start} ~ ${geo.due}）· ${
+                      groupBy === "assignee"
+                        ? "单击看详情 / 左右拖调期 / 上下拖改派负责人"
+                        : "单击看详情 / 拖动调期"
+                    }`}
                     className={cn(
                       "group absolute z-10 flex select-none items-center rounded-md border px-2 text-[11px] font-medium shadow-xs transition-shadow",
                       canWrite ? "cursor-grab active:cursor-grabbing" : "cursor-pointer",
@@ -710,7 +1672,7 @@ export function GanttView({
                   >
                     {canWrite && (
                       <div
-                        onPointerDown={(e) => beginDrag(e, t, "resize-start")}
+                        onPointerDown={(e) => beginDrag(e, t, "resize-start", row.assigneeKey)}
                         className="absolute bottom-0 left-0 top-0 w-2 cursor-ew-resize rounded-l-md hover:bg-black/15 dark:hover:bg-white/25"
                       />
                     )}
@@ -721,7 +1683,7 @@ export function GanttView({
 
                     {canWrite && (
                       <div
-                        onPointerDown={(e) => beginDrag(e, t, "resize-end")}
+                        onPointerDown={(e) => beginDrag(e, t, "resize-end", row.assigneeKey)}
                         className="absolute bottom-0 right-0 top-0 w-2 cursor-ew-resize rounded-r-md hover:bg-black/15 dark:hover:bg-white/30"
                       />
                     )}
@@ -732,6 +1694,34 @@ export function GanttView({
           </div>
         </div>
       </div>
+
+      {/* Floating Drag Preview Pill when cross-reassigning in By-Assignee mode */}
+      {dragState &&
+        groupBy === "assignee" &&
+        dragState.mode === "move" &&
+        (dragState.targetAssigneeKey !== dragState.fromAssigneeKey ||
+          dragState.deltaDays !== 0) && (
+          <div
+            style={{
+              left: dragState.clientX + 14,
+              top: dragState.clientY + 12,
+            }}
+            className="pointer-events-none fixed z-50 flex items-center gap-2 rounded-lg border border-indigo-500 bg-[var(--bg-surface)] px-3 py-1.5 text-xs font-medium text-[var(--text-primary)] shadow-2xl"
+          >
+            <span className="font-mono-code text-[11px] text-indigo-500">{dragState.key}</span>
+            <span className="max-w-[160px] truncate">{dragState.title}</span>
+            {dragState.targetAssigneeKey !== dragState.fromAssigneeKey && (
+              <span className="rounded bg-indigo-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-indigo-600 dark:text-indigo-300">
+                → {userNameByKey.get(dragState.targetAssigneeKey) ?? "新成员"}
+              </span>
+            )}
+            {dragState.deltaDays !== 0 && !dragState.overAssigneeHeader && (
+              <span className="rounded bg-amber-500/20 px-1.5 py-0.5 font-mono-code text-[10px] font-semibold text-amber-700 dark:text-amber-300">
+                {dragState.deltaDays > 0 ? `+${dragState.deltaDays}` : dragState.deltaDays} 天
+              </span>
+            )}
+          </div>
+        )}
     </div>
   );
 }

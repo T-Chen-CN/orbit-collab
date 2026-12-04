@@ -28,7 +28,7 @@ import { CommandPalette } from "@/components/CommandPalette";
 import { TaskDetailDrawer } from "@/components/drawer/TaskDetailDrawer";
 import { Avatar, Modal, ProgressBar, ToastStack } from "@/components/ui/primitives";
 import { BlockersView } from "@/components/views/BlockersView";
-import { GanttView } from "@/components/views/GanttView";
+import { GanttNavTarget, GanttView } from "@/components/views/GanttView";
 import { GitIntegrationView } from "@/components/views/GitIntegrationView";
 import { HierarchyView } from "@/components/views/HierarchyView";
 import { KanbanView } from "@/components/views/KanbanView";
@@ -36,7 +36,7 @@ import { McpCenterView } from "@/components/views/McpCenterView";
 import { OverviewView } from "@/components/views/OverviewView";
 import { SettingsView } from "@/components/views/SettingsView";
 import { TimeReportView } from "@/components/views/TimeReportView";
-import { WorkloadView } from "@/components/views/WorkloadView";
+import { WorkloadNavTarget, WorkloadView } from "@/components/views/WorkloadView";
 import { ApiClientError, apiFetch } from "@/lib/api-client";
 import { cn } from "@/lib/utils";
 import {
@@ -66,6 +66,8 @@ export function OrbitWorkspace() {
   const [users, setUsers] = useState<UserSummary[]>([]);
 
   const [activeTab, setActiveTab] = useState<ActiveTab>("overview");
+  const [ganttNavTarget, setGanttNavTarget] = useState<GanttNavTarget | null>(null);
+  const [workloadNavTarget, setWorkloadNavTarget] = useState<WorkloadNavTarget | null>(null);
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
   const [sseConnected, setSseConnected] = useState(false);
   const [refreshSignal, setRefreshSignal] = useState(0);
@@ -393,6 +395,32 @@ export function OrbitWorkspace() {
     },
     [activeProjectId]
   );
+
+  const handleOpenWorkloadForMember = useCallback(
+    (userId: string, startDate?: string) => {
+      setWorkloadNavTarget({ focusUserId: userId, startDate, nonce: Date.now() });
+      setActiveTab("workload");
+    },
+    []
+  );
+
+  const handleOpenGanttForMember = useCallback((userId: string) => {
+    setGanttNavTarget({
+      groupBy: "assignee",
+      focusAssigneeId: userId,
+      nonce: Date.now(),
+    });
+    setActiveTab("gantt");
+  }, []);
+
+  useEffect(() => {
+    if (activeTab !== "gantt" && ganttNavTarget) {
+      setGanttNavTarget(null);
+    }
+    if (activeTab !== "workload" && workloadNavTarget) {
+      setWorkloadNavTarget(null);
+    }
+  }, [activeTab, ganttNavTarget, workloadNavTarget]);
 
   // Global keyboard shortcuts: Ctrl+K / Cmd+K for Command Palette, C for New Task
   useEffect(() => {
@@ -811,7 +839,10 @@ export function OrbitWorkspace() {
             <GanttView
               workspace={workspace}
               currentUser={currentUser}
+              users={activeUsers}
+              navTarget={ganttNavTarget}
               onSelectTask={setSelectedTaskId}
+              onOpenWorkloadForMember={handleOpenWorkloadForMember}
               onRefresh={refreshAll}
               onToast={pushToast}
             />
@@ -819,6 +850,8 @@ export function OrbitWorkspace() {
             <WorkloadView
               projectId={workspace.project.id}
               currentUser={currentUser}
+              navTarget={workloadNavTarget}
+              onOpenGanttForMember={handleOpenGanttForMember}
               onSelectTask={handleOpenTaskCrossProject}
               onRefreshProject={refreshAll}
               onToast={pushToast}

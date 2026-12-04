@@ -1,11 +1,17 @@
 "use client";
 
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { AlertTriangle, ChevronLeft, ChevronRight, Users } from "lucide-react";
+import { AlertTriangle, CalendarRange, ChevronLeft, ChevronRight, Users } from "lucide-react";
 import { Avatar } from "@/components/ui/primitives";
 import { apiFetch } from "@/lib/api-client";
 import { addDays, cn, diffDays, formatIsoDate, startOfUtcDay } from "@/lib/utils";
 import { ToastItem, UserSummary, WorkloadResponse } from "@/types/orbit";
+
+export interface WorkloadNavTarget {
+  focusUserId: string;
+  startDate?: string;
+  nonce: number;
+}
 
 const LEFT_MEMBER_W = 224;
 const DAY_COL_W = 54;
@@ -91,6 +97,8 @@ export function WorkloadView({
   onRefreshProject,
   onToast,
   refreshSignal,
+  navTarget,
+  onOpenGanttForMember,
 }: {
   projectId: string;
   currentUser: UserSummary;
@@ -98,21 +106,54 @@ export function WorkloadView({
   onRefreshProject: () => Promise<void>;
   onToast: (t: Omit<ToastItem, "id">) => void;
   refreshSignal: number;
+  navTarget?: WorkloadNavTarget | null;
+  onOpenGanttForMember?: (userId: string) => void;
 }) {
   const canWrite = currentUser.role !== "VIEWER";
-  const [startDate, setStartDate] = useState(() => formatIsoDate(addDays(new Date(), -2)));
+  const [startDate, setStartDate] = useState(
+    () => navTarget?.startDate ?? formatIsoDate(addDays(new Date(), -2))
+  );
   const [daysCount, setDaysCount] = useState(21);
   const [scopeAllProjects, setScopeAllProjects] = useState(true);
   const [data, setData] = useState<WorkloadResponse | null>(null);
   const [loading, setLoading] = useState(false);
   const [dragPreview, setDragPreview] = useState<PointerDragPreview | null>(null);
+  const [highlightedUserId, setHighlightedUserId] = useState<string | null>(null);
+  const [pendingFocusUserId, setPendingFocusUserId] = useState<string | null>(null);
   const dragCleanupRef = useRef<(() => void) | null>(null);
+  const memberRowRefs = useRef<Record<string, HTMLDivElement | null>>({});
+  const highlightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
     return () => {
       dragCleanupRef.current?.();
+      if (highlightTimerRef.current) clearTimeout(highlightTimerRef.current);
     };
   }, []);
+
+  useEffect(() => {
+    if (!navTarget) return;
+    if (navTarget.startDate) {
+      setStartDate(navTarget.startDate);
+    }
+    setPendingFocusUserId(navTarget.focusUserId);
+  }, [navTarget]);
+
+  useEffect(() => {
+    if (!pendingFocusUserId || !data) return;
+    const exists = data.rows.some((r) => r.user.id === pendingFocusUserId);
+    if (!exists) return;
+    const el = memberRowRefs.current[pendingFocusUserId];
+    if (el) {
+      el.scrollIntoView({ behavior: "smooth", block: "center" });
+    }
+    setHighlightedUserId(pendingFocusUserId);
+    setPendingFocusUserId(null);
+    if (highlightTimerRef.current) clearTimeout(highlightTimerRef.current);
+    highlightTimerRef.current = setTimeout(() => {
+      setHighlightedUserId(null);
+    }, 2600);
+  }, [pendingFocusUserId, data]);
 
   const loadWorkload = useCallback(async () => {
     setLoading(true);
@@ -428,6 +469,7 @@ export function WorkloadView({
                 dragPreview !== null &&
                 dragPreview.targetUserId === row.user.id &&
                 dragPreview.fromUserId !== row.user.id;
+              const isFocusedHighlight = highlightedUserId === row.user.id;
               const { bars, laneCount } = packVisibleTasks(
                 row.tasks,
                 data.rangeStart,
@@ -438,10 +480,14 @@ export function WorkloadView({
               return (
                 <div
                   key={row.user.id}
+                  ref={(el) => {
+                    memberRowRefs.current[row.user.id] = el;
+                  }}
                   data-workload-user-id={row.user.id}
                   className={cn(
                     "flex border-b border-[var(--border-hairline)] transition-colors",
-                    isDropHighlight && "bg-indigo-500/10 ring-1 ring-inset ring-indigo-500/70"
+                    isDropHighlight && "bg-indigo-500/10 ring-1 ring-inset ring-indigo-500/70",
+                    isFocusedHighlight && "bg-indigo-500/12 ring-2 ring-inset ring-indigo-500"
                   )}
                 >
                   {/* Sticky Member Info Card (dropping here keeps original dates intact!) */}
@@ -451,7 +497,9 @@ export function WorkloadView({
                     data-workload-member-card="true"
                     className={cn(
                       "sticky left-0 z-20 flex shrink-0 flex-col justify-between border-r border-[var(--border-strong)] p-3 transition-colors",
-                      isDropHighlight ? "bg-indigo-500/15" : "bg-[var(--bg-surface)]"
+                      isDropHighlight || isFocusedHighlight
+                        ? "bg-indigo-500/15"
+                        : "bg-[var(--bg-surface)]"
                     )}
                   >
                     <div className="flex items-center gap-2.5">
@@ -466,18 +514,34 @@ export function WorkloadView({
                       </div>
                     </div>
 
-                    <div className="mt-2.5 flex flex-wrap items-center gap-1.5 text-[11px] tabular-nums">
-                      <span className="rounded bg-[var(--bg-subtle)] px-1.5 py-0.5 text-[var(--text-secondary)]">
-                        {row.activeTaskCount} 项进行中
-                      </span>
-                      <span className="rounded bg-[var(--bg-subtle)] px-1.5 py-0.5 text-[var(--text-secondary)]">
-                        {row.totalEstimatedHours}h
-                      </span>
-                      {row.overloadedDays > 0 && (
-                        <span className="inline-flex items-center gap-0.5 rounded border border-rose-500/35 bg-rose-500/15 px-1.5 py-0.5 font-medium text-rose-700 dark:text-rose-300">
-                          <AlertTriangle className="h-3 w-3" />
-                          超载 {row.overloadedDays} 天
+                    <div className="mt-2.5 flex flex-wrap items-center justify-between gap-1.5 text-[11px] tabular-nums">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="rounded bg-[var(--bg-subtle)] px-1.5 py-0.5 text-[var(--text-secondary)]">
+                          {row.activeTaskCount} 项进行中
                         </span>
+                        <span className="rounded bg-[var(--bg-subtle)] px-1.5 py-0.5 text-[var(--text-secondary)]">
+                          {row.totalEstimatedHours}h
+                        </span>
+                        {row.overloadedDays > 0 && (
+                          <span className="inline-flex items-center gap-0.5 rounded border border-rose-500/35 bg-rose-500/15 px-1.5 py-0.5 font-medium text-rose-700 dark:text-rose-300">
+                            <AlertTriangle className="h-3 w-3" />
+                            超载 {row.overloadedDays} 天
+                          </span>
+                        )}
+                      </div>
+                      {onOpenGanttForMember && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onOpenGanttForMember(row.user.id);
+                          }}
+                          title={`前往「甘特排期（按人员）」查看并拖拽调整 ${row.user.name} 的排期与依赖链`}
+                          className="inline-flex items-center gap-1 rounded border border-[var(--border-strong)] bg-[var(--bg-subtle)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--text-secondary)] transition-colors hover:border-indigo-500/60 hover:bg-indigo-500/10 hover:text-indigo-600 dark:hover:text-indigo-300"
+                        >
+                          <CalendarRange className="h-3 w-3" />
+                          甘特排期
+                        </button>
                       )}
                     </div>
                   </div>
