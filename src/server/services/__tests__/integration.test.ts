@@ -1028,8 +1028,12 @@ describe("PostgreSQL Integration: MCP Server Protocol & Role-Scoped Tools", () =
     await expect(
       updateProjectGitConfig(adminAgent, proj.id, { rotateSecret: true })
     ).rejects.toThrow(PermissionError);
-    const updatedByHumanAdmin = await updateProjectGitConfig(adminActor, proj.id, { enabled: true });
-    expect(updatedByHumanAdmin.webhookSecret).not.toContain("orb_wh_");
+    const updatedByAgentAdmin = await updateProjectGitConfig(adminAgent, proj.id, { enabled: true });
+    expect(updatedByAgentAdmin.secretVisible).toBe(false);
+    expect(updatedByAgentAdmin.webhookSecret).not.toContain("orb_wh_");
+    const rotatedByHumanAdmin = await updateProjectGitConfig(adminActor, proj.id, { rotateSecret: true });
+    expect(rotatedByHumanAdmin.secretVisible).toBe(true);
+    expect(rotatedByHumanAdmin.webhookSecret.startsWith("orb_wh_")).toBe(true);
 
     const delStatusCall = await adminClient.callTool({
       name: "delete_workflow_status",
