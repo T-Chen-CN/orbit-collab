@@ -15,7 +15,6 @@ import {
   Plus,
   RefreshCw,
   RotateCcw,
-  Settings,
   Shield,
   Sparkles,
   Trash2,
@@ -343,25 +342,24 @@ export function SettingsView({
   }
 
   return (
-    <div className="mx-auto max-w-5xl space-y-6 p-6">
+    <div className="mx-auto max-w-[1100px] space-y-6 px-6 py-6">
       <div>
-        <h1 className="flex items-center gap-2 text-base font-semibold text-[var(--text-primary)]">
-          <Settings className="h-4 w-4 text-indigo-400" />
+        <h1 className="text-[19px] font-semibold tracking-[-0.02em] text-[var(--text-primary)]">
           个人安全、团队成员与工作流设置
         </h1>
-        <p className="text-xs text-[var(--text-secondary)]">
-          成员角色不仅控制网页端权限，也直接作为个人 MCP Token 的最高权限上限；修改密码或停用账号会立即吊销既有登录会话。
+        <p className="mt-1 text-xs text-[var(--text-secondary)]">
+          成员角色同时作为网页端权限与个人 MCP Token 的最高权限上限；修改密码或停用账号会立即吊销既有登录会话。
         </p>
       </div>
 
       {/* Personal Account & Password Security */}
-      <section className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-5">
-        <h2 className="flex items-center gap-2 text-sm font-semibold text-[var(--text-primary)]">
-          <Lock className="h-4 w-4 text-indigo-400" />
+      <section className="orbit-card rounded-xl p-5">
+        <h2 className="flex items-center gap-2 text-[13px] font-semibold text-[var(--text-primary)]">
+          <Lock className="h-4 w-4 text-[var(--text-muted)]" />
           修改当前账号密码（{currentUser.email}）
         </h2>
         <p className="mt-1 text-[11px] text-[var(--text-muted)]">
-          密码至少需要 8 位字符。修改成功后当前浏览器自动保持登录，其他设备的旧会话将立即失效。
+          密码至少需要 8 位字符。修改成功后当前浏览器保持登录，其他设备的旧会话立即失效。
         </p>
         <form
           onSubmit={handleChangeMyPassword}
@@ -374,7 +372,7 @@ export function SettingsView({
             placeholder="当前密码"
             value={curPwd}
             onChange={(e) => setCurPwd(e.target.value)}
-            className="rounded-lg border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3 py-2 outline-none focus:border-indigo-500"
+            className="orbit-input h-9 rounded-lg px-3"
           />
           <input
             required
@@ -384,7 +382,7 @@ export function SettingsView({
             placeholder="新密码（至少 8 位）"
             value={newPwd}
             onChange={(e) => setNewPwd(e.target.value)}
-            className="rounded-lg border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3 py-2 outline-none focus:border-indigo-500"
+            className="orbit-input h-9 rounded-lg px-3"
           />
           <input
             required
@@ -394,12 +392,12 @@ export function SettingsView({
             placeholder="再次确认新密码"
             value={confirmPwd}
             onChange={(e) => setConfirmPwd(e.target.value)}
-            className="rounded-lg border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3 py-2 outline-none focus:border-indigo-500"
+            className="orbit-input h-9 rounded-lg px-3"
           />
           <button
             type="submit"
             disabled={pwdSaving}
-            className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-2 font-medium text-white hover:bg-indigo-500 disabled:opacity-50"
+            className="orbit-btn-primary inline-flex h-9 items-center justify-center gap-1.5 rounded-lg px-3 font-medium disabled:opacity-50"
           >
             <KeyRound className="h-3.5 w-3.5" />
             {pwdSaving ? "提交中..." : "更新密码"}
@@ -408,18 +406,20 @@ export function SettingsView({
       </section>
 
       {/* Team Members */}
-      <section className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-5">
+      <section className="orbit-card rounded-xl p-5">
         <div className="flex items-center justify-between">
-          <h2 className="flex items-center gap-2 text-sm font-semibold text-[var(--text-primary)]">
-            <Shield className="h-4 w-4 text-indigo-400" />
+          <h2 className="flex items-center gap-2 text-[13px] font-semibold text-[var(--text-primary)]">
+            <Shield className="h-4 w-4 text-[var(--text-muted)]" />
             团队成员列表 ({users.length})
           </h2>
           {!isAdmin && (
-            <span className="text-[11px] text-[var(--text-muted)]">仅管理员可增改成员角色、重置密码与停用账号</span>
+            <span className="text-[11px] text-[var(--text-muted)]">
+              仅管理员可增改成员角色、重置密码与停用账号
+            </span>
           )}
         </div>
 
-        <div className="mt-4 divide-y divide-[var(--border-hairline)] rounded-lg border border-[var(--border-hairline)]">
+        <div className="mt-4 divide-y divide-[var(--border-hairline)] overflow-hidden rounded-xl border border-[var(--border-hairline)]">
           {users.map((u) => (
             <div
               key={u.id}
@@ -435,7 +435,7 @@ export function SettingsView({
                     <span>{u.name}</span>
                     <span className="font-normal text-[var(--text-muted)]">· {u.title}</span>
                     {u.isDisabled && (
-                      <span className="rounded border border-rose-500/35 bg-rose-500/12 px-1.5 py-0.5 text-[10px] font-medium text-rose-600 dark:text-rose-300">
+                      <span className="rounded bg-rose-500/12 px-1.5 py-0.5 text-[10px] font-medium text-rose-600 dark:text-rose-400">
                         已停用
                       </span>
                     )}
@@ -470,7 +470,7 @@ export function SettingsView({
                         }));
                       }
                     }}
-                    className="w-14 rounded border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-2 py-1 font-mono-code text-xs outline-none disabled:opacity-60"
+                    className="orbit-input h-8 w-14 rounded-lg px-2 font-mono-code text-xs disabled:opacity-60"
                   />
                   <span className="text-[11px] text-[var(--text-muted)]">h</span>
                 </div>
@@ -479,7 +479,7 @@ export function SettingsView({
                   disabled={!isAdmin || u.id === currentUser.id || u.isDisabled}
                   value={u.role}
                   onChange={(e) => void handleUpdateMember(u.id, { role: e.target.value })}
-                  className="w-36 rounded border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-2 py-1 text-xs outline-none disabled:opacity-60"
+                  className="orbit-input h-8 w-36 rounded-lg px-2 text-xs disabled:opacity-60"
                 >
                   <option value="ADMIN">ADMIN (管理员)</option>
                   <option value="MEMBER">MEMBER (开发成员)</option>
@@ -487,7 +487,7 @@ export function SettingsView({
                 </select>
 
                 {isAdmin && (
-                  <div className="flex items-center gap-1">
+                  <div className="flex items-center gap-1.5">
                     <button
                       type="button"
                       onClick={() => {
@@ -495,7 +495,7 @@ export function SettingsView({
                         setResetNewPwd("");
                       }}
                       title="重置密码"
-                      className="inline-flex items-center gap-1 rounded border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-2 py-1 text-[11px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                      className="inline-flex h-8 items-center gap-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2.5 text-[11px] font-medium text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
                     >
                       <KeyRound className="h-3 w-3" />
                       重置密码
@@ -509,10 +509,10 @@ export function SettingsView({
                         }
                         title={u.isDisabled ? "重新启用账号" : "停用账号并吊销所有会话和令牌"}
                         className={cn(
-                          "inline-flex items-center gap-1 rounded border px-2 py-1 text-[11px]",
+                          "inline-flex h-8 items-center gap-1 rounded-lg border px-2.5 text-[11px] font-medium transition-colors",
                           u.isDisabled
-                            ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-700 hover:bg-emerald-500/20 dark:text-emerald-300"
-                            : "border-amber-500/40 bg-amber-500/10 text-amber-700 hover:bg-amber-500/20 dark:text-amber-300"
+                            ? "border-[var(--border-hairline)] bg-[var(--bg-surface)] text-emerald-600 hover:border-emerald-500/40 dark:text-emerald-400"
+                            : "border-[var(--border-hairline)] bg-[var(--bg-surface)] text-amber-600 hover:border-amber-500/40 dark:text-amber-400"
                         )}
                       >
                         {u.isDisabled ? (
@@ -534,7 +534,7 @@ export function SettingsView({
                         type="button"
                         onClick={() => setDeleteUserTarget(u)}
                         title="物理删除无历史记录账号"
-                        className="rounded border border-rose-500/35 p-1 text-rose-600 hover:bg-rose-500/10 dark:text-rose-400"
+                        className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-rose-600 hover:border-rose-500/40 hover:bg-rose-500/10 dark:text-rose-400"
                       >
                         <Trash2 className="h-3.5 w-3.5" />
                       </button>
@@ -549,14 +549,14 @@ export function SettingsView({
         {isAdmin && (
           <form
             onSubmit={handleAddMember}
-            className="mt-4 grid grid-cols-2 gap-2.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-sidebar)] p-3.5 text-xs md:grid-cols-7"
+            className="mt-4 grid grid-cols-2 gap-2.5 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-sidebar)] p-3.5 text-xs md:grid-cols-7"
           >
             <input
               required
               placeholder="姓名"
               value={name}
               onChange={(e) => setName(e.target.value)}
-              className="rounded border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-2.5 py-1.5 outline-none"
+              className="orbit-input h-8 rounded-lg px-2.5"
             />
             <input
               required
@@ -564,18 +564,18 @@ export function SettingsView({
               placeholder="邮箱"
               value={email}
               onChange={(e) => setEmail(e.target.value)}
-              className="rounded border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-2.5 py-1.5 outline-none"
+              className="orbit-input h-8 rounded-lg px-2.5"
             />
             <input
-              placeholder="岗位职责（默认研发）"
+              placeholder="岗位职责"
               value={title}
               onChange={(e) => setTitle(e.target.value)}
-              className="rounded border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-2.5 py-1.5 outline-none"
+              className="orbit-input h-8 rounded-lg px-2.5"
             />
             <select
               value={role}
               onChange={(e) => setRole(e.target.value as UserRole)}
-              className="rounded border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-2 py-1.5 outline-none"
+              className="orbit-input h-8 rounded-lg px-2"
             >
               <option value="MEMBER">MEMBER</option>
               <option value="ADMIN">ADMIN</option>
@@ -591,20 +591,20 @@ export function SettingsView({
               placeholder="日产能h"
               value={capacity}
               onChange={(e) => setCapacity(e.target.value)}
-              className="rounded border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-2 py-1.5 font-mono-code outline-none"
+              className="orbit-input h-8 rounded-lg px-2 font-mono-code"
             />
             <input
               required
               minLength={8}
               type="password"
-              placeholder="初始密码（≥8位）"
+              placeholder="初始密码(≥8位)"
               value={password}
               onChange={(e) => setPassword(e.target.value)}
-              className="rounded border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-2.5 py-1.5 outline-none"
+              className="orbit-input h-8 rounded-lg px-2.5"
             />
             <button
               type="submit"
-              className="inline-flex items-center justify-center gap-1 rounded bg-indigo-600 px-3 py-1.5 font-medium text-white hover:bg-indigo-500"
+              className="orbit-btn-primary inline-flex h-8 items-center justify-center gap-1 rounded-lg px-3 font-medium"
             >
               <UserPlus className="h-3.5 w-3.5" />
               新增成员
@@ -615,17 +615,17 @@ export function SettingsView({
 
       {/* Project Workflow Status Columns */}
       {workspace && (
-        <section className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-5">
-          <h2 className="text-sm font-semibold text-[var(--text-primary)]">
+        <section className="orbit-card rounded-xl p-5">
+          <h2 className="text-[13px] font-semibold text-[var(--text-primary)]">
             当前项目看板状态列（{workspace.project.name}）
           </h2>
-          <div className="mt-3 space-y-2">
+          <div className="mt-3.5 divide-y divide-[var(--border-hairline)] overflow-hidden rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-sidebar)]">
             {workspace.statuses.map((s, idx) => {
               const isEditing = editingStatus?.id === s.id;
               return (
                 <div
                   key={s.id}
-                  className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-sidebar)] px-3.5 py-2 text-xs"
+                  className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 text-xs"
                 >
                   {isEditing ? (
                     <div className="flex flex-1 flex-wrap items-center gap-2">
@@ -635,14 +635,14 @@ export function SettingsView({
                         onChange={(e) =>
                           setEditingStatus({ ...editingStatus, color: e.target.value })
                         }
-                        className="h-7 w-9 rounded border border-[var(--border-strong)] bg-[var(--bg-canvas)] p-0.5"
+                        className="h-8 w-9 cursor-pointer rounded-md border border-[var(--border-strong)] bg-[var(--bg-surface)] p-0.5"
                       />
                       <input
                         value={editingStatus.name}
                         onChange={(e) =>
                           setEditingStatus({ ...editingStatus, name: e.target.value })
                         }
-                        className="min-w-[140px] flex-1 rounded border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-2.5 py-1 outline-none focus:border-indigo-500"
+                        className="orbit-input h-8 min-w-[140px] flex-1 rounded-lg px-2.5"
                       />
                       <select
                         value={editingStatus.category}
@@ -652,7 +652,7 @@ export function SettingsView({
                             category: e.target.value as StatusCategory,
                           })
                         }
-                        className="rounded border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-2 py-1 outline-none"
+                        className="orbit-input h-8 rounded-lg px-2"
                       >
                         <option value="BACKLOG">BACKLOG</option>
                         <option value="TODO">TODO</option>
@@ -663,7 +663,7 @@ export function SettingsView({
                       <button
                         type="button"
                         onClick={() => void handleSaveStatusEdit()}
-                        className="inline-flex items-center gap-1 rounded bg-indigo-600 px-2.5 py-1 font-medium text-white hover:bg-indigo-500"
+                        className="orbit-btn-primary inline-flex h-8 items-center gap-1 rounded-lg px-3 font-medium"
                       >
                         <Check className="h-3.5 w-3.5" />
                         保存
@@ -671,7 +671,7 @@ export function SettingsView({
                       <button
                         type="button"
                         onClick={() => setEditingStatus(null)}
-                        className="rounded border border-[var(--border-strong)] p-1 text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                        className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
                       >
                         <X className="h-3.5 w-3.5" />
                       </button>
@@ -680,7 +680,7 @@ export function SettingsView({
                     <>
                       <div className="flex items-center gap-2.5">
                         <span
-                          className="h-2.5 w-2.5 rounded-full"
+                          className="h-2 w-2 rounded-full"
                           style={{ backgroundColor: s.color }}
                         />
                         <span className="font-medium text-[var(--text-primary)]">{s.name}</span>
@@ -688,7 +688,7 @@ export function SettingsView({
                           {s.category}
                         </span>
                         {s.isDefault && (
-                          <span className="rounded bg-indigo-500/12 px-1.5 py-0.5 text-[10px] text-indigo-600 dark:text-indigo-300">
+                          <span className="rounded bg-[var(--accent-soft)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--accent)]">
                             默认列
                           </span>
                         )}
@@ -700,7 +700,7 @@ export function SettingsView({
                             disabled={idx === 0}
                             onClick={() => void handleMoveStatus(idx, -1)}
                             title="上移"
-                            className="rounded p-1 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-30"
+                            className="rounded-md p-1 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-30"
                           >
                             <ArrowUp className="h-3.5 w-3.5" />
                           </button>
@@ -709,7 +709,7 @@ export function SettingsView({
                             disabled={idx === workspace.statuses.length - 1}
                             onClick={() => void handleMoveStatus(idx, 1)}
                             title="下移"
-                            className="rounded p-1 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-30"
+                            className="rounded-md p-1 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-30"
                           >
                             <ArrowDown className="h-3.5 w-3.5" />
                           </button>
@@ -724,7 +724,7 @@ export function SettingsView({
                               })
                             }
                             title="编辑状态列"
-                            className="rounded p-1 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                            className="rounded-md p-1 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                           >
                             <Pencil className="h-3.5 w-3.5" />
                           </button>
@@ -737,7 +737,7 @@ export function SettingsView({
                                 ? "项目至少保留 1 个状态列"
                                 : "删除状态列"
                             }
-                            className="rounded p-1 text-[var(--text-muted)] hover:bg-rose-500/10 hover:text-rose-400 disabled:opacity-30"
+                            className="rounded-md p-1 text-[var(--text-muted)] hover:bg-rose-500/10 hover:text-rose-500 disabled:opacity-30"
                           >
                             <Trash2 className="h-3.5 w-3.5" />
                           </button>
@@ -751,18 +751,18 @@ export function SettingsView({
           </div>
 
           {isAdmin && (
-            <form onSubmit={handleAddStatus} className="mt-3 flex flex-wrap gap-2 text-xs">
+            <form onSubmit={handleAddStatus} className="mt-3.5 flex flex-wrap gap-2 text-xs">
               <input
                 required
                 value={stName}
                 onChange={(e) => setStName(e.target.value)}
                 placeholder="新增状态列名称..."
-                className="flex-1 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3 py-1.5 outline-none"
+                className="orbit-input h-9 flex-1 rounded-lg px-3"
               />
               <select
                 value={stCat}
                 onChange={(e) => setStCat(e.target.value as StatusCategory)}
-                className="rounded-lg border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-2.5 py-1.5 outline-none"
+                className="orbit-input h-9 rounded-lg px-2.5"
               >
                 <option value="BACKLOG">BACKLOG (待规划)</option>
                 <option value="TODO">TODO (待开始)</option>
@@ -774,11 +774,11 @@ export function SettingsView({
                 type="color"
                 value={stColor}
                 onChange={(e) => setStColor(e.target.value)}
-                className="h-8 w-10 rounded border border-[var(--border-strong)] bg-[var(--bg-canvas)] p-0.5"
+                className="h-9 w-10 cursor-pointer rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] p-0.5"
               />
               <button
                 type="submit"
-                className="inline-flex items-center gap-1 rounded-lg bg-indigo-600 px-3 py-1.5 font-medium text-white hover:bg-indigo-500"
+                className="orbit-btn-primary inline-flex h-9 items-center gap-1 rounded-lg px-3.5 font-medium"
               >
                 <Plus className="h-3.5 w-3.5" />
                 添加状态
@@ -790,22 +790,22 @@ export function SettingsView({
 
       {/* System Version & Upgrade Center (ADMIN only) */}
       {isAdmin && (
-        <section className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-5">
+        <section className="orbit-card rounded-xl p-5">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
-              <h3 className="flex items-center gap-2 text-sm font-semibold text-[var(--text-primary)]">
-                <Download className="h-4 w-4 text-indigo-500" />
+              <h3 className="flex items-center gap-2 text-[13px] font-semibold text-[var(--text-primary)]">
+                <Download className="h-4 w-4 text-[var(--text-muted)]" />
                 系统版本与安全升级
               </h3>
               <p className="mt-0.5 text-xs text-[var(--text-secondary)]">
-                查看当前运行版本、检测 GitHub Releases 新版本，并通过宿主机安全脚本完成自动备份与可回滚升级。
+                查看当前运行版本、检测 GitHub Releases 新版本，并通过宿主机脚本完成自动备份与可回滚升级。
               </p>
             </div>
             <button
               type="button"
               disabled={checkingUpdate}
               onClick={() => void loadSystemVersion(true)}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3 py-1.5 text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-50"
+              className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3 text-xs font-medium text-[var(--text-secondary)] shadow-xs hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] disabled:opacity-50"
             >
               <RefreshCw className={cn("h-3.5 w-3.5", checkingUpdate && "animate-spin")} />
               {checkingUpdate ? "正在检查..." : "检查新版本"}
@@ -814,22 +814,22 @@ export function SettingsView({
 
           {versionInfo ? (
             <div className="mt-4 space-y-3 text-xs">
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-                <div className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-3">
+              <div className="grid grid-cols-1 divide-y divide-[var(--border-hairline)] overflow-hidden rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-sidebar)] sm:grid-cols-3 sm:divide-x sm:divide-y-0">
+                <div className="p-3.5">
                   <div className="text-[11px] text-[var(--text-muted)]">当前运行版本</div>
                   <div className="mt-1 flex items-center gap-2 font-mono-code text-sm font-semibold text-[var(--text-primary)]">
                     <span>v{versionInfo.current.version}</span>
-                    <span className="rounded bg-[var(--bg-subtle)] px-1.5 py-0.5 text-[10px] font-normal text-[var(--text-secondary)]">
+                    <span className="rounded bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10px] font-normal text-[var(--text-secondary)]">
                       {versionInfo.current.commitSha}
                     </span>
                   </div>
                 </div>
 
-                <div className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-3">
+                <div className="p-3.5">
                   <div className="text-[11px] text-[var(--text-muted)]">版本状态</div>
                   <div className="mt-1 flex items-center gap-1.5 text-xs font-medium">
                     {versionInfo.release.status === "update_available" ? (
-                      <span className="inline-flex items-center gap-1 text-indigo-600 dark:text-indigo-400">
+                      <span className="inline-flex items-center gap-1 text-[var(--accent)]">
                         <Sparkles className="h-3.5 w-3.5" />
                         可升级至 v{versionInfo.release.latestVersion}
                       </span>
@@ -850,14 +850,14 @@ export function SettingsView({
                   </div>
                 </div>
 
-                <div className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-3">
-                  <div className="text-[11px] text-[var(--text-muted)]">开源仓库与发行版</div>
+                <div className="p-3.5">
+                  <div className="text-[11px] text-[var(--text-muted)]">开源仓库</div>
                   <div className="mt-1 flex items-center gap-2">
                     <a
                       href={versionInfo.release.releaseUrl ?? `${versionInfo.current.repoUrl}/releases`}
                       target="_blank"
                       rel="noopener noreferrer"
-                      className="inline-flex items-center gap-1 font-mono-code text-xs text-indigo-600 hover:underline dark:text-indigo-400"
+                      className="inline-flex items-center gap-1 font-mono-code text-xs text-[var(--accent)] hover:underline"
                     >
                       {versionInfo.current.repo}
                       <ExternalLink className="h-3 w-3" />
@@ -868,18 +868,28 @@ export function SettingsView({
 
               <div
                 className={cn(
-                  "rounded-lg border px-3.5 py-2.5 text-xs",
+                  "relative overflow-hidden rounded-xl border px-4 py-2.5 pl-5 text-xs",
                   versionInfo.release.status === "update_available"
-                    ? "border-indigo-500/40 bg-indigo-500/10 text-indigo-800 dark:text-indigo-200"
+                    ? "border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--text-primary)]"
                     : versionInfo.release.status === "up_to_date"
-                      ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-800 dark:text-emerald-200"
-                      : "border-[var(--border-hairline)] bg-[var(--bg-canvas)] text-[var(--text-secondary)]"
+                      ? "border-emerald-500/25 bg-emerald-500/[0.06] text-[var(--text-primary)]"
+                      : "border-[var(--border-hairline)] bg-[var(--bg-sidebar)] text-[var(--text-secondary)]"
                 )}
               >
+                <span
+                  className={cn(
+                    "absolute inset-y-0 left-0 w-[3px]",
+                    versionInfo.release.status === "update_available"
+                      ? "bg-[var(--accent)]"
+                      : versionInfo.release.status === "up_to_date"
+                        ? "bg-emerald-500"
+                        : "bg-[var(--border-strong)]"
+                  )}
+                />
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="font-medium">{versionInfo.release.message}</span>
                   {versionInfo.current.buildTime && (
-                    <span className="font-mono-code text-[10px] opacity-75">
+                    <span className="font-mono-code text-[10px] text-[var(--text-muted)]">
                       构建于 {versionInfo.current.buildTime}
                     </span>
                   )}
@@ -892,10 +902,10 @@ export function SettingsView({
                   )}
               </div>
 
-              <div className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-3.5">
+              <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-sidebar)] p-3.5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="text-[11px] font-medium text-[var(--text-primary)]">
-                    服务器一键安全升级命令（升级前自动备份数据库并保留上一版镜像，支持随时回滚）
+                    服务器一键安全升级命令（自动备份数据库并保留上一版镜像）
                   </span>
                   <div className="flex items-center gap-1.5">
                     {(() => {
@@ -911,40 +921,40 @@ export function SettingsView({
                           <button
                             type="button"
                             onClick={() => void copyUpgradeCommand("upgrade", upgradeCmd)}
-                            className="inline-flex items-center gap-1 rounded border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2 py-1 text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                            className="inline-flex items-center gap-1 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2 py-1 text-[11px] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
                           >
                             {copiedCmd === "upgrade" ? (
                               <Check className="h-3 w-3 text-emerald-500" />
                             ) : (
                               <Copy className="h-3 w-3" />
                             )}
-                            复制升级命令
+                            复制升级
                           </button>
                           <button
                             type="button"
                             onClick={() => void copyUpgradeCommand("rollback", rollbackCmd)}
-                            className="inline-flex items-center gap-1 rounded border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2 py-1 text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                            className="inline-flex items-center gap-1 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2 py-1 text-[11px] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
                           >
                             {copiedCmd === "rollback" ? (
                               <Check className="h-3 w-3 text-emerald-500" />
                             ) : (
                               <RotateCcw className="h-3 w-3" />
                             )}
-                            复制回滚命令
+                            复制回滚
                           </button>
                         </>
                       );
                     })()}
                   </div>
                 </div>
-                <pre className="mt-2 overflow-x-auto rounded-md bg-[var(--bg-sidebar)] px-3 py-2 font-mono-code text-[11px] text-[var(--text-primary)]">
+                <pre className="mt-2 overflow-x-auto rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3 py-2 font-mono-code text-[11px] text-[var(--text-primary)]">
                   {versionInfo.release.status === "update_available" &&
                   versionInfo.release.latestVersion
                     ? `./deploy/upgrade.sh v${versionInfo.release.latestVersion}`
                     : "./deploy/upgrade.sh"}
                 </pre>
                 <p className="mt-1.5 text-[11px] text-[var(--text-muted)]">
-                  出于容器安全最小权限原则，Web 容器不挂载宿主机 docker.sock；在服务器部署目录执行上述脚本即可零配置完成自动备份、滚动更新与健康检查。
+                  出于容器安全最小权限原则，Web 容器不挂载宿主机 docker.sock；在宿主机部署目录执行脚本即可完成自动备份、滚动更新与健康检查。
                 </p>
               </div>
             </div>
@@ -962,9 +972,11 @@ export function SettingsView({
         subtitle="重置后该成员在所有设备上的既有登录态都会立即失效。"
         maxWidth="max-w-md"
       >
-        <form onSubmit={handleAdminResetPassword} className="space-y-3 text-xs">
+        <form onSubmit={handleAdminResetPassword} className="space-y-3.5 text-xs">
           <div>
-            <label className="mb-1 block text-[var(--text-secondary)]">新密码（至少 8 位）</label>
+            <label className="mb-1.5 block font-medium text-[var(--text-primary)]">
+              新密码（至少 8 位）
+            </label>
             <input
               required
               minLength={8}
@@ -973,20 +985,20 @@ export function SettingsView({
               value={resetNewPwd}
               onChange={(e) => setResetNewPwd(e.target.value)}
               placeholder="输入新的临时或正式密码"
-              className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3 py-2 outline-none focus:border-indigo-500"
+              className="orbit-input h-9 w-full rounded-lg px-3"
             />
           </div>
-          <div className="flex justify-end gap-2 pt-1">
+          <div className="flex justify-end gap-2 border-t border-[var(--border-hairline)] pt-3.5">
             <button
               type="button"
               onClick={() => setResetTarget(null)}
-              className="rounded-lg border border-[var(--border-strong)] px-3 py-1.5"
+              className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3.5 py-1.5 font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
             >
               取消
             </button>
             <button
               type="submit"
-              className="rounded-lg bg-indigo-600 px-3.5 py-1.5 font-medium text-white hover:bg-indigo-500"
+              className="orbit-btn-primary rounded-lg px-4 py-1.5 font-medium"
             >
               确认重置密码
             </button>
@@ -1006,7 +1018,7 @@ export function SettingsView({
           <button
             type="button"
             onClick={() => setDeleteUserTarget(null)}
-            className="rounded-lg border border-[var(--border-strong)] px-3 py-1.5"
+            className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3.5 py-1.5 font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
           >
             取消
           </button>
@@ -1032,7 +1044,7 @@ export function SettingsView({
           <button
             type="button"
             onClick={() => setDeleteStatusTarget(null)}
-            className="rounded-lg border border-[var(--border-strong)] px-3 py-1.5"
+            className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3.5 py-1.5 font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
           >
             取消
           </button>

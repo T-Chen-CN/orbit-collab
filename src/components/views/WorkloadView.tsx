@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { AlertTriangle, CalendarRange, ChevronLeft, ChevronRight, Users } from "lucide-react";
+import { AlertTriangle, ArrowRight, CalendarRange, ChevronLeft, ChevronRight } from "lucide-react";
 import { Avatar } from "@/components/ui/primitives";
 import { apiFetch } from "@/lib/api-client";
 import { addDays, cn, diffDays, formatIsoDate, startOfUtcDay } from "@/lib/utils";
@@ -13,7 +13,7 @@ export interface WorkloadNavTarget {
   nonce: number;
 }
 
-const LEFT_MEMBER_W = 224;
+const LEFT_MEMBER_W = 232;
 const DAY_COL_W = 54;
 const LANE_HEIGHT = 28;
 
@@ -38,10 +38,6 @@ interface PointerDragPreview {
   clientY: number;
 }
 
-/**
- * Greedy interval packing: filters to tasks visible inside [rangeStart, rangeEnd]
- * and packs non-overlapping tasks onto the same horizontal lane to eliminate empty gaps.
- */
 function packVisibleTasks(
   tasks: WorkloadTask[],
   rangeStart: string,
@@ -113,7 +109,7 @@ export function WorkloadView({
   const [startDate, setStartDate] = useState(
     () => navTarget?.startDate ?? formatIsoDate(addDays(new Date(), -2))
   );
-  const [daysCount, setDaysCount] = useState(21);
+  const [daysCount, setDaysCount] = useState(14);
   const [scopeAllProjects, setScopeAllProjects] = useState(true);
   const [data, setData] = useState<WorkloadResponse | null>(null);
   const [loading, setLoading] = useState(false);
@@ -334,107 +330,122 @@ export function WorkloadView({
 
   return (
     <div className="flex h-full flex-col">
-      {/* Toolbar */}
-      <div className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-5 py-2.5">
-        <div className="flex items-center gap-3">
-          <h1 className="flex items-center gap-2 text-sm font-semibold text-[var(--text-primary)]">
-            <Users className="h-4 w-4 text-indigo-500 dark:text-indigo-400" />
-            成员 × 日历排期与负载矩阵
-          </h1>
-          <div className="hidden items-center gap-2.5 text-[11px] lg:flex">
-            <span className="inline-flex items-center gap-1 text-emerald-700 dark:text-emerald-400">
-              <span className="h-2.5 w-2.5 rounded-xs bg-emerald-500/25 ring-1 ring-emerald-500/60" />
-              正常
-            </span>
-            <span className="inline-flex items-center gap-1 text-amber-700 dark:text-amber-400">
-              <span className="h-2.5 w-2.5 rounded-xs bg-amber-500/25 ring-1 ring-amber-500/60" />
-              饱和
-            </span>
-            <span className="inline-flex items-center gap-1 text-rose-700 dark:text-rose-400">
-              <span className="h-2.5 w-2.5 rounded-xs bg-rose-500/30 ring-1 ring-rose-500/70" />
-              超载 (&gt;106%)
-            </span>
-          </div>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="inline-flex rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-sidebar)] p-0.5 text-xs">
+      {/* Slim Unified Toolbar */}
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2.5 border-b border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-5 py-2">
+        <div className="flex flex-wrap items-center gap-3">
+          <div className="inline-flex rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-subtle)] p-0.5 text-xs">
             <button
+              type="button"
               onClick={() => setScopeAllProjects(true)}
               className={cn(
-                "rounded-md px-2.5 py-1",
+                "rounded-md px-2.5 py-1 transition-all",
                 scopeAllProjects
                   ? "bg-[var(--bg-surface)] font-medium text-[var(--text-primary)] shadow-xs"
-                  : "text-[var(--text-muted)]"
+                  : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
               )}
             >
-              跨全部项目真实负载
+              全项目负载
             </button>
             <button
+              type="button"
               onClick={() => setScopeAllProjects(false)}
               className={cn(
-                "rounded-md px-2.5 py-1",
+                "rounded-md px-2.5 py-1 transition-all",
                 !scopeAllProjects
                   ? "bg-[var(--bg-surface)] font-medium text-[var(--text-primary)] shadow-xs"
-                  : "text-[var(--text-muted)]"
+                  : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
               )}
             >
               仅当前项目
             </button>
           </div>
 
-          <div className="inline-flex items-center rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-xs">
+          <div className="hidden items-center gap-3 text-[11px] text-[var(--text-muted)] lg:flex">
+            <span className="inline-flex items-center gap-1.5">
+              <span className="h-2 w-2 rounded-xs bg-emerald-500/45" />
+              正常
+            </span>
+            <span className="inline-flex items-center gap-1.5">
+              <span className="h-2 w-2 rounded-xs bg-amber-500/60" />
+              饱和
+            </span>
+            <span className="inline-flex items-center gap-1.5">
+              <span className="h-2 w-2 rounded-xs bg-rose-500/75" />
+              超载
+            </span>
+            {scopeAllProjects && (
+              <span className="inline-flex items-center gap-1.5 border-l border-[var(--border-hairline)] pl-3">
+                <span className="h-2 w-3 rounded-[2px] border border-dashed border-[var(--border-strong)]" />
+                其他项目
+              </span>
+            )}
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="inline-flex h-7 items-center rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-xs shadow-xs">
             <button
+              type="button"
               onClick={() => setStartDate(formatIsoDate(addDays(startDate, -7)))}
               title="往前一周"
-              className="p-1.5 text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+              className="px-1.5 text-[var(--text-muted)] hover:text-[var(--text-primary)]"
             >
               <ChevronLeft className="h-3.5 w-3.5" />
             </button>
             <button
+              type="button"
               onClick={() => setStartDate(formatIsoDate(addDays(new Date(), -2)))}
-              className="border-x border-[var(--border-hairline)] px-2.5 py-1 text-xs text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+              className="border-x border-[var(--border-hairline)] px-2.5 py-0.5 text-xs text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
             >
               今天
             </button>
             <button
+              type="button"
               onClick={() => setStartDate(formatIsoDate(addDays(startDate, 7)))}
               title="往后一周"
-              className="p-1.5 text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+              className="px-1.5 text-[var(--text-muted)] hover:text-[var(--text-primary)]"
             >
               <ChevronRight className="h-3.5 w-3.5" />
             </button>
           </div>
 
-          <select
-            value={daysCount}
-            onChange={(e) => setDaysCount(Number(e.target.value))}
-            className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2 py-1 text-xs outline-none"
-          >
-            <option value={14}>14 天</option>
-            <option value={21}>21 天</option>
-            <option value={30}>30 天</option>
-          </select>
+          <div className="inline-flex rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-subtle)] p-0.5 text-xs">
+            {[14, 21, 30].map((n) => (
+              <button
+                key={n}
+                type="button"
+                onClick={() => setDaysCount(n)}
+                className={cn(
+                  "rounded-md px-2 py-0.5 font-mono-code text-[11px] tabular-nums transition-all",
+                  daysCount === n
+                    ? "bg-[var(--bg-surface)] font-medium text-[var(--text-primary)] shadow-xs"
+                    : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                )}
+              >
+                {n}天
+              </button>
+            ))}
+          </div>
         </div>
       </div>
 
-      {/* Direct overflow-auto scroll container so sticky left & top work 100% natively */}
-      <div className="min-h-0 flex-1 overflow-auto bg-[var(--bg-canvas)]">
+      {/* Scrollable Matrix */}
+      <div className="isolate min-h-0 flex-1 overflow-auto bg-[var(--bg-canvas)]">
         {loading && !data ? (
           <div className="py-16 text-center text-xs text-[var(--text-muted)]">
             正在计算团队成员日负载热力图...
           </div>
         ) : data ? (
           <div style={{ width: LEFT_MEMBER_W + timelineW }} className="relative">
-            {/* Sticky Header Row (z-30) */}
-            <div className="sticky top-0 z-30 flex border-b border-[var(--border-strong)] bg-[var(--bg-sidebar)]">
+            {/* Sticky Header Row */}
+            <div className="sticky top-0 z-30 flex border-b border-[var(--border-hairline)] bg-[var(--bg-sidebar)]">
               <div
                 style={{ width: LEFT_MEMBER_W }}
-                className="sticky left-0 z-40 flex shrink-0 items-center justify-between border-r border-[var(--border-strong)] bg-[var(--bg-sidebar)] px-4 py-2.5 text-xs font-semibold text-[var(--text-secondary)]"
+                className="sticky left-0 z-40 flex shrink-0 items-center justify-between border-r border-[var(--border-hairline)] bg-[var(--bg-sidebar)] px-4 py-2 text-[11px] font-semibold text-[var(--text-secondary)]"
               >
                 <span>研发成员</span>
                 <span className="text-[10px] font-normal text-[var(--text-muted)]">
-                  拖至成员卡原地改派
+                  拖至成员卡改派
                 </span>
               </div>
               <div className="flex">
@@ -448,13 +459,18 @@ export function WorkloadView({
                       key={d}
                       style={{ width: DAY_COL_W }}
                       className={cn(
-                        "shrink-0 border-r border-[var(--border-hairline)] py-1.5 text-center font-mono-code tabular-nums",
-                        isWeekend && "bg-[var(--bg-subtle)]/70",
-                        d === todayIso && "bg-indigo-500/18 text-indigo-700 dark:text-indigo-300"
+                        "shrink-0 border-r border-[var(--border-hairline)]/60 py-1.5 text-center font-mono-code tabular-nums",
+                        isWeekend && "bg-[var(--weekend-bg)]",
+                        d === todayIso && "bg-[var(--accent-soft)] text-[var(--accent)]"
                       )}
                     >
                       <div className="text-[10px] text-[var(--text-muted)]">周{weekday}</div>
-                      <div className="text-[11px] font-medium text-[var(--text-primary)]">
+                      <div
+                        className={cn(
+                          "text-[11px] font-medium",
+                          d === todayIso ? "text-[var(--accent)]" : "text-[var(--text-primary)]"
+                        )}
+                      >
                         {d.slice(5)}
                       </div>
                     </div>
@@ -477,6 +493,14 @@ export function WorkloadView({
               );
               const barsHeight = Math.max(40, laneCount * LANE_HEIGHT + 12);
 
+              // Find nearest out-of-window scheduled task when current window has no bars
+              const nextScheduledTask =
+                bars.length === 0
+                  ? row.tasks
+                      .filter((t) => Boolean(t.startDateStr))
+                      .sort((a, b) => (a.startDateStr ?? "").localeCompare(b.startDateStr ?? ""))[0] ?? null
+                  : null;
+
               return (
                 <div
                   key={row.user.id}
@@ -486,46 +510,48 @@ export function WorkloadView({
                   data-workload-user-id={row.user.id}
                   className={cn(
                     "flex border-b border-[var(--border-hairline)] transition-colors",
-                    isDropHighlight && "bg-indigo-500/10 ring-1 ring-inset ring-indigo-500/70",
-                    isFocusedHighlight && "bg-indigo-500/12 ring-2 ring-inset ring-indigo-500"
+                    isDropHighlight && "bg-[var(--accent-soft)] ring-1 ring-inset ring-[var(--accent)]",
+                    isFocusedHighlight && "bg-[var(--accent-soft)] ring-2 ring-inset ring-[var(--accent)]"
                   )}
                 >
-                  {/* Sticky Member Info Card (dropping here keeps original dates intact!) */}
+                  {/* Sticky Member Info Card */}
                   <div
                     style={{ width: LEFT_MEMBER_W }}
                     data-workload-user-id={row.user.id}
                     data-workload-member-card="true"
                     className={cn(
-                      "sticky left-0 z-20 flex shrink-0 flex-col justify-between border-r border-[var(--border-strong)] p-3 transition-colors",
+                      "sticky left-0 z-20 flex shrink-0 flex-col justify-between border-r border-[var(--border-hairline)] p-3 transition-colors",
                       isDropHighlight || isFocusedHighlight
-                        ? "bg-indigo-500/15"
+                        ? "bg-[var(--accent-soft)]"
                         : "bg-[var(--bg-surface)]"
                     )}
                   >
                     <div className="flex items-center gap-2.5">
                       <Avatar name={row.user.name} color={row.user.avatarColor} size="md" />
-                      <div className="min-w-0">
-                        <div className="truncate text-xs font-semibold text-[var(--text-primary)]">
-                          {row.user.name}
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center justify-between gap-1">
+                          <span className="truncate text-xs font-semibold text-[var(--text-primary)]">
+                            {row.user.name}
+                          </span>
+                          <span className="shrink-0 font-mono-code text-[10px] text-[var(--text-muted)]">
+                            {row.user.dailyCapacityHours}h/d
+                          </span>
                         </div>
                         <div className="truncate text-[11px] text-[var(--text-muted)]">
-                          {row.user.title} · {row.user.dailyCapacityHours}h/天
+                          {row.user.title}
                         </div>
                       </div>
                     </div>
 
                     <div className="mt-2.5 flex flex-wrap items-center justify-between gap-1.5 text-[11px] tabular-nums">
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="rounded bg-[var(--bg-subtle)] px-1.5 py-0.5 text-[var(--text-secondary)]">
-                          {row.activeTaskCount} 项进行中
-                        </span>
-                        <span className="rounded bg-[var(--bg-subtle)] px-1.5 py-0.5 text-[var(--text-secondary)]">
-                          {row.totalEstimatedHours}h
+                      <div className="flex flex-wrap items-center gap-1.5 text-[var(--text-secondary)]">
+                        <span className="font-mono-code text-[10.5px]">
+                          {row.activeTaskCount} 项 · {row.totalEstimatedHours}h
                         </span>
                         {row.overloadedDays > 0 && (
-                          <span className="inline-flex items-center gap-0.5 rounded border border-rose-500/35 bg-rose-500/15 px-1.5 py-0.5 font-medium text-rose-700 dark:text-rose-300">
-                            <AlertTriangle className="h-3 w-3" />
-                            超载 {row.overloadedDays} 天
+                          <span className="inline-flex items-center gap-0.5 rounded-md bg-rose-500/10 px-1.5 py-0.5 text-[10px] font-medium text-rose-600 dark:text-rose-400">
+                            <AlertTriangle className="h-2.5 w-2.5" />
+                            超载 {row.overloadedDays}d
                           </span>
                         )}
                       </div>
@@ -536,11 +562,11 @@ export function WorkloadView({
                             e.stopPropagation();
                             onOpenGanttForMember(row.user.id);
                           }}
-                          title={`前往「甘特排期（按人员）」查看并拖拽调整 ${row.user.name} 的排期与依赖链`}
-                          className="inline-flex items-center gap-1 rounded border border-[var(--border-strong)] bg-[var(--bg-subtle)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--text-secondary)] transition-colors hover:border-indigo-500/60 hover:bg-indigo-500/10 hover:text-indigo-600 dark:hover:text-indigo-300"
+                          title={`前往「甘特排期（按人员）」查看 ${row.user.name} 的排期与依赖链`}
+                          className="inline-flex items-center gap-1 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
                         >
-                          <CalendarRange className="h-3 w-3" />
-                          甘特排期
+                          <CalendarRange className="h-2.5 w-2.5" />
+                          甘特
                         </button>
                       )}
                     </div>
@@ -548,25 +574,29 @@ export function WorkloadView({
 
                   {/* Right Heatmap Strip + Compact Packed Task Bars */}
                   <div className="flex flex-col" data-workload-user-id={row.user.id}>
-                    {/* Heatmap Strip */}
+                    {/* Restrained Heatmap Strip */}
                     <div className="flex border-b border-[var(--border-hairline)]/60">
                       {data.days.map((d) => {
                         const cell = row.dailyLoad[d];
+                        const dow = startOfUtcDay(d).getUTCDay();
+                        const isWeekend = dow === 0 || dow === 6;
                         const levelClass =
                           cell.level === "overloaded"
-                            ? "bg-rose-500/20 text-rose-700 dark:bg-rose-500/25 dark:text-rose-300 font-semibold"
+                            ? "bg-rose-500/15 text-rose-700 dark:bg-rose-500/20 dark:text-rose-300 font-semibold"
                             : cell.level === "saturated"
-                              ? "bg-amber-500/20 text-amber-800 dark:text-amber-300 font-medium"
+                              ? "bg-amber-500/14 text-amber-800 dark:bg-amber-500/18 dark:text-amber-300 font-medium"
                               : cell.level === "normal"
-                                ? "bg-emerald-500/15 text-emerald-800 dark:text-emerald-300"
-                                : "text-[var(--text-muted)]/40";
+                                ? "bg-emerald-500/10 text-emerald-800 dark:bg-emerald-500/12 dark:text-emerald-300"
+                                : isWeekend
+                                  ? "bg-[var(--weekend-bg)] text-[var(--text-muted)]/35"
+                                  : "text-[var(--text-muted)]/35";
                         return (
                           <div
                             key={d}
                             style={{ width: DAY_COL_W }}
                             title={`${row.user.name} · ${d}：预计投入 ${cell.hours}h（${cell.taskCount} 项任务）`}
                             className={cn(
-                              "flex h-7 shrink-0 items-center justify-center border-r border-[var(--border-hairline)]/60 font-mono-code text-[10px] tabular-nums",
+                              "flex h-7 shrink-0 items-center justify-center border-r border-[var(--border-hairline)]/50 font-mono-code text-[10px] tabular-nums",
                               levelClass
                             )}
                           >
@@ -582,7 +612,7 @@ export function WorkloadView({
                       className="relative"
                       data-workload-user-id={row.user.id}
                     >
-                      {/* Background day grid cells */}
+                      {/* Background day grid cells with weekend shading */}
                       <div className="pointer-events-none absolute inset-0 flex">
                         {data.days.map((d) => {
                           const dow = startOfUtcDay(d).getUTCDay();
@@ -593,13 +623,34 @@ export function WorkloadView({
                               style={{ width: DAY_COL_W }}
                               className={cn(
                                 "h-full shrink-0 border-r border-[var(--border-hairline)]/40",
-                                isWeekend && "bg-[var(--bg-subtle)]/35",
-                                d === todayIso && "bg-indigo-500/[0.06]"
+                                isWeekend && "bg-[var(--weekend-bg)]",
+                                d === todayIso && "bg-[var(--accent-soft)]/45"
                               )}
                             />
                           );
                         })}
                       </div>
+
+                      {bars.length === 0 && nextScheduledTask?.startDateStr && (
+                        <div className="relative z-10 flex h-full items-center px-3">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setStartDate(
+                                formatIsoDate(addDays(nextScheduledTask.startDateStr!, -2))
+                              )
+                            }
+                            className="inline-flex items-center gap-1.5 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2 py-1 text-[11px] text-[var(--text-secondary)] shadow-xs transition-colors hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+                          >
+                            <span>当前时间窗口无排期</span>
+                            <span className="text-[var(--text-muted)]">·</span>
+                            <span className="font-mono-code text-[var(--accent)]">
+                              定位至 {nextScheduledTask.key} ({nextScheduledTask.startDateStr})
+                            </span>
+                            <ArrowRight className="h-3 w-3 text-[var(--accent)]" />
+                          </button>
+                        </div>
+                      )}
 
                       {bars.map((item) => {
                         const t = item.task;
@@ -609,27 +660,40 @@ export function WorkloadView({
                           (item.clampedEnd - item.clampedStart + 1) * DAY_COL_W - 4
                         );
                         const isBeingDragged = dragPreview?.taskId === t.id;
+                        const isCrossProject = t.projectId !== projectId;
 
                         return (
                           <div
                             key={t.id}
                             onPointerDown={(e) => beginBarPointerDrag(e, t, row.user.id)}
                             style={{ left, width, top: item.lane * LANE_HEIGHT + 6, height: 22 }}
-                            title={`${t.key} ${t.title}（日均 ${t.dailyHours}h · ${t.startDateStr} ~ ${t.dueDateStr}）· 单击看详情 / 拖动改派或调排期`}
+                            title={`${t.key} ${t.title}（日均 ${t.dailyHours}h · ${t.startDateStr} ~ ${t.dueDateStr}${isCrossProject ? " · 其他项目" : ""}）· 单击看详情 / 拖动改派或调排期`}
                             className={cn(
-                              "absolute z-10 flex select-none items-center justify-between gap-1 rounded border px-2 text-[11px] font-medium shadow-xs transition-opacity",
+                              "absolute z-10 flex select-none items-center justify-between gap-1 overflow-hidden rounded-md border px-2 text-[11px] font-medium shadow-xs transition-opacity",
                               canWrite ? "cursor-grab active:cursor-grabbing" : "cursor-pointer",
                               t.isBlocked
-                                ? "border-rose-500/80 bg-rose-500/15 text-rose-800 dark:bg-rose-500/25 dark:text-rose-200"
-                                : "border-indigo-500/60 bg-indigo-500/15 text-indigo-950 hover:bg-indigo-500/25 dark:bg-indigo-500/25 dark:text-indigo-100",
-                              isBeingDragged && "opacity-35 ring-2 ring-indigo-500"
+                                ? "border-rose-500/50 bg-[var(--bg-surface)] pl-2.5 text-[var(--text-primary)]"
+                                : isCrossProject
+                                  ? "border-dashed border-[var(--border-strong)] bg-[var(--bg-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                                  : "border-[var(--accent-border)] bg-[var(--bg-surface)] pl-2.5 text-[var(--text-primary)] hover:border-[var(--accent)]",
+                              isBeingDragged && "opacity-35 ring-2 ring-[var(--accent)]"
                             )}
                           >
+                            {(t.isBlocked || !isCrossProject) && (
+                              <span
+                                className={cn(
+                                  "absolute inset-y-0 left-0 w-[3px]",
+                                  t.isBlocked ? "bg-rose-500" : "bg-[var(--accent)]"
+                                )}
+                              />
+                            )}
                             <span className="truncate">
-                              <span className="font-mono-code text-[10px] opacity-80">{t.key}</span>{" "}
+                              <span className="font-mono-code text-[10px] text-[var(--text-muted)]">
+                                {t.key}
+                              </span>{" "}
                               {t.title}
                             </span>
-                            <span className="shrink-0 font-mono-code text-[10px] opacity-80">
+                            <span className="shrink-0 font-mono-code text-[10px] text-[var(--text-muted)]">
                               {t.dailyHours}h/d
                             </span>
                           </div>
@@ -644,24 +708,24 @@ export function WorkloadView({
         ) : null}
       </div>
 
-      {/* Smooth Floating Pointer Drag Ghost */}
+      {/* Floating Pointer Drag Ghost */}
       {dragPreview && (
         <div
           style={{
             left: dragPreview.clientX + 14,
             top: dragPreview.clientY + 12,
           }}
-          className="pointer-events-none fixed z-50 flex items-center gap-2 rounded-lg border border-indigo-500 bg-[var(--bg-surface)] px-3 py-1.5 text-xs font-medium text-[var(--text-primary)] shadow-2xl"
+          className="orbit-popover pointer-events-none fixed z-50 flex items-center gap-2 rounded-lg border border-[var(--accent-border)] px-3 py-1.5 text-xs font-medium text-[var(--text-primary)]"
         >
-          <span className="font-mono-code text-[11px] text-indigo-500">{dragPreview.key}</span>
+          <span className="font-mono-code text-[11px] text-[var(--accent)]">{dragPreview.key}</span>
           <span className="max-w-[160px] truncate">{dragPreview.title}</span>
           {dragPreview.targetUserId !== dragPreview.fromUserId && targetUserName && (
-            <span className="rounded bg-indigo-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-indigo-600 dark:text-indigo-300">
+            <span className="rounded bg-[var(--accent-soft)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--accent)]">
               → {targetUserName}
             </span>
           )}
           {dragPreview.deltaDays !== 0 && (
-            <span className="rounded bg-amber-500/20 px-1.5 py-0.5 font-mono-code text-[10px] font-semibold text-amber-700 dark:text-amber-300">
+            <span className="rounded bg-amber-500/15 px-1.5 py-0.5 font-mono-code text-[10px] font-semibold text-amber-700 dark:text-amber-300">
               {dragPreview.deltaDays > 0 ? `+${dragPreview.deltaDays}` : dragPreview.deltaDays} 天
             </span>
           )}

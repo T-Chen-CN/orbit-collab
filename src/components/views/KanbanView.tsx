@@ -14,10 +14,9 @@ import {
 } from "@dnd-kit/core";
 import { SortableContext, useSortable, verticalListSortingStrategy } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
-import { AlertOctagon, Calendar, CheckSquare, Plus, Search } from "lucide-react";
+import { AlertOctagon, Calendar, CheckSquare, Plus, Search, SlidersHorizontal } from "lucide-react";
 import {
   Avatar,
-  BlockerBadge,
   Modal,
   PriorityBadge,
   RoleTagBadge,
@@ -57,58 +56,70 @@ function KanbanCard({
       {...listeners}
       onClick={onClick}
       className={cn(
-        "group cursor-pointer rounded-lg border bg-[var(--bg-surface)] p-3 transition-all hover:border-[var(--border-strong)]",
-        task.isBlocked
-          ? "border-rose-500/40 bg-rose-500/[0.04]"
-          : "border-[var(--border-hairline)]",
-        isDragging && "opacity-40 shadow-xl ring-2 ring-indigo-500/40"
+        "orbit-card group relative cursor-pointer overflow-hidden rounded-lg px-3 py-2.5 transition-all hover:border-[var(--border-strong)]",
+        isDragging && "opacity-40 ring-2 ring-[var(--accent)]"
       )}
     >
-      {/* Top row: key + priority + blocker */}
+      {/* Left 2.5px semantic bar ONLY when blocked — zero garish full red boxes */}
+      {task.isBlocked && (
+        <span className="absolute inset-y-0 left-0 w-[2.5px] bg-rose-500" />
+      )}
+
+      {/* Layer 1: Key + subtle markers + compact priority */}
       <div className="flex items-center justify-between gap-2">
-        <div className="flex items-center gap-1.5">
-          <span className="font-mono-code text-[11px] text-[var(--text-muted)]">{task.key}</span>
+        <div className="flex min-w-0 items-center gap-1.5">
+          <span className="font-mono-code text-[11px] font-medium text-[var(--text-muted)]">
+            {task.key}
+          </span>
           {task.parentId && (
-            <span className="rounded bg-[var(--bg-subtle)] px-1 py-0.5 text-[10px] text-[var(--text-muted)]">
+            <span className="rounded bg-[var(--bg-subtle)] px-1 py-0.5 text-[10px] leading-none text-[var(--text-muted)]">
               子任务
             </span>
           )}
-          {task.isBlocked && <BlockerBadge reason={task.blockReason} />}
+          {task.isBlocked && (
+            <span className="inline-flex items-center gap-0.5 text-[10.5px] font-medium text-rose-600 dark:text-rose-400">
+              <AlertOctagon className="h-3 w-3" />
+              阻塞
+            </span>
+          )}
         </div>
         <PriorityBadge priority={task.priority} compact />
       </div>
 
-      {/* Title */}
+      {/* Layer 2: Crisp Title */}
       <div className="mt-1.5 text-[13px] font-medium leading-snug text-[var(--text-primary)]">
         {task.title}
       </div>
 
-      {/* Blocker inline reason */}
+      {/* Single-line subtle blocker reason */}
       {task.isBlocked && task.blockReason && (
-        <div className="mt-1.5 line-clamp-2 rounded border border-rose-500/25 bg-rose-500/10 px-2 py-1 text-[11px] text-rose-700 dark:text-rose-300">
+        <div className="mt-1.5 truncate text-[11px] text-[var(--text-secondary)]" title={task.blockReason}>
+          <span className="text-rose-500">卡点：</span>
           {task.blockReason}
         </div>
       )}
 
-      {/* Tags */}
-      <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
-        {moduleName && (
-          <span className="inline-flex items-center gap-1 rounded bg-[var(--bg-subtle)] px-1.5 py-0.5 text-[10px] text-[var(--text-secondary)]">
-            <span
-              className="h-1.5 w-1.5 rounded-full"
-              style={{ backgroundColor: moduleColor || "#6366f1" }}
-            />
-            {moduleName}
-          </span>
-        )}
-        <RoleTagBadge tag={task.roleTag} />
-      </div>
+      {/* Tags row (only when module or roleTag exists) */}
+      {(moduleName || task.roleTag) && (
+        <div className="mt-2 flex flex-wrap items-center gap-1.5">
+          {moduleName && (
+            <span className="inline-flex max-w-[130px] items-center gap-1 truncate text-[11px] text-[var(--text-secondary)]">
+              <span
+                className="h-1.5 w-1.5 shrink-0 rounded-full"
+                style={{ backgroundColor: moduleColor || "#71717a" }}
+              />
+              <span className="truncate">{moduleName}</span>
+            </span>
+          )}
+          <RoleTagBadge tag={task.roleTag} />
+        </div>
+      )}
 
-      {/* Footer: subtasks / due / assignee */}
-      <div className="mt-2.5 flex items-center justify-between border-t border-[var(--border-hairline)] pt-2 text-[11px] text-[var(--text-muted)]">
-        <div className="flex items-center gap-2 tabular-nums">
+      {/* Layer 3: Compact single-line metadata footer */}
+      <div className="mt-2.5 flex items-center justify-between gap-2 border-t border-[var(--border-hairline)] pt-2 text-[11px] text-[var(--text-muted)]">
+        <div className="flex min-w-0 items-center gap-2 whitespace-nowrap tabular-nums">
           {task.subtaskCount > 0 && (
-            <span className="inline-flex items-center gap-1">
+            <span className="inline-flex items-center gap-0.5 font-mono-code">
               <CheckSquare className="h-3 w-3" />
               {task.progress.completed}/{task.progress.total}
             </span>
@@ -116,15 +127,17 @@ function KanbanCard({
           {task.dueDate && (
             <span
               className={cn(
-                "inline-flex items-center gap-1 font-mono-code",
-                task.isOverdue && "font-medium text-amber-500"
+                "inline-flex items-center gap-0.5 font-mono-code",
+                task.isOverdue && "font-medium text-amber-600 dark:text-amber-400"
               )}
             >
               <Calendar className="h-3 w-3" />
               {task.dueDate.slice(5)}
             </span>
           )}
-          {task.estimatedHours ? <span>{task.estimatedHours}h</span> : null}
+          {task.estimatedHours ? (
+            <span className="font-mono-code">{task.estimatedHours}h</span>
+          ) : null}
         </div>
         {task.assignee && (
           <Avatar name={task.assignee.name} color={task.assignee.avatarColor} size="xs" />
@@ -168,24 +181,29 @@ function KanbanColumn({
     <div
       ref={setNodeRef}
       className={cn(
-        "flex h-full w-[292px] shrink-0 flex-col rounded-xl border bg-[var(--bg-sidebar)] transition-colors",
-        isOver ? "border-indigo-500/60 bg-indigo-500/[0.04]" : "border-[var(--border-hairline)]"
+        "flex h-full w-[268px] shrink-0 flex-col rounded-xl transition-colors",
+        isOver
+          ? "bg-[var(--accent-soft)] ring-1 ring-inset ring-[var(--accent-border)]"
+          : "bg-[var(--bg-sidebar)]/70"
       )}
     >
-      {/* Column Header */}
-      <div className="flex items-center justify-between border-b border-[var(--border-hairline)] px-3 py-2.5">
+      {/* Borderless Minimal Column Header */}
+      <div className="flex items-center justify-between px-3 py-2.5">
         <div className="flex items-center gap-2">
           <span className="h-2 w-2 rounded-full" style={{ backgroundColor: status.color }} />
-          <span className="text-xs font-semibold text-[var(--text-primary)]">{status.name}</span>
-          <span className="rounded-full bg-[var(--bg-subtle)] px-1.5 py-0.5 font-mono-code text-[10px] tabular-nums text-[var(--text-secondary)]">
+          <span className="text-[12.5px] font-semibold text-[var(--text-primary)]">
+            {status.name}
+          </span>
+          <span className="font-mono-code text-[11px] tabular-nums text-[var(--text-muted)]">
             {tasks.length}
           </span>
         </div>
         {canWrite && (
           <button
+            type="button"
             onClick={() => setAdding(true)}
             title="在该列快速创建任务"
-            className="rounded p-1 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+            className="rounded-md p-1 text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
           >
             <Plus className="h-3.5 w-3.5" />
           </button>
@@ -193,7 +211,7 @@ function KanbanColumn({
       </div>
 
       {/* Cards List */}
-      <div className="flex-1 space-y-2 overflow-y-auto p-2.5">
+      <div className="flex-1 space-y-2 overflow-y-auto px-2 pb-2.5">
         <SortableContext items={tasks.map((t) => t.id)} strategy={verticalListSortingStrategy}>
           {tasks.map((t) => {
             const mod = t.moduleId ? modulesMap.get(t.moduleId) : undefined;
@@ -213,7 +231,7 @@ function KanbanColumn({
         {adding && (
           <form
             onSubmit={submit}
-            className="rounded-lg border border-indigo-500/50 bg-[var(--bg-surface)] p-2.5"
+            className="orbit-card rounded-lg border-[var(--accent-border)] p-2.5"
           >
             <input
               autoFocus
@@ -222,7 +240,7 @@ function KanbanColumn({
               placeholder="输入任务标题，回车创建..."
               className="w-full bg-transparent text-xs text-[var(--text-primary)] outline-none placeholder:text-[var(--text-muted)]"
             />
-            <div className="mt-2 flex items-center justify-between gap-2">
+            <div className="mt-2.5 flex items-center justify-between gap-2 border-t border-[var(--border-hairline)] pt-2">
               <label className="inline-flex items-center gap-1 text-[11px] text-[var(--text-muted)]">
                 <span>预估</span>
                 <input
@@ -233,11 +251,11 @@ function KanbanColumn({
                   step="0.5"
                   value={draftHours}
                   onChange={(e) => setDraftHours(e.target.value)}
-                  className="w-14 rounded border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-1.5 py-0.5 font-mono-code text-[11px] text-[var(--text-primary)] outline-none focus:border-indigo-500"
+                  className="orbit-input w-14 rounded px-1.5 py-0.5 font-mono-code text-[11px]"
                 />
                 <span>h</span>
               </label>
-              <div className="flex gap-1.5">
+              <div className="flex gap-1">
                 <button
                   type="button"
                   onClick={() => {
@@ -245,13 +263,13 @@ function KanbanColumn({
                     setDraftTitle("");
                     setDraftHours("8");
                   }}
-                  className="rounded px-2 py-1 text-[11px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)]"
+                  className="rounded-md px-2 py-1 text-[11px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                 >
                   取消
                 </button>
                 <button
                   type="submit"
-                  className="rounded bg-indigo-600 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-indigo-500"
+                  className="orbit-btn-primary rounded-md px-2.5 py-1 text-[11px] font-medium"
                 >
                   添加
                 </button>
@@ -298,7 +316,7 @@ export function KanbanView({
   const [colCat, setColCat] = useState<"BACKLOG" | "TODO" | "IN_PROGRESS" | "REVIEW" | "DONE">(
     "IN_PROGRESS"
   );
-  const [colColor, setColColor] = useState("#6366f1");
+  const [colColor, setColColor] = useState("#2563eb");
 
   const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 5 } }));
 
@@ -392,7 +410,6 @@ export function KanbanView({
 
     const optimisticSortOrder = generateRankBetween(prevSortOrder, nextSortOrder);
 
-    // Optimistic update for BOTH column and intra-column position (no snap-back flicker)
     setOptimisticMoves((prev) => ({
       ...prev,
       [draggedId]: { statusId: targetStatusId, sortOrder: optimisticSortOrder },
@@ -455,7 +472,7 @@ export function KanbanView({
 
   return (
     <div className="flex h-full flex-col">
-      {/* Compact Filter Toolbar */}
+      {/* Slim Unified Filter Bar */}
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-5 py-2.5">
         <div className="flex flex-wrap items-center gap-2">
           <div className="relative">
@@ -463,15 +480,15 @@ export function KanbanView({
             <input
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder="搜索编号或标题..."
-              className="w-44 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] py-1.5 pl-8 pr-2.5 text-xs outline-none focus:border-indigo-500"
+              placeholder="筛选看板..."
+              className="orbit-input h-8 w-40 rounded-lg pl-8 pr-2.5 text-xs"
             />
           </div>
 
           <select
             value={filterModule}
             onChange={(e) => setFilterModule(e.target.value)}
-            className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-xs outline-none focus:border-indigo-500"
+            className="orbit-input h-8 rounded-lg px-2.5 text-xs"
           >
             <option value="">全部模块</option>
             {modules.map((m) => (
@@ -484,7 +501,7 @@ export function KanbanView({
           <select
             value={filterAssignee}
             onChange={(e) => setFilterAssignee(e.target.value)}
-            className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-xs outline-none focus:border-indigo-500"
+            className="orbit-input h-8 rounded-lg px-2.5 text-xs"
           >
             <option value="">全部成员</option>
             {users.map((u) => (
@@ -495,42 +512,53 @@ export function KanbanView({
           </select>
 
           <button
+            type="button"
             onClick={() => setOnlyBlocked((v) => !v)}
             className={cn(
-              "inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs transition-colors",
+              "inline-flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition-colors",
               onlyBlocked
-                ? "border-rose-500/40 bg-rose-500/15 text-rose-400"
-                : "border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                ? "border-rose-500/30 bg-rose-500/10 text-rose-600 dark:text-rose-400"
+                : "border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
             )}
           >
             <AlertOctagon className="h-3.5 w-3.5" />
-            仅看阻塞
+            <span>仅看阻塞</span>
           </button>
 
-          <label className="ml-1 inline-flex cursor-pointer items-center gap-1.5 text-xs text-[var(--text-secondary)]">
-            <input
-              type="checkbox"
-              checked={showSubtasks}
-              onChange={(e) => setShowSubtasks(e.target.checked)}
-              className="rounded accent-indigo-500"
-            />
-            显示子任务
-          </label>
+          <button
+            type="button"
+            onClick={() => setShowSubtasks((v) => !v)}
+            className={cn(
+              "inline-flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition-colors",
+              showSubtasks
+                ? "border-[var(--border-strong)] bg-[var(--bg-subtle)] text-[var(--text-primary)]"
+                : "border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+            )}
+          >
+            <SlidersHorizontal className="h-3 w-3" />
+            <span>子任务</span>
+          </button>
         </div>
 
-        {isAdmin && (
-          <button
-            onClick={() => setNewColOpen(true)}
-            className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
-          >
-            <Plus className="h-3.5 w-3.5" />
-            自定义状态列
-          </button>
-        )}
+        <div className="flex items-center gap-2">
+          <span className="font-mono-code text-[11px] tabular-nums text-[var(--text-muted)]">
+            {filteredTasks.length} 项任务
+          </span>
+          {isAdmin && (
+            <button
+              type="button"
+              onClick={() => setNewColOpen(true)}
+              className="inline-flex h-8 items-center gap-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2.5 text-xs font-medium text-[var(--text-secondary)] shadow-xs transition-colors hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              <span>新增列</span>
+            </button>
+          )}
+        </div>
       </div>
 
       {/* Horizontal Board Canvas */}
-      <div className="flex-1 overflow-x-auto p-5">
+      <div className="flex-1 overflow-x-auto p-4">
         <DndContext
           sensors={sensors}
           collisionDetection={closestCorners}
@@ -553,7 +581,7 @@ export function KanbanView({
 
           <DragOverlay>
             {activeDragTask && (
-              <div className="w-[272px] rotate-[1.5deg] rounded-lg border border-indigo-500/60 bg-[var(--bg-surface)] p-3 shadow-2xl">
+              <div className="orbit-popover w-[256px] rotate-[1deg] rounded-lg border border-[var(--accent-border)] p-3">
                 <div className="font-mono-code text-[11px] text-[var(--text-muted)]">
                   {activeDragTask.key}
                 </div>
@@ -567,20 +595,22 @@ export function KanbanView({
       </div>
 
       <Modal open={newColOpen} onClose={() => setNewColOpen(false)} title="自定义看板状态列">
-        <form onSubmit={handleAddColumn} className="space-y-3">
+        <form onSubmit={handleAddColumn} className="space-y-3.5">
           <div>
-            <label className="mb-1 block text-xs text-[var(--text-secondary)]">状态名称</label>
+            <label className="mb-1.5 block text-xs font-medium text-[var(--text-primary)]">
+              状态名称
+            </label>
             <input
               required
               value={colName}
               onChange={(e) => setColName(e.target.value)}
               placeholder="例如：代码评审 / 灰度验证"
-              className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3 py-2 text-xs outline-none focus:border-indigo-500"
+              className="orbit-input h-9 w-full rounded-lg px-3 text-xs"
             />
           </div>
           <div className="grid grid-cols-2 gap-3">
             <div>
-              <label className="mb-1 block text-xs text-[var(--text-secondary)]">
+              <label className="mb-1.5 block text-xs font-medium text-[var(--text-primary)]">
                 状态语义归类（影响进度计算）
               </label>
               <select
@@ -590,7 +620,7 @@ export function KanbanView({
                     e.target.value as "BACKLOG" | "TODO" | "IN_PROGRESS" | "REVIEW" | "DONE"
                   )
                 }
-                className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3 py-2 text-xs outline-none"
+                className="orbit-input h-9 w-full rounded-lg px-2.5 text-xs"
               >
                 <option value="BACKLOG">待规划 (未完成)</option>
                 <option value="TODO">待开始 (未完成)</option>
@@ -600,26 +630,28 @@ export function KanbanView({
               </select>
             </div>
             <div>
-              <label className="mb-1 block text-xs text-[var(--text-secondary)]">指示点颜色</label>
+              <label className="mb-1.5 block text-xs font-medium text-[var(--text-primary)]">
+                指示点颜色
+              </label>
               <input
                 type="color"
                 value={colColor}
                 onChange={(e) => setColColor(e.target.value)}
-                className="h-9 w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-canvas)] p-1"
+                className="h-9 w-full cursor-pointer rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] p-1"
               />
             </div>
           </div>
-          <div className="flex justify-end gap-2 pt-2">
+          <div className="flex justify-end gap-2 border-t border-[var(--border-hairline)] pt-3.5">
             <button
               type="button"
               onClick={() => setNewColOpen(false)}
-              className="rounded-lg border border-[var(--border-strong)] px-3 py-1.5 text-xs"
+              className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3.5 py-1.5 text-xs font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
             >
               取消
             </button>
             <button
               type="submit"
-              className="rounded-lg bg-indigo-600 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-indigo-500"
+              className="orbit-btn-primary rounded-lg px-4 py-1.5 text-xs font-medium"
             >
               新增列
             </button>

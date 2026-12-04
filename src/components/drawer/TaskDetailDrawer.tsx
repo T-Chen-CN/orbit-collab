@@ -284,36 +284,37 @@ export function TaskDetailDrawer({
   return (
     <>
       <div
-        className="fixed inset-0 z-40 flex justify-end bg-black/40 backdrop-blur-[1px]"
+        className="fixed inset-0 z-40 flex justify-end bg-black/45 backdrop-blur-[2px]"
         onMouseDown={(e) => {
           if (e.target === e.currentTarget) onClose();
         }}
       >
-        <div className="flex h-full w-full max-w-[560px] flex-col border-l border-[var(--border-strong)] bg-[var(--bg-surface)] shadow-2xl">
+        <div className="orbit-modal flex h-full w-full max-w-[560px] flex-col border-l border-[var(--border-hairline)]">
           {/* Top Bar */}
-          <div className="flex items-center justify-between border-b border-[var(--border-hairline)] px-5 py-3">
+          <div className="flex h-12 shrink-0 items-center justify-between border-b border-[var(--border-hairline)] px-5">
             <div className="flex items-center gap-2">
               {detail && (
-                <span className="rounded bg-[var(--bg-subtle)] px-1.5 py-0.5 font-mono-code text-[10px] text-[var(--text-muted)]">
+                <span className="rounded-md bg-[var(--bg-subtle)] px-1.5 py-0.5 font-mono-code text-[10.5px] text-[var(--text-muted)]">
                   {detail.projectKey}
                 </span>
               )}
               {detail?.parent && (
                 <>
                   <button
+                    type="button"
                     onClick={() => onSelectTask(detail.parent!.id)}
-                    className="font-mono-code text-xs text-indigo-400 hover:underline"
+                    className="font-mono-code text-xs text-[var(--accent)] hover:underline"
                   >
                     {detail.parent.key}
                   </button>
-                  <span className="text-xs text-[var(--text-muted)]">/</span>
+                  <span className="text-xs text-[var(--border-strong)]">/</span>
                 </>
               )}
               <span className="font-mono-code text-xs font-semibold text-[var(--text-primary)]">
                 {detail?.key ?? "..."}
               </span>
               {detail?.isBlocked && (
-                <span className="inline-flex items-center gap-1 rounded bg-rose-500/15 px-1.5 py-0.5 text-[10px] font-medium text-rose-400">
+                <span className="inline-flex items-center gap-1 rounded-md bg-rose-500/12 px-1.5 py-0.5 text-[10.5px] font-medium text-rose-600 dark:text-rose-400">
                   <AlertOctagon className="h-3 w-3" />
                   阻塞中
                 </span>
@@ -322,16 +323,18 @@ export function TaskDetailDrawer({
             <div className="flex items-center gap-1">
               {canWrite && detail && (
                 <button
+                  type="button"
                   onClick={() => setDeleteConfirmOpen(true)}
                   title="删除任务"
-                  className="rounded-md p-1.5 text-[var(--text-muted)] hover:bg-rose-500/10 hover:text-rose-400"
+                  className="rounded-md p-1.5 text-[var(--text-muted)] transition-colors hover:bg-rose-500/10 hover:text-rose-500"
                 >
                   <Trash2 className="h-4 w-4" />
                 </button>
               )}
               <button
+                type="button"
                 onClick={onClose}
-                className="rounded-md p-1.5 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                className="rounded-md p-1.5 text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
               >
                 <X className="h-4 w-4" />
               </button>
@@ -339,13 +342,13 @@ export function TaskDetailDrawer({
           </div>
 
           {/* Body */}
-          <div className="flex-1 space-y-5 overflow-y-auto px-5 py-4">
+          <div className="flex-1 space-y-5 overflow-y-auto px-5 py-5">
             {loading || !detail ? (
               <div className="py-12 text-center text-xs text-[var(--text-muted)]">加载任务详情...</div>
             ) : (
               <>
                 {/* Title & Description */}
-                <div className="space-y-2">
+                <div className="space-y-2.5">
                   <input
                     disabled={!canWrite}
                     value={title}
@@ -361,7 +364,7 @@ export function TaskDetailDrawer({
                         setTitle(detail.title);
                       }
                     }}
-                    className="w-full bg-transparent text-base font-semibold text-[var(--text-primary)] outline-none focus:rounded focus:ring-1 focus:ring-indigo-500/40"
+                    className="w-full rounded-md bg-transparent text-[17px] font-semibold tracking-tight text-[var(--text-primary)] outline-none focus:ring-2 focus:ring-[var(--accent-soft)]"
                   />
                   <textarea
                     disabled={!canWrite}
@@ -376,27 +379,34 @@ export function TaskDetailDrawer({
                       if (description !== detail.description) void patchField({ description });
                     }}
                     placeholder="补充任务需求背景、接口约定或验收标准..."
-                    className="w-full resize-none rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 py-2 text-xs text-[var(--text-secondary)] outline-none focus:border-indigo-500"
+                    className="orbit-input w-full resize-none rounded-lg px-3 py-2 text-xs leading-relaxed text-[var(--text-secondary)]"
                   />
                 </div>
 
                 {/* Blocker Callout Control */}
                 <div
                   className={cn(
-                    "rounded-xl border p-3 transition-colors",
+                    "relative overflow-hidden rounded-xl border p-3.5 transition-colors",
                     detail.isBlocked
-                      ? "border-rose-500/40 bg-rose-500/10"
+                      ? "border-rose-500/30 bg-rose-500/[0.05] pl-4"
                       : "border-[var(--border-hairline)] bg-[var(--bg-sidebar)]"
                   )}
                 >
-                  <div className="flex items-center justify-between">
-                    <span className="flex items-center gap-1.5 text-xs font-medium text-[var(--text-primary)]">
+                  {detail.isBlocked && (
+                    <span className="absolute inset-y-0 left-0 w-[3px] bg-rose-500" />
+                  )}
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="flex items-center gap-2 text-xs font-medium text-[var(--text-primary)]">
                       <AlertOctagon
-                        className={cn("h-4 w-4", detail.isBlocked ? "text-rose-400" : "text-[var(--text-muted)]")}
+                        className={cn(
+                          "h-3.5 w-3.5",
+                          detail.isBlocked ? "text-rose-500" : "text-[var(--text-muted)]"
+                        )}
                       />
-                      独立阻塞标记（不改变原阶段，自动上浮至风险面板）
+                      独立阻塞标记（不改变当前阶段）
                     </span>
                     <button
+                      type="button"
                       disabled={!canWrite}
                       onClick={() =>
                         void patchField({
@@ -405,17 +415,17 @@ export function TaskDetailDrawer({
                         })
                       }
                       className={cn(
-                        "rounded-full px-2.5 py-0.5 text-[11px] font-medium transition-colors disabled:opacity-50",
+                        "rounded-md px-2.5 py-1 text-[11px] font-medium transition-colors disabled:opacity-50",
                         detail.isBlocked
-                          ? "bg-rose-500 text-white hover:bg-rose-400"
-                          : "border border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                          ? "bg-rose-600 text-white hover:bg-rose-500"
+                          : "border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
                       )}
                     >
                       {detail.isBlocked ? "解除阻塞" : "标记阻塞"}
                     </button>
                   </div>
                   {detail.isBlocked && (
-                    <div className="mt-2 flex gap-2">
+                    <div className="mt-2.5 flex gap-2">
                       <input
                         disabled={!canWrite}
                         value={blockReason}
@@ -430,21 +440,21 @@ export function TaskDetailDrawer({
                           }
                         }}
                         placeholder="填写具体卡点原因..."
-                        className="flex-1 rounded-md border border-rose-500/30 bg-[var(--bg-canvas)] px-2.5 py-1.5 text-xs text-[var(--text-primary)] outline-none"
+                        className="orbit-input h-8 flex-1 rounded-lg px-2.5 text-xs"
                       />
                     </div>
                   )}
                 </div>
 
-                {/* Property Grid (strictly bound to detail.projectStatuses & detail.projectModules!) */}
-                <div className="grid grid-cols-2 gap-3 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-sidebar)] p-3.5 text-xs">
+                {/* Property Grid */}
+                <div className="grid grid-cols-2 gap-3 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-sidebar)] p-4 text-xs">
                   <div>
                     <label className="mb-1 block text-[11px] text-[var(--text-muted)]">工作流状态</label>
                     <select
                       disabled={!canWrite}
                       value={detail.statusId}
                       onChange={(e) => void patchField({ statusId: e.target.value })}
-                      className="w-full rounded-md border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2 py-1.5 text-xs outline-none"
+                      className="orbit-input h-8 w-full rounded-lg px-2 text-xs"
                     >
                       {detail.projectStatuses.map((s) => (
                         <option key={s.id} value={s.id}>
@@ -460,7 +470,7 @@ export function TaskDetailDrawer({
                       disabled={!canWrite}
                       value={detail.assigneeId ?? ""}
                       onChange={(e) => void patchField({ assigneeId: e.target.value || null })}
-                      className="w-full rounded-md border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2 py-1.5 text-xs outline-none"
+                      className="orbit-input h-8 w-full rounded-lg px-2 text-xs"
                     >
                       <option value="">未指派</option>
                       {assigneeOptions.map((u) => (
@@ -477,7 +487,7 @@ export function TaskDetailDrawer({
                       disabled={!canWrite}
                       value={detail.priority}
                       onChange={(e) => void patchField({ priority: e.target.value })}
-                      className="w-full rounded-md border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2 py-1.5 text-xs outline-none"
+                      className="orbit-input h-8 w-full rounded-lg px-2 text-xs"
                     >
                       <option value="URGENT">紧急</option>
                       <option value="HIGH">高</option>
@@ -488,13 +498,13 @@ export function TaskDetailDrawer({
 
                   <div>
                     <label className="mb-1 block text-[11px] text-[var(--text-muted)]">
-                      所属功能模块{detail.parentId ? "（跟随父任务）" : ""}
+                      所属模块{detail.parentId ? "（跟随父任务）" : ""}
                     </label>
                     <select
                       disabled={!canWrite || Boolean(detail.parentId)}
                       value={detail.moduleId ?? ""}
                       onChange={(e) => void patchField({ moduleId: e.target.value || null })}
-                      className="w-full rounded-md border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2 py-1.5 text-xs outline-none disabled:opacity-60"
+                      className="orbit-input h-8 w-full rounded-lg px-2 text-xs disabled:opacity-60"
                     >
                       <option value="">未归属模块</option>
                       {detail.projectModules.map((m) => (
@@ -512,20 +522,20 @@ export function TaskDetailDrawer({
                       type="date"
                       value={detail.startDate ?? ""}
                       onChange={(e) => void patchField({ startDate: e.target.value || null })}
-                      className="w-full rounded-md border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2 py-1.5 font-mono-code text-xs outline-none"
+                      className="orbit-input h-8 w-full rounded-lg px-2 font-mono-code text-xs"
                     />
                   </div>
 
                   <div>
                     <label className="mb-1 block text-[11px] text-[var(--text-muted)]">
-                      截止日期（改晚自动顺延下游）
+                      截止日期（改晚自动顺延）
                     </label>
                     <input
                       disabled={!canWrite}
                       type="date"
                       value={detail.dueDate ?? ""}
                       onChange={(e) => void patchField({ dueDate: e.target.value || null })}
-                      className="w-full rounded-md border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2 py-1.5 font-mono-code text-xs outline-none"
+                      className="orbit-input h-8 w-full rounded-lg px-2 font-mono-code text-xs"
                     />
                   </div>
 
@@ -557,7 +567,7 @@ export function TaskDetailDrawer({
                           void patchField({ estimatedHours: nextVal });
                         }
                       }}
-                      className="w-full rounded-md border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2 py-1.5 font-mono-code text-xs outline-none"
+                      className="orbit-input h-8 w-full rounded-lg px-2 font-mono-code text-xs"
                     />
                   </div>
 
@@ -578,12 +588,12 @@ export function TaskDetailDrawer({
                           void patchField({ roleTag: nextVal });
                         }
                       }}
-                      className="w-full rounded-md border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2 py-1.5 text-xs outline-none"
+                      className="orbit-input h-8 w-full rounded-lg px-2 text-xs"
                     />
                   </div>
                 </div>
 
-                {/* Subtasks (only on top-level tasks) */}
+                {/* Subtasks */}
                 {!detail.parentId &&
                   (() => {
                     const subTotal = detail.subtasks.length;
@@ -595,7 +605,7 @@ export function TaskDetailDrawer({
                       <div className="space-y-2.5">
                         <div className="flex items-center justify-between">
                           <span className="flex items-center gap-1.5 text-xs font-semibold text-[var(--text-primary)]">
-                            <GitBranch className="h-3.5 w-3.5 text-indigo-500 dark:text-indigo-400" />
+                            <GitBranch className="h-3.5 w-3.5 text-[var(--text-muted)]" />
                             子任务分工 {subTotal > 0 ? `(${subDone}/${subTotal})` : "(0)"}
                           </span>
                           {subTotal > 0 && (
@@ -606,45 +616,47 @@ export function TaskDetailDrawer({
                         </div>
                         {subTotal > 0 && <ProgressBar percent={subPercent} height="h-1" />}
 
-                        <div className="space-y-1.5">
-                          {detail.subtasks.map((sub) => (
-                            <div
-                              key={sub.id}
-                              onClick={() => onSelectTask(sub.id)}
-                              className="flex cursor-pointer items-center justify-between gap-2 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-sidebar)] px-3 py-2 hover:border-[var(--border-strong)]"
-                            >
-                              <div className="flex min-w-0 items-center gap-2">
-                                <span className="font-mono-code text-[11px] text-[var(--text-muted)]">
-                                  {sub.key}
-                                </span>
-                                <RoleTagBadge tag={sub.roleTag} />
-                                <span className="truncate text-xs text-[var(--text-primary)]">
-                                  {sub.title}
-                                </span>
+                        {detail.subtasks.length > 0 && (
+                          <div className="divide-y divide-[var(--border-hairline)] overflow-hidden rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-sidebar)]">
+                            {detail.subtasks.map((sub) => (
+                              <div
+                                key={sub.id}
+                                onClick={() => onSelectTask(sub.id)}
+                                className="flex cursor-pointer items-center justify-between gap-2 px-3 py-2 transition-colors hover:bg-[var(--bg-hover)]"
+                              >
+                                <div className="flex min-w-0 items-center gap-2">
+                                  <span className="font-mono-code text-[11px] text-[var(--text-muted)]">
+                                    {sub.key}
+                                  </span>
+                                  <RoleTagBadge tag={sub.roleTag} />
+                                  <span className="truncate text-xs text-[var(--text-primary)]">
+                                    {sub.title}
+                                  </span>
+                                </div>
+                                <div className="flex shrink-0 items-center gap-2">
+                                  <span className="font-mono-code text-[10.5px] text-[var(--text-muted)]">
+                                    {sub.estimatedHours}h
+                                  </span>
+                                  <StatusPill name={sub.status.name} color={sub.status.color} />
+                                  {sub.assignee && (
+                                    <Avatar
+                                      name={sub.assignee.name}
+                                      color={sub.assignee.avatarColor}
+                                      size="xs"
+                                    />
+                                  )}
+                                </div>
                               </div>
-                              <div className="flex shrink-0 items-center gap-2">
-                                <span className="font-mono-code text-[10px] text-[var(--text-muted)]">
-                                  {sub.estimatedHours}h
-                                </span>
-                                <StatusPill name={sub.status.name} color={sub.status.color} />
-                                {sub.assignee && (
-                                  <Avatar
-                                    name={sub.assignee.name}
-                                    color={sub.assignee.avatarColor}
-                                    size="xs"
-                                  />
-                                )}
-                              </div>
-                            </div>
-                          ))}
-                        </div>
+                            ))}
+                          </div>
+                        )}
 
                         {canWrite && (
                           <form onSubmit={handleAddSubtask} className="flex flex-wrap gap-1.5">
                             <input
                               value={newSubRole}
                               onChange={(e) => setNewSubRole(e.target.value)}
-                              className="w-14 rounded-md border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-2 py-1.5 text-xs outline-none"
+                              className="orbit-input h-8 w-14 rounded-lg px-2 text-xs"
                               placeholder="角色"
                             />
                             <input
@@ -652,7 +664,7 @@ export function TaskDetailDrawer({
                               value={newSubTitle}
                               onChange={(e) => setNewSubTitle(e.target.value)}
                               placeholder="快速添加子任务..."
-                              className="min-w-[140px] flex-1 rounded-md border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-2.5 py-1.5 text-xs outline-none focus:border-indigo-500"
+                              className="orbit-input h-8 min-w-[140px] flex-1 rounded-lg px-2.5 text-xs"
                             />
                             <input
                               required
@@ -664,12 +676,12 @@ export function TaskDetailDrawer({
                               onChange={(e) => setNewSubHours(e.target.value)}
                               title="预估工时 (h)"
                               placeholder="工时h"
-                              className="w-16 rounded-md border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-2 py-1.5 font-mono-code text-xs outline-none focus:border-indigo-500"
+                              className="orbit-input h-8 w-16 rounded-lg px-2 font-mono-code text-xs"
                             />
                             <select
                               value={newSubAssignee}
                               onChange={(e) => setNewSubAssignee(e.target.value)}
-                              className="w-20 rounded-md border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-1.5 py-1.5 text-xs outline-none"
+                              className="orbit-input h-8 w-20 rounded-lg px-1.5 text-xs"
                             >
                               <option value="">负责人</option>
                               {users.map((u) => (
@@ -681,7 +693,7 @@ export function TaskDetailDrawer({
                             <button
                               type="submit"
                               title="添加子任务"
-                              className="rounded-md bg-indigo-600 px-2.5 py-1.5 text-xs font-medium text-white hover:bg-indigo-500"
+                              className="orbit-btn-primary inline-flex h-8 items-center justify-center rounded-lg px-2.5 text-xs font-medium"
                             >
                               <Plus className="h-3.5 w-3.5" />
                             </button>
@@ -692,66 +704,73 @@ export function TaskDetailDrawer({
                   })()}
 
                 {/* Dependencies (DAG) */}
-                <div className="space-y-2">
+                <div className="space-y-2.5">
                   <div className="flex items-center gap-1.5 text-xs font-semibold text-[var(--text-primary)]">
-                    <Link2 className="h-3.5 w-3.5 text-sky-400" />
+                    <Link2 className="h-3.5 w-3.5 text-[var(--text-muted)]" />
                     前后置依赖 (Finish-to-Start)
                   </div>
 
                   {detail.predecessors.length > 0 && (
                     <div className="space-y-1">
-                      <div className="text-[11px] text-[var(--text-muted)]">前置任务（必须先完成）：</div>
-                      {detail.predecessors.map((p) => (
-                        <div
-                          key={p.dependencyId}
-                          className="flex items-center justify-between rounded-md border border-[var(--border-hairline)] bg-[var(--bg-sidebar)] px-2.5 py-1.5 text-xs"
-                        >
-                          <button
-                            onClick={() => onSelectTask(p.taskId)}
-                            className="flex min-w-0 items-center gap-2 text-left hover:text-indigo-400"
+                      <div className="text-[11px] text-[var(--text-muted)]">前置任务：</div>
+                      <div className="divide-y divide-[var(--border-hairline)] overflow-hidden rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-sidebar)]">
+                        {detail.predecessors.map((p) => (
+                          <div
+                            key={p.dependencyId}
+                            className="flex items-center justify-between px-3 py-2 text-xs"
                           >
-                            <span className="font-mono-code text-[11px] text-[var(--text-muted)]">
-                              {p.key}
-                            </span>
-                            <span className="truncate">{p.title}</span>
-                          </button>
-                          {canWrite && (
                             <button
-                              onClick={() => void handleRemoveDependency(p.dependencyId)}
-                              className="text-[11px] text-[var(--text-muted)] hover:text-rose-400"
+                              type="button"
+                              onClick={() => onSelectTask(p.taskId)}
+                              className="flex min-w-0 items-center gap-2 text-left hover:text-[var(--accent)]"
                             >
-                              移除
+                              <span className="font-mono-code text-[11px] text-[var(--text-muted)]">
+                                {p.key}
+                              </span>
+                              <span className="truncate">{p.title}</span>
                             </button>
-                          )}
-                        </div>
-                      ))}
+                            {canWrite && (
+                              <button
+                                type="button"
+                                onClick={() => void handleRemoveDependency(p.dependencyId)}
+                                className="text-[11px] text-[var(--text-muted)] hover:text-rose-500"
+                              >
+                                移除
+                              </button>
+                            )}
+                          </div>
+                        ))}
+                      </div>
                     </div>
                   )}
 
                   {detail.successors.length > 0 && (
                     <div className="space-y-1">
                       <div className="text-[11px] text-[var(--text-muted)]">
-                        下游任务（本任务延期将自动顺延未完成下游）：
+                        下游任务（本任务延期自动顺延）：
                       </div>
-                      {detail.successors.map((s) => (
-                        <div
-                          key={s.dependencyId}
-                          className="flex items-center justify-between rounded-md border border-[var(--border-hairline)] bg-[var(--bg-sidebar)] px-2.5 py-1.5 text-xs"
-                        >
-                          <button
-                            onClick={() => onSelectTask(s.taskId)}
-                            className="flex min-w-0 items-center gap-2 text-left hover:text-indigo-400"
+                      <div className="divide-y divide-[var(--border-hairline)] overflow-hidden rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-sidebar)]">
+                        {detail.successors.map((s) => (
+                          <div
+                            key={s.dependencyId}
+                            className="flex items-center justify-between px-3 py-2 text-xs"
                           >
+                            <button
+                              type="button"
+                              onClick={() => onSelectTask(s.taskId)}
+                              className="flex min-w-0 items-center gap-2 text-left hover:text-[var(--accent)]"
+                            >
+                              <span className="font-mono-code text-[11px] text-[var(--text-muted)]">
+                                {s.key}
+                              </span>
+                              <span className="truncate">{s.title}</span>
+                            </button>
                             <span className="font-mono-code text-[11px] text-[var(--text-muted)]">
-                              {s.key}
+                              {s.startDate || "未排"}
                             </span>
-                            <span className="truncate">{s.title}</span>
-                          </button>
-                          <span className="font-mono-code text-[11px] text-[var(--text-muted)]">
-                            {s.startDate || "未排"}
-                          </span>
-                        </div>
-                      ))}
+                          </div>
+                        ))}
+                      </div>
                     </div>
                   )}
 
@@ -760,7 +779,7 @@ export function TaskDetailDrawer({
                       <select
                         value={selectedPredId}
                         onChange={(e) => setSelectedPredId(e.target.value)}
-                        className="flex-1 rounded-md border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-2.5 py-1.5 text-xs outline-none"
+                        className="orbit-input h-8 flex-1 rounded-lg px-2.5 text-xs"
                       >
                         <option value="">选择前置任务（防循环依赖检测）...</option>
                         {candidatePredecessors.map((t) => (
@@ -772,7 +791,7 @@ export function TaskDetailDrawer({
                       <button
                         type="submit"
                         disabled={!selectedPredId}
-                        className="rounded-md border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 py-1.5 text-xs font-medium hover:bg-[var(--bg-hover)] disabled:opacity-40"
+                        className="h-8 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3 text-xs font-medium text-[var(--text-primary)] shadow-xs hover:border-[var(--border-strong)] disabled:opacity-40"
                       >
                         建立前置
                       </button>
@@ -781,11 +800,11 @@ export function TaskDetailDrawer({
                 </div>
 
                 {/* Lightweight Time Logging */}
-                <div className="space-y-2 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-sidebar)] p-3.5">
+                <div className="space-y-2.5 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-sidebar)] p-3.5">
                   <div className="flex items-center justify-between text-xs">
                     <span className="flex items-center gap-1.5 font-semibold text-[var(--text-primary)]">
-                      <Clock className="h-3.5 w-3.5 text-emerald-400" />
-                      实际耗时补录（可选）
+                      <Clock className="h-3.5 w-3.5 text-[var(--text-muted)]" />
+                      实际耗时补录
                     </span>
                     <span className="font-mono-code text-[11px] text-[var(--text-secondary)]">
                       已记 {detail.loggedHours}h / 预估 {detail.estimatedHours}h
@@ -801,32 +820,32 @@ export function TaskDetailDrawer({
                         max="200"
                         value={logHours}
                         onChange={(e) => setLogHours(e.target.value)}
-                        className="w-16 rounded-md border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-2 py-1 text-xs outline-none"
+                        className="orbit-input h-8 w-16 rounded-lg px-2 font-mono-code text-xs"
                       />
                       <input
                         value={logNote}
                         onChange={(e) => setLogNote(e.target.value)}
                         placeholder="简短说明（可选）..."
-                        className="flex-1 rounded-md border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-2.5 py-1 text-xs outline-none"
+                        className="orbit-input h-8 flex-1 rounded-lg px-2.5 text-xs"
                       />
                       <button
                         type="submit"
-                        className="rounded-md bg-emerald-600 px-2.5 py-1 text-xs font-medium text-white hover:bg-emerald-500"
+                        className="orbit-btn-primary h-8 rounded-lg px-3 text-xs font-medium"
                       >
-                        记一笔
+                        登记
                       </button>
                     </form>
                   )}
 
                   {detail.timeLogs.length > 0 && (
-                    <div className="space-y-1 pt-1">
+                    <div className="space-y-1.5 pt-1">
                       {detail.timeLogs.slice(0, 4).map((l) => (
                         <div
                           key={l.id}
                           className="flex items-center justify-between text-[11px] text-[var(--text-secondary)]"
                         >
                           <span>
-                            {l.user.name} · <strong className="text-[var(--text-primary)]">{l.hours}h</strong>
+                            {l.user.name} · <strong className="font-mono-code text-[var(--text-primary)]">{l.hours}h</strong>
                             {l.note ? ` — ${l.note}` : ""}
                           </span>
                           <span className="font-mono-code text-[10px] text-[var(--text-muted)]">
@@ -839,10 +858,10 @@ export function TaskDetailDrawer({
                 </div>
 
                 {/* Linked Git Commits & Pull Requests */}
-                <div className="space-y-2 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-sidebar)] p-3.5">
+                <div className="space-y-2.5 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-sidebar)] p-3.5">
                   <div className="flex items-center justify-between text-xs">
                     <span className="flex items-center gap-1.5 font-semibold text-[var(--text-primary)]">
-                      <GitPullRequest className="h-3.5 w-3.5 text-violet-500" />
+                      <GitPullRequest className="h-3.5 w-3.5 text-[var(--text-muted)]" />
                       关联代码提交与 PR ({detail.gitLinks?.length ?? 0})
                     </span>
                     <span className="font-mono-code text-[10px] text-[var(--text-muted)]">
@@ -851,29 +870,27 @@ export function TaskDetailDrawer({
                   </div>
 
                   {detail.gitLinks && detail.gitLinks.length > 0 ? (
-                    <div className="space-y-1.5">
+                    <div className="divide-y divide-[var(--border-hairline)] overflow-hidden rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)]">
                       {detail.gitLinks.map((g) => {
                         const stateTone =
                           g.state === "MERGED"
-                            ? "border-emerald-500/35 bg-emerald-500/12 text-emerald-700 dark:text-emerald-300"
+                            ? "bg-emerald-500/12 text-emerald-700 dark:text-emerald-400"
                             : g.state === "OPEN"
-                              ? "border-violet-500/35 bg-violet-500/12 text-violet-700 dark:text-violet-300"
-                              : g.state === "CLOSED"
-                                ? "border-slate-500/35 bg-slate-500/12 text-slate-600 dark:text-slate-400"
-                                : "border-sky-500/35 bg-sky-500/12 text-sky-700 dark:text-sky-300";
+                              ? "bg-[var(--accent-soft)] text-[var(--accent)]"
+                              : "bg-[var(--bg-subtle)] text-[var(--text-secondary)]";
                         const safeUrl = /^https?:\/\//i.test(g.url);
                         return (
                           <div
                             key={g.id}
-                            className="flex items-center justify-between gap-2 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2.5 py-2 text-xs"
+                            className="flex items-center justify-between gap-2 px-2.5 py-2 text-xs"
                           >
                             <div className="flex min-w-0 items-center gap-2">
                               {g.kind === "PR" ? (
-                                <GitPullRequest className="h-3.5 w-3.5 shrink-0 text-violet-500" />
+                                <GitPullRequest className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
                               ) : (
-                                <GitCommitHorizontal className="h-3.5 w-3.5 shrink-0 text-sky-500" />
+                                <GitCommitHorizontal className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
                               )}
-                              <span className="rounded bg-[var(--bg-subtle)] px-1 py-0.5 text-[10px] font-medium text-[var(--text-secondary)]">
+                              <span className="rounded bg-[var(--bg-subtle)] px-1 py-0.5 text-[10px] font-medium text-[var(--text-muted)]">
                                 {g.provider}
                               </span>
                               <span className="font-mono-code shrink-0 text-[11px] font-semibold text-[var(--text-primary)]">
@@ -886,7 +903,7 @@ export function TaskDetailDrawer({
                             <div className="flex shrink-0 items-center gap-1.5">
                               <span
                                 className={cn(
-                                  "rounded border px-1.5 py-0.5 font-mono-code text-[10px] font-medium",
+                                  "rounded px-1.5 py-0.5 font-mono-code text-[10px] font-medium",
                                   stateTone
                                 )}
                               >
@@ -898,7 +915,7 @@ export function TaskDetailDrawer({
                                   target="_blank"
                                   rel="noopener noreferrer"
                                   title="打开代码链接"
-                                  className="text-[var(--text-muted)] hover:text-indigo-500"
+                                  className="text-[var(--text-muted)] hover:text-[var(--accent)]"
                                 >
                                   <ExternalLink className="h-3 w-3" />
                                 </a>
@@ -910,7 +927,7 @@ export function TaskDetailDrawer({
                     </div>
                   ) : (
                     <div className="text-[11px] text-[var(--text-muted)]">
-                      暂无代码提交记录。在 GitHub / GitLab / Gitee 提交信息或 PR 标题中包含{" "}
+                      暂无代码提交记录。在提交信息或 PR 标题中包含{" "}
                       <span className="font-mono-code font-medium text-[var(--text-secondary)]">
                         {detail.key}
                       </span>{" "}
@@ -922,17 +939,14 @@ export function TaskDetailDrawer({
                 {/* Dual-Track Activity Audit Log */}
                 <div className="space-y-2 pb-4">
                   <div className="text-xs font-semibold text-[var(--text-primary)]">
-                    操作审计记录（人工 / MCP Agent）
+                    操作审计记录
                   </div>
-                  <div className="space-y-2">
+                  <div className="divide-y divide-[var(--border-hairline)] overflow-hidden rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-sidebar)]">
                     {detail.activities.map((a) => (
-                      <div
-                        key={a.id}
-                        className="flex items-start gap-2 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-sidebar)] px-3 py-2 text-xs"
-                      >
+                      <div key={a.id} className="flex items-start gap-2.5 px-3 py-2.5 text-xs">
                         <Avatar
                           name={a.actorUser?.name ?? "系统"}
-                          color={a.actorUser?.avatarColor ?? "#6366f1"}
+                          color={a.actorUser?.avatarColor ?? "#52525b"}
                           size="xs"
                           className="mt-0.5"
                         />
@@ -958,7 +972,9 @@ export function TaskDetailDrawer({
                       </div>
                     ))}
                     {detail.activities.length === 0 && (
-                      <div className="text-xs text-[var(--text-muted)]">暂无操作记录</div>
+                      <div className="p-4 text-center text-xs text-[var(--text-muted)]">
+                        暂无操作记录
+                      </div>
                     )}
                   </div>
                 </div>
@@ -968,7 +984,7 @@ export function TaskDetailDrawer({
         </div>
       </div>
 
-      {/* Styled Delete Confirmation Modal */}
+      {/* Delete Confirmation Modal */}
       <Modal
         open={deleteConfirmOpen}
         onClose={() => setDeleteConfirmOpen(false)}
@@ -977,14 +993,15 @@ export function TaskDetailDrawer({
         maxWidth="max-w-md"
       >
         <div className="space-y-4 text-xs">
-          <div className="rounded-lg border border-rose-500/35 bg-rose-500/10 px-3 py-2.5 text-rose-700 dark:text-rose-300">
-            即将永久删除：<strong>{detail?.key}</strong> · {detail?.title}
+          <div className="relative overflow-hidden rounded-lg border border-rose-500/25 bg-rose-500/[0.06] py-2.5 pl-4 pr-3 text-[var(--text-primary)]">
+            <span className="absolute inset-y-0 left-0 w-[3px] bg-rose-500" />
+            即将永久删除：<strong className="font-mono-code">{detail?.key}</strong> · {detail?.title}
           </div>
-          <div className="flex justify-end gap-2">
+          <div className="flex justify-end gap-2 border-t border-[var(--border-hairline)] pt-3.5">
             <button
               type="button"
               onClick={() => setDeleteConfirmOpen(false)}
-              className="rounded-lg border border-[var(--border-strong)] px-3 py-1.5"
+              className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3.5 py-1.5 font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
             >
               取消
             </button>

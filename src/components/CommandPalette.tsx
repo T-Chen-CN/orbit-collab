@@ -109,7 +109,6 @@ export function CommandPalette({
     const q = query.trim().toLowerCase();
     const list: PaletteItem[] = [];
 
-    // 1. Matching tasks in active project
     if (workspace) {
       const matchedTasks = workspace.tasks
         .filter((t) => {
@@ -144,7 +143,6 @@ export function CommandPalette({
       }
     }
 
-    // 2. Quick Actions
     const actions: PaletteItem[] = [];
     if (canWrite && workspace) {
       actions.push({
@@ -154,7 +152,7 @@ export function CommandPalette({
         subtitle: "快速录入任务并分配负责人与排期",
         keywords: "new task create 新建 创建 任务 c",
         shortcut: "C",
-        icon: <Plus className="h-4 w-4 text-indigo-500" />,
+        icon: <Plus className="h-4 w-4 text-[var(--accent)]" />,
         onSelect: () => {
           onClose();
           onOpenNewTask();
@@ -164,10 +162,14 @@ export function CommandPalette({
     actions.push({
       id: "action-theme",
       group: "actions",
-      title: isDark ? "切换为亮色外观模式" : "切换为深色外观模式",
-      subtitle: "即时切换 Linear 风格浅色/深色主题",
+      title: isDark ? "切换为浅色外观（Paper）" : "切换为深色外观（Obsidian）",
+      subtitle: "即时切换工作台明暗主题",
       keywords: "theme dark light 主题 暗黑 亮色 深色 外观",
-      icon: isDark ? <Sun className="h-4 w-4 text-amber-400" /> : <Moon className="h-4 w-4 text-indigo-500" />,
+      icon: isDark ? (
+        <Sun className="h-4 w-4 text-[var(--text-secondary)]" />
+      ) : (
+        <Moon className="h-4 w-4 text-[var(--text-secondary)]" />
+      ),
       onSelect: () => {
         onToggleTheme();
         onClose();
@@ -179,7 +181,7 @@ export function CommandPalette({
       title: "打开工时复盘与 CSV 导出",
       subtitle: "查看模块/成员预估与实际工时偏差",
       keywords: "report csv export 工时 复盘 导出",
-      icon: <BarChart3 className="h-4 w-4 text-emerald-500" />,
+      icon: <BarChart3 className="h-4 w-4 text-[var(--text-secondary)]" />,
       onSelect: () => {
         onNavigateTab("reports");
         onClose();
@@ -192,7 +194,6 @@ export function CommandPalette({
       }
     }
 
-    // 3. Views
     for (const v of VIEW_ENTRIES) {
       if (!q || `${v.label} ${v.keywords}`.toLowerCase().includes(q)) {
         list.push({
@@ -200,7 +201,7 @@ export function CommandPalette({
           group: "views",
           title: `前往：${v.label}`,
           keywords: v.keywords,
-          icon: <span className="text-[var(--text-secondary)]">{v.icon}</span>,
+          icon: <span className="text-[var(--text-muted)]">{v.icon}</span>,
           onSelect: () => {
             onNavigateTab(v.id);
             onClose();
@@ -209,7 +210,6 @@ export function CommandPalette({
       }
     }
 
-    // 4. Projects
     for (const p of projects) {
       if (p.id === activeProjectId && !q) continue;
       if (!q || `${p.key} ${p.name} 项目 project`.toLowerCase().includes(q)) {
@@ -284,7 +284,6 @@ export function CommandPalette({
     }
   }
 
-  // Group items preserving flat index mapping for arrow keys
   const grouped: { group: PaletteItem["group"]; entries: { item: PaletteItem; flatIndex: number }[] }[] = [];
   items.forEach((item, flatIndex) => {
     let bucket = grouped.find((g) => g.group === item.group);
@@ -297,7 +296,7 @@ export function CommandPalette({
 
   return (
     <div
-      className="fixed inset-0 z-[70] flex items-start justify-center bg-black/55 px-4 pt-[12vh] backdrop-blur-[2px]"
+      className="fixed inset-0 z-[70] flex items-start justify-center bg-black/50 px-4 pt-[12vh] backdrop-blur-[3px]"
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
@@ -307,27 +306,27 @@ export function CommandPalette({
         aria-modal="true"
         aria-label="全局命令面板"
         onKeyDown={handleKeyDown}
-        className="flex max-h-[70vh] w-full max-w-xl flex-col overflow-hidden rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-surface)] shadow-2xl"
+        className="orbit-modal flex max-h-[68vh] w-full max-w-xl flex-col overflow-hidden rounded-2xl"
       >
         {/* Search Input */}
-        <div className="flex items-center gap-2.5 border-b border-[var(--border-hairline)] px-4 py-3">
+        <div className="flex items-center gap-2.5 border-b border-[var(--border-hairline)] px-4 py-3.5">
           <Search className="h-4 w-4 shrink-0 text-[var(--text-muted)]" />
           <input
             ref={inputRef}
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder="搜索任务编号（如 CORE-8）、切换视图、项目或输入指令..."
-            className="flex-1 bg-transparent text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none"
+            className="flex-1 bg-transparent text-[13.5px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none"
           />
           {query && (
             <button
               onClick={() => setQuery("")}
-              className="rounded p-1 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+              className="rounded-md p-1 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
             >
               <X className="h-3.5 w-3.5" />
             </button>
           )}
-          <kbd className="rounded border border-[var(--border-strong)] bg-[var(--bg-subtle)] px-1.5 py-0.5 font-mono-code text-[10px] text-[var(--text-muted)]">
+          <kbd className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-1.5 py-0.5 font-mono-code text-[10px] text-[var(--text-muted)]">
             ESC
           </kbd>
         </div>
@@ -358,12 +357,14 @@ export function CommandPalette({
                         className={cn(
                           "flex w-full items-center justify-between gap-3 rounded-lg px-2.5 py-2 text-left text-xs transition-colors",
                           selected
-                            ? "bg-indigo-500/15 text-[var(--text-primary)]"
-                            : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
+                            ? "bg-[var(--bg-hover)] text-[var(--text-primary)]"
+                            : "text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)]"
                         )}
                       >
                         <div className="flex min-w-0 items-center gap-2.5">
-                          <span className="shrink-0">{item.icon}</span>
+                          <span className="flex h-5 w-5 shrink-0 items-center justify-center">
+                            {item.icon}
+                          </span>
                           <div className="min-w-0">
                             <div className="truncate font-medium text-[var(--text-primary)]">
                               {item.title}
@@ -378,12 +379,12 @@ export function CommandPalette({
                         <div className="flex shrink-0 items-center gap-2">
                           {item.badge}
                           {item.shortcut && (
-                            <kbd className="rounded border border-[var(--border-strong)] bg-[var(--bg-subtle)] px-1.5 py-0.5 font-mono-code text-[10px] text-[var(--text-muted)]">
+                            <kbd className="rounded border border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-1.5 py-0.5 font-mono-code text-[10px] text-[var(--text-muted)]">
                               {item.shortcut}
                             </kbd>
                           )}
                           {selected && (
-                            <CornerDownLeft className="h-3.5 w-3.5 text-indigo-500" />
+                            <CornerDownLeft className="h-3.5 w-3.5 text-[var(--text-muted)]" />
                           )}
                         </div>
                       </button>
@@ -398,11 +399,11 @@ export function CommandPalette({
         {/* Footer Hints */}
         <div className="flex items-center justify-between border-t border-[var(--border-hairline)] bg-[var(--bg-sidebar)] px-4 py-2 text-[10px] text-[var(--text-muted)]">
           <div className="flex items-center gap-3">
-            <span>↑↓ 移动光标</span>
+            <span>↑↓ 移动</span>
             <span>Enter 执行</span>
             <span>Esc 关闭</span>
           </div>
-          <span>工作台按 C 可快速新建任务</span>
+          <span>工作台按 C 快速新建任务</span>
         </div>
       </div>
     </div>
