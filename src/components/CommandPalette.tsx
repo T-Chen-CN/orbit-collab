@@ -20,13 +20,10 @@ import {
   Users,
   X,
 } from "lucide-react";
-import { PriorityBadge, StatusPill } from "@/components/ui/primitives";
+import { PriorityBadge, StatusPill } from "@/components/domain";
+import { IconButton, ScaleDialog, Text } from "@/design-system";
+import type { ActiveTab, ProjectSummary, ProjectWorkspaceData } from "@/shared/types/orbit";
 import { cn } from "@/shared/utils";
-import {
-  ActiveTab,
-  ProjectSummary,
-  ProjectWorkspaceData,
-} from "@/shared/types/orbit";
 
 interface PaletteItem {
   id: string;
@@ -113,7 +110,8 @@ export function CommandPalette({
       const matchedTasks = workspace.tasks
         .filter((t) => {
           if (!q) return true;
-          const hay = `${t.key} ${t.title} ${t.assignee?.name ?? ""} ${t.roleTag ?? ""} ${t.status.name}`.toLowerCase();
+          const hay =
+            `${t.key} ${t.title} ${t.assignee?.name ?? ""} ${t.roleTag ?? ""} ${t.status.name}`.toLowerCase();
           return hay.includes(q);
         })
         .sort((a, b) => {
@@ -152,7 +150,7 @@ export function CommandPalette({
         subtitle: "快速录入任务并分配负责人与排期",
         keywords: "new task create 新建 创建 任务 c",
         shortcut: "C",
-        icon: <Plus className="h-4 w-4 text-[var(--accent)]" />,
+        icon: <Plus className="h-4 w-4 text-accent" />,
         onSelect: () => {
           onClose();
           onOpenNewTask();
@@ -166,9 +164,9 @@ export function CommandPalette({
       subtitle: "即时切换工作台明暗主题",
       keywords: "theme dark light 主题 暗黑 亮色 深色 外观",
       icon: isDark ? (
-        <Sun className="h-4 w-4 text-[var(--text-secondary)]" />
+        <Sun className="h-4 w-4 text-fg-secondary" />
       ) : (
-        <Moon className="h-4 w-4 text-[var(--text-secondary)]" />
+        <Moon className="h-4 w-4 text-fg-secondary" />
       ),
       onSelect: () => {
         onToggleTheme();
@@ -181,7 +179,7 @@ export function CommandPalette({
       title: "打开工时复盘与 CSV 导出",
       subtitle: "查看模块/成员预估与实际工时偏差",
       keywords: "report csv export 工时 复盘 导出",
-      icon: <BarChart3 className="h-4 w-4 text-[var(--text-secondary)]" />,
+      icon: <BarChart3 className="h-4 w-4 text-fg-secondary" />,
       onSelect: () => {
         onNavigateTab("reports");
         onClose();
@@ -201,7 +199,7 @@ export function CommandPalette({
           group: "views",
           title: `前往：${v.label}`,
           keywords: v.keywords,
-          icon: <span className="text-[var(--text-muted)]">{v.icon}</span>,
+          icon: <span className="text-fg-muted">{v.icon}</span>,
           onSelect: () => {
             onNavigateTab(v.id);
             onClose();
@@ -256,8 +254,6 @@ export function CommandPalette({
     }
   }, [activeIndex, open]);
 
-  if (!open) return null;
-
   function handleKeyDown(e: React.KeyboardEvent) {
     if (e.key === "Escape") {
       e.preventDefault();
@@ -284,7 +280,10 @@ export function CommandPalette({
     }
   }
 
-  const grouped: { group: PaletteItem["group"]; entries: { item: PaletteItem; flatIndex: number }[] }[] = [];
+  const grouped: {
+    group: PaletteItem["group"];
+    entries: { item: PaletteItem; flatIndex: number }[];
+  }[] = [];
   items.forEach((item, flatIndex) => {
     let bucket = grouped.find((g) => g.group === item.group);
     if (!bucket) {
@@ -295,38 +294,30 @@ export function CommandPalette({
   });
 
   return (
-    <div
-      className="fixed inset-0 z-[70] flex items-start justify-center bg-black/50 px-4 pt-[12vh] backdrop-blur-[3px]"
-      onMouseDown={(e) => {
-        if (e.target === e.currentTarget) onClose();
-      }}
+    <ScaleDialog
+      open={open}
+      onBackdropClick={onClose}
+      zIndexClass="z-command"
+      align="top"
+      panelClassName="flex max-h-[68vh] w-full max-w-xl flex-col overflow-hidden rounded-modal bg-elevated shadow-ds-modal"
     >
-      <div
-        role="dialog"
-        aria-modal="true"
-        aria-label="全局命令面板"
-        onKeyDown={handleKeyDown}
-        className="orbit-modal flex max-h-[68vh] w-full max-w-xl flex-col overflow-hidden rounded-2xl"
-      >
+      <div onKeyDown={handleKeyDown} className="flex max-h-[68vh] flex-col">
         {/* Search Input */}
-        <div className="flex items-center gap-2.5 border-b border-[var(--border-hairline)] px-4 py-3.5">
-          <Search className="h-4 w-4 shrink-0 text-[var(--text-muted)]" />
+        <div className="flex items-center gap-2.5 border-b border-hairline px-4 py-3.5">
+          <Search className="h-4 w-4 shrink-0 text-fg-muted" />
           <input
             ref={inputRef}
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder="搜索任务编号（如 CORE-8）、切换视图、项目或输入指令..."
-            className="flex-1 bg-transparent text-[13.5px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none"
+            className="flex-1 bg-transparent text-body text-fg placeholder:text-fg-muted outline-none"
           />
           {query && (
-            <button
-              onClick={() => setQuery("")}
-              className="rounded-md p-1 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-            >
+            <IconButton size="xs" onClick={() => setQuery("")} title="清空搜索">
               <X className="h-3.5 w-3.5" />
-            </button>
+            </IconButton>
           )}
-          <kbd className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-1.5 py-0.5 font-mono-code text-[10px] text-[var(--text-muted)]">
+          <kbd className="rounded-md border border-hairline bg-subtle px-1.5 py-0.5 font-mono-code text-micro text-fg-muted">
             ESC
           </kbd>
         </div>
@@ -334,13 +325,13 @@ export function CommandPalette({
         {/* Results */}
         <div className="flex-1 overflow-y-auto p-2">
           {grouped.length === 0 ? (
-            <div className="py-12 text-center text-xs text-[var(--text-muted)]">
+            <div className="py-12 text-center text-caption text-fg-muted">
               没有找到匹配「{query}」的任务或指令
             </div>
           ) : (
             grouped.map((section) => (
               <div key={section.group} className="mb-2 last:mb-0">
-                <div className="px-2.5 py-1.5 text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                <div className="px-2.5 py-1.5 text-micro font-semibold uppercase tracking-wider text-fg-muted">
                   {GROUP_LABELS[section.group]}
                 </div>
                 <div className="space-y-0.5">
@@ -349,16 +340,17 @@ export function CommandPalette({
                     return (
                       <button
                         key={item.id}
+                        type="button"
                         ref={(el) => {
                           itemRefs.current[flatIndex] = el;
                         }}
                         onMouseEnter={() => setActiveIndex(flatIndex)}
                         onClick={item.onSelect}
                         className={cn(
-                          "flex w-full items-center justify-between gap-3 rounded-lg px-2.5 py-2 text-left text-xs transition-colors",
+                          "flex w-full items-center justify-between gap-3 rounded-control px-2.5 py-2 text-left text-caption transition-colors duration-[var(--duration-fast)]",
                           selected
-                            ? "bg-[var(--bg-hover)] text-[var(--text-primary)]"
-                            : "text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)]"
+                            ? "bg-hover text-fg"
+                            : "text-fg-secondary hover:bg-subtle"
                         )}
                       >
                         <div className="flex min-w-0 items-center gap-2.5">
@@ -366,26 +358,24 @@ export function CommandPalette({
                             {item.icon}
                           </span>
                           <div className="min-w-0">
-                            <div className="truncate font-medium text-[var(--text-primary)]">
+                            <Text variant="label" className="truncate">
                               {item.title}
-                            </div>
+                            </Text>
                             {item.subtitle && (
-                              <div className="truncate text-[11px] text-[var(--text-muted)]">
+                              <Text variant="caption" tone="muted" className="truncate">
                                 {item.subtitle}
-                              </div>
+                              </Text>
                             )}
                           </div>
                         </div>
                         <div className="flex shrink-0 items-center gap-2">
                           {item.badge}
                           {item.shortcut && (
-                            <kbd className="rounded border border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-1.5 py-0.5 font-mono-code text-[10px] text-[var(--text-muted)]">
+                            <kbd className="rounded border border-hairline bg-subtle px-1.5 py-0.5 font-mono-code text-micro text-fg-muted">
                               {item.shortcut}
                             </kbd>
                           )}
-                          {selected && (
-                            <CornerDownLeft className="h-3.5 w-3.5 text-[var(--text-muted)]" />
-                          )}
+                          {selected && <CornerDownLeft className="h-3.5 w-3.5 text-fg-muted" />}
                         </div>
                       </button>
                     );
@@ -397,7 +387,7 @@ export function CommandPalette({
         </div>
 
         {/* Footer Hints */}
-        <div className="flex items-center justify-between border-t border-[var(--border-hairline)] bg-[var(--bg-sidebar)] px-4 py-2 text-[10px] text-[var(--text-muted)]">
+        <div className="flex items-center justify-between border-t border-hairline bg-sidebar px-4 py-2 text-micro text-fg-muted">
           <div className="flex items-center gap-3">
             <span>↑↓ 移动</span>
             <span>Enter 执行</span>
@@ -406,6 +396,6 @@ export function CommandPalette({
           <span>工作台按 C 快速新建任务</span>
         </div>
       </div>
-    </div>
+    </ScaleDialog>
   );
 }

@@ -15,9 +15,21 @@ import {
   Users,
 } from "lucide-react";
 import { reportsApi, type TimeReportQuery } from "@/client/api";
-import { cn } from "@/shared/utils";
-import { Avatar, StatusPill } from "@/components/ui/primitives";
+import { StatusPill } from "@/components/domain";
+import {
+  Avatar,
+  Badge,
+  Button,
+  Card,
+  FadeIn,
+  Input,
+  PageHeader,
+  SegmentedControl,
+  Spinner,
+  Text,
+} from "@/design-system";
 import type { TimeReportData } from "@/shared/types/orbit";
+import { cn } from "@/shared/utils";
 
 type SegmentMode = "modules" | "members" | "tasks";
 
@@ -132,244 +144,199 @@ export function TimeReportView({
   const summary = report?.summary;
   const varianceColor =
     !summary || summary.varianceHours <= 0
-      ? "text-emerald-600 dark:text-emerald-400"
+      ? "text-success"
       : (summary.variancePercent ?? 0) > 15
-        ? "text-rose-600 dark:text-rose-400"
-        : "text-amber-600 dark:text-amber-400";
+        ? "text-danger"
+        : "text-warning";
 
   return (
-    <div className="mx-auto max-w-[1200px] space-y-6 px-6 py-6">
-      <div className="flex flex-col justify-between gap-3 md:flex-row md:items-end">
-        <div>
-          <h1 className="text-[19px] font-semibold tracking-[-0.02em] text-[var(--text-primary)]">
-            工时复盘与效能报表
-          </h1>
-          <p className="mt-1 text-xs text-[var(--text-secondary)]">
-            对比叶子任务预估工时与实际登记耗时，快速识别超支模块与个人负载偏差，支持导出 CSV。
-          </p>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={() => void loadReport()}
-            disabled={loading}
-            className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2.5 text-xs font-medium text-[var(--text-secondary)] shadow-xs transition-colors hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] disabled:opacity-50"
-          >
-            <RefreshCw className={cn("h-3.5 w-3.5", loading && "animate-spin")} />
-            刷新
-          </button>
-          <button
-            type="button"
-            onClick={() => void handleExportCsv()}
-            disabled={exporting || !report}
-            className="orbit-btn-primary inline-flex h-8 items-center gap-1.5 rounded-lg px-3 text-xs font-medium disabled:opacity-50"
-          >
-            <Download className="h-3.5 w-3.5" />
-            {exporting ? "导出中..." : "导出 CSV"}
-          </button>
-        </div>
-      </div>
+    <FadeIn className="mx-auto max-w-[1200px] space-y-6 px-6 py-6">
+      <PageHeader
+        title="工时复盘与效能报表"
+        description="对比叶子任务预估工时与实际登记耗时，快速识别超支模块与个人负载偏差，支持导出 CSV。"
+        actions={
+          <>
+            <Button
+              variant="secondary"
+              size="sm"
+              disabled={loading}
+              onClick={() => void loadReport()}
+            >
+              <RefreshCw className={cn("h-3.5 w-3.5", loading && "animate-spin")} />
+              <span>刷新</span>
+            </Button>
+            <Button
+              variant="primary"
+              size="sm"
+              loading={exporting}
+              disabled={!report}
+              onClick={() => void handleExportCsv()}
+            >
+              {!exporting && <Download className="h-3.5 w-3.5" />}
+              <span>{exporting ? "导出中..." : "导出 CSV"}</span>
+            </Button>
+          </>
+        }
+      />
 
       {/* Control Strip */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-2.5">
-          <div className="inline-flex rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-subtle)] p-0.5 text-xs">
-            <button
-              type="button"
-              onClick={() => setScope("project")}
-              className={cn(
-                "rounded-md px-2.5 py-1 font-medium transition-all",
-                scope === "project"
-                  ? "bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-xs"
-                  : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-              )}
-            >
-              当前项目 ({projectKey})
-            </button>
-            <button
-              type="button"
-              onClick={() => setScope("all")}
-              className={cn(
-                "rounded-md px-2.5 py-1 font-medium transition-all",
-                scope === "all"
-                  ? "bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-xs"
-                  : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-              )}
-            >
-              全部可见项目
-            </button>
-          </div>
+          <SegmentedControl
+            value={scope}
+            onChange={setScope}
+            options={[
+              { value: "project", label: `当前项目 (${projectKey})` },
+              { value: "all", label: "全部可见项目" },
+            ]}
+          />
 
-          <div className="flex items-center gap-1.5 text-xs text-[var(--text-secondary)]">
-            <span className="hidden text-[var(--text-muted)] sm:inline">工时区间</span>
-            <input
+          <div className="flex items-center gap-1.5 text-caption text-fg-secondary">
+            <span className="hidden text-fg-muted sm:inline">工时区间</span>
+            <Input
+              size="sm"
               type="date"
               value={startDate}
               onChange={(e) => setStartDate(e.target.value)}
-              aria-label="工时统计开始日期"
-              className="orbit-input h-8 rounded-lg px-2.5 font-mono-code text-xs"
+              className="w-auto font-mono-code"
             />
-            <span className="text-[var(--text-muted)]">~</span>
-            <input
+            <span className="text-fg-muted">~</span>
+            <Input
+              size="sm"
               type="date"
               value={endDate}
               onChange={(e) => setEndDate(e.target.value)}
-              aria-label="工时统计结束日期"
-              className="orbit-input h-8 rounded-lg px-2.5 font-mono-code text-xs"
+              className="w-auto font-mono-code"
             />
             {(startDate || endDate) && (
-              <button
-                type="button"
+              <Button
+                variant="ghost"
+                size="xs"
                 onClick={() => {
                   setStartDate("");
                   setEndDate("");
                 }}
-                className="rounded-md px-2 py-1 text-[11px] font-medium text-[var(--accent)] hover:bg-[var(--accent-soft)]"
+                className="text-accent hover:bg-accent-soft hover:text-accent"
               >
                 清除
-              </button>
+              </Button>
             )}
           </div>
         </div>
       </div>
 
       {/* Unified 4-Column KPI Metric Strip */}
-      <div className="orbit-card grid grid-cols-1 divide-y divide-[var(--border-hairline)] overflow-hidden rounded-xl sm:grid-cols-2 sm:divide-y-0 lg:grid-cols-4 lg:divide-x">
+      <Card className="grid grid-cols-1 divide-y divide-hairline overflow-hidden sm:grid-cols-2 sm:divide-y-0 lg:grid-cols-4 lg:divide-x">
         <div className="p-4">
-          <div className="flex items-center justify-between text-xs text-[var(--text-secondary)]">
+          <div className="flex items-center justify-between text-caption text-fg-secondary">
             <span>总预估工时（叶子）</span>
-            <BarChart3 className="h-3.5 w-3.5 text-[var(--text-muted)]" />
+            <BarChart3 className="h-3.5 w-3.5 text-fg-muted" />
           </div>
-          <div className="mt-2 font-mono-code text-[22px] font-semibold leading-none tabular-nums text-[var(--text-primary)]">
+          <div className="mt-2 font-mono-code text-display font-semibold leading-none tabular-nums text-fg">
             {summary ? formatHours(summary.totalEstimatedHours) : "—"}
           </div>
-          <div className="mt-2 text-[11px] text-[var(--text-muted)]">
+          <Text variant="caption" tone="muted" className="mt-2">
             {startDate || endDate ? "已按区间匹配排期或日志任务" : "自动排除父任务重复累加"}
-          </div>
+          </Text>
         </div>
 
         <div className="p-4">
-          <div className="flex items-center justify-between text-xs text-[var(--text-secondary)]">
+          <div className="flex items-center justify-between text-caption text-fg-secondary">
             <span>实际登记工时</span>
-            <Clock className="h-3.5 w-3.5 text-[var(--text-muted)]" />
+            <Clock className="h-3.5 w-3.5 text-fg-muted" />
           </div>
-          <div className="mt-2 font-mono-code text-[22px] font-semibold leading-none tabular-nums text-[var(--text-primary)]">
+          <div className="mt-2 font-mono-code text-display font-semibold leading-none tabular-nums text-fg">
             {summary ? formatHours(summary.totalLoggedHours) : "—"}
           </div>
-          <div className="mt-2 text-[11px] text-[var(--text-muted)]">
+          <Text variant="caption" tone="muted" className="mt-2">
             共 {summary?.logCount ?? 0} 条工时记录
-          </div>
+          </Text>
         </div>
 
         <div className="p-4">
-          <div className="flex items-center justify-between text-xs text-[var(--text-secondary)]">
+          <div className="flex items-center justify-between text-caption text-fg-secondary">
             <span>总体工时偏差</span>
             {summary && summary.varianceHours > 0 ? (
-              <TrendingUp className="h-3.5 w-3.5 text-rose-500" />
+              <TrendingUp className="h-3.5 w-3.5 text-danger" />
             ) : (
-              <TrendingDown className="h-3.5 w-3.5 text-emerald-500" />
+              <TrendingDown className="h-3.5 w-3.5 text-success" />
             )}
           </div>
-          <div className={cn("mt-2 font-mono-code text-[22px] font-semibold leading-none tabular-nums", varianceColor)}>
+          <div className={cn("mt-2 font-mono-code text-display font-semibold leading-none tabular-nums", varianceColor)}>
             {summary ? formatVariance(summary.varianceHours, summary.variancePercent) : "—"}
           </div>
-          <div className="mt-2 text-[11px] text-[var(--text-muted)]">
+          <Text variant="caption" tone="muted" className="mt-2">
             {summary && summary.varianceHours > 0
               ? "实际投入超出预估基准"
               : "实际投入位于预算内"}
-          </div>
+          </Text>
         </div>
 
         <div className="p-4">
-          <div className="flex items-center justify-between text-xs text-[var(--text-secondary)]">
+          <div className="flex items-center justify-between text-caption text-fg-secondary">
             <span>超支任务 / 交付完成</span>
-            <AlertTriangle className="h-3.5 w-3.5 text-[var(--text-muted)]" />
+            <AlertTriangle className="h-3.5 w-3.5 text-fg-muted" />
           </div>
-          <div className="mt-2 flex items-baseline gap-2 font-mono-code text-[22px] font-semibold leading-none tabular-nums">
+          <div className="mt-2 flex items-baseline gap-2 font-mono-code text-display font-semibold leading-none tabular-nums">
             <span
-              className={
-                (summary?.overBudgetTaskCount ?? 0) > 0
-                  ? "text-rose-600 dark:text-rose-400"
-                  : "text-emerald-600 dark:text-emerald-400"
-              }
+              className={(summary?.overBudgetTaskCount ?? 0) > 0 ? "text-danger" : "text-success"}
             >
               {summary?.overBudgetTaskCount ?? 0} 项
             </span>
-            <span className="text-xs font-normal text-[var(--text-muted)]">
+            <Text as="span" variant="caption" tone="muted" className="font-normal">
               完成 {summary?.completedLeafCount ?? 0}/{summary?.totalLeafCount ?? 0}
-            </span>
+            </Text>
           </div>
-          <div className="mt-2 text-[11px] text-[var(--text-muted)]">
+          <Text variant="caption" tone="muted" className="mt-2">
             实际工时大于预估的任务数
-          </div>
+          </Text>
         </div>
-      </div>
+      </Card>
 
       {/* Main Breakdown Panel */}
-      <div className="orbit-card overflow-hidden rounded-xl">
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-hairline)] px-4 py-3">
-          <div className="inline-flex rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-subtle)] p-0.5 text-xs">
-            <button
-              type="button"
-              onClick={() => setSegment("modules")}
-              className={cn(
-                "inline-flex items-center gap-1.5 rounded-md px-3 py-1 font-medium transition-all",
-                segment === "modules"
-                  ? "bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-xs"
-                  : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-              )}
-            >
-              <Layers className="h-3.5 w-3.5" />
-              按模块 ({report?.byModule.length ?? 0})
-            </button>
-            <button
-              type="button"
-              onClick={() => setSegment("members")}
-              className={cn(
-                "inline-flex items-center gap-1.5 rounded-md px-3 py-1 font-medium transition-all",
-                segment === "members"
-                  ? "bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-xs"
-                  : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-              )}
-            >
-              <Users className="h-3.5 w-3.5" />
-              按成员 ({report?.byMember.length ?? 0})
-            </button>
-            <button
-              type="button"
-              onClick={() => setSegment("tasks")}
-              className={cn(
-                "inline-flex items-center gap-1.5 rounded-md px-3 py-1 font-medium transition-all",
-                segment === "tasks"
-                  ? "bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-xs"
-                  : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-              )}
-            >
-              <ListChecks className="h-3.5 w-3.5" />
-              按任务明细 ({report?.tasks.length ?? 0})
-            </button>
-          </div>
+      <Card className="overflow-hidden">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-hairline px-4 py-3">
+          <SegmentedControl
+            value={segment}
+            onChange={setSegment}
+            options={[
+              {
+                value: "modules",
+                label: `按模块 (${report?.byModule.length ?? 0})`,
+                icon: <Layers className="h-3.5 w-3.5" />,
+              },
+              {
+                value: "members",
+                label: `按成员 (${report?.byMember.length ?? 0})`,
+                icon: <Users className="h-3.5 w-3.5" />,
+              },
+              {
+                value: "tasks",
+                label: `按任务明细 (${report?.tasks.length ?? 0})`,
+                icon: <ListChecks className="h-3.5 w-3.5" />,
+              },
+            ]}
+          />
 
-          <div className="flex items-center gap-3 text-[11px] text-[var(--text-muted)]">
+          <div className="flex items-center gap-3 text-caption text-fg-muted">
             {segment === "tasks" ? (
-              <label className="inline-flex cursor-pointer items-center gap-1.5 text-xs text-[var(--text-secondary)]">
+              <label className="inline-flex cursor-pointer items-center gap-1.5 text-caption text-fg-secondary">
                 <input
                   type="checkbox"
                   checked={onlyOverBudget}
                   onChange={(e) => setOnlyOverBudget(e.target.checked)}
-                  className="rounded border-[var(--border-strong)] accent-rose-600"
+                  className="rounded border-strong accent-[var(--status-danger-solid)]"
                 />
                 仅看超支任务
               </label>
             ) : (
               <>
                 <span className="inline-flex items-center gap-1.5">
-                  <span className="h-2 w-2 rounded-xs bg-[var(--text-muted)]/45" />
+                  <span className="h-2 w-2 rounded-xs bg-fg-muted/45" />
                   预估工时
                 </span>
                 <span className="inline-flex items-center gap-1.5">
-                  <span className="h-2 w-2 rounded-xs bg-[var(--accent)]" />
+                  <span className="h-2 w-2 rounded-xs bg-accent" />
                   实际工时（超支标红）
                 </span>
               </>
@@ -378,17 +345,16 @@ export function TimeReportView({
         </div>
 
         {loading && !report ? (
-          <div className="p-10 text-center text-xs text-[var(--text-muted)]">
-            正在聚合预估与实际工时...
+          <div className="flex items-center justify-center gap-2 p-10 text-caption text-fg-muted">
+            <Spinner size="sm" />
+            <span>正在聚合预估与实际工时...</span>
           </div>
         ) : !report ? (
-          <div className="p-10 text-center text-xs text-[var(--text-muted)]">
-            暂无可展示的工时数据
-          </div>
+          <div className="p-10 text-center text-caption text-fg-muted">暂无可展示的工时数据</div>
         ) : segment === "modules" ? (
-          <div className="divide-y divide-[var(--border-hairline)]">
+          <div className="divide-y divide-hairline">
             {report.byModule.length === 0 ? (
-              <div className="p-10 text-center text-xs text-[var(--text-muted)]">
+              <div className="p-10 text-center text-caption text-fg-muted">
                 当前范围下没有功能模块数据
               </div>
             ) : (
@@ -402,76 +368,80 @@ export function TimeReportView({
                     <div className="md:col-span-4">
                       <div className="flex items-center gap-2">
                         <span
-                          className="h-2 w-2 shrink-0 rounded-full"
+                          className="h-2 w-2 shrink-0 rounded-pill"
                           style={{ backgroundColor: m.color }}
                         />
                         {scope === "all" && (
-                          <span className="rounded bg-[var(--bg-subtle)] px-1.5 py-0.5 font-mono-code text-[10px] text-[var(--text-muted)]">
+                          <Badge tone="neutral" size="xs" className="font-mono-code">
                             {m.projectKey}
-                          </span>
+                          </Badge>
                         )}
-                        <span className="truncate text-[13px] font-medium text-[var(--text-primary)]">
+                        <Text as="span" variant="label" className="truncate">
                           {m.moduleName}
-                        </span>
+                        </Text>
                       </div>
-                      <div className="mt-1 flex items-center gap-2 text-[11px] text-[var(--text-muted)]">
+                      <div className="mt-1 flex items-center gap-2 text-caption text-fg-muted">
                         <span>
                           完成 {m.completedTaskCount}/{m.leafTaskCount} 项
                         </span>
                         {m.overBudgetCount > 0 && (
-                          <span className="rounded bg-rose-500/10 px-1.5 py-0.5 text-[10px] font-medium text-rose-600 dark:text-rose-400">
+                          <Badge tone="danger" size="xs">
                             {m.overBudgetCount} 项超支
-                          </span>
+                          </Badge>
                         )}
                       </div>
                     </div>
 
                     <div className="space-y-1.5 md:col-span-5">
                       <div className="flex items-center gap-2">
-                        <span className="w-8 text-[10.5px] text-[var(--text-muted)]">预估</span>
-                        <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-[var(--bg-subtle)]">
+                        <Text as="span" variant="micro" tone="muted" className="w-8">
+                          预估
+                        </Text>
+                        <div className="h-1.5 flex-1 overflow-hidden rounded-pill bg-subtle">
                           <div
-                            className="h-full rounded-full bg-[var(--text-muted)]/45"
+                            className="h-full rounded-pill bg-fg-muted/45"
                             style={{
                               width: `${Math.min(100, (m.estimatedHours / maxModuleHours) * 100)}%`,
                             }}
                           />
                         </div>
-                        <span className="w-12 text-right font-mono-code text-[11px] tabular-nums text-[var(--text-secondary)]">
+                        <Text as="span" variant="mono" tone="secondary" className="w-12 text-right">
                           {formatHours(m.estimatedHours)}
-                        </span>
+                        </Text>
                       </div>
                       <div className="flex items-center gap-2">
-                        <span className="w-8 text-[10.5px] text-[var(--text-muted)]">实际</span>
-                        <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-[var(--bg-subtle)]">
+                        <Text as="span" variant="micro" tone="muted" className="w-8">
+                          实际
+                        </Text>
+                        <div className="h-1.5 flex-1 overflow-hidden rounded-pill bg-subtle">
                           <div
                             className={cn(
-                              "h-full rounded-full",
-                              over ? "bg-rose-500" : "bg-[var(--accent)]"
+                              "h-full rounded-pill",
+                              over ? "bg-danger-solid" : "bg-accent"
                             )}
                             style={{
                               width: `${Math.min(100, (m.loggedHours / maxModuleHours) * 100)}%`,
                             }}
                           />
                         </div>
-                        <span className="w-12 text-right font-mono-code text-[11px] font-medium tabular-nums text-[var(--text-primary)]">
+                        <Text as="span" variant="mono" className="w-12 text-right font-medium">
                           {formatHours(m.loggedHours)}
-                        </span>
+                        </Text>
                       </div>
                     </div>
 
                     <div className="flex items-center justify-between md:col-span-3 md:justify-end">
-                      <span className="text-[11px] text-[var(--text-muted)] md:hidden">偏差</span>
-                      <span
-                        className={cn(
-                          "font-mono-code text-xs font-medium tabular-nums",
-                          over
-                            ? "text-rose-600 dark:text-rose-400"
-                            : "text-emerald-600 dark:text-emerald-400"
-                        )}
+                      <Text as="span" variant="caption" tone="muted" className="md:hidden">
+                        偏差
+                      </Text>
+                      <Text
+                        as="span"
+                        variant="mono"
+                        tone={over ? "danger" : "success"}
+                        className="font-medium"
                       >
                         {formatVariance(m.varianceHours, m.variancePercent)}
-                      </span>
+                      </Text>
                     </div>
                   </div>
                 );
@@ -479,11 +449,9 @@ export function TimeReportView({
             )}
           </div>
         ) : segment === "members" ? (
-          <div className="divide-y divide-[var(--border-hairline)]">
+          <div className="divide-y divide-hairline">
             {report.byMember.length === 0 ? (
-              <div className="p-10 text-center text-xs text-[var(--text-muted)]">
-                暂无研发成员工时数据
-              </div>
+              <div className="p-10 text-center text-caption text-fg-muted">暂无研发成员工时数据</div>
             ) : (
               report.byMember.map((u) => {
                 const over = u.estimatedHours > 0 && u.loggedHours > u.estimatedHours;
@@ -495,61 +463,65 @@ export function TimeReportView({
                     <div className="flex items-center gap-2.5 md:col-span-4">
                       <Avatar name={u.name} color={u.avatarColor} size="md" />
                       <div className="min-w-0">
-                        <div className="truncate text-[13px] font-medium text-[var(--text-primary)]">
+                        <Text variant="label" className="truncate">
                           {u.name}
-                        </div>
-                        <div className="truncate text-[11px] text-[var(--text-muted)]">
+                        </Text>
+                        <Text variant="caption" tone="muted" className="truncate">
                           {u.title} · 负责 {u.taskCount} 项
-                        </div>
+                        </Text>
                       </div>
                     </div>
 
                     <div className="space-y-1.5 md:col-span-5">
                       <div className="flex items-center gap-2">
-                        <span className="w-8 text-[10.5px] text-[var(--text-muted)]">预估</span>
-                        <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-[var(--bg-subtle)]">
+                        <Text as="span" variant="micro" tone="muted" className="w-8">
+                          预估
+                        </Text>
+                        <div className="h-1.5 flex-1 overflow-hidden rounded-pill bg-subtle">
                           <div
-                            className="h-full rounded-full bg-[var(--text-muted)]/45"
+                            className="h-full rounded-pill bg-fg-muted/45"
                             style={{
                               width: `${Math.min(100, (u.estimatedHours / maxMemberHours) * 100)}%`,
                             }}
                           />
                         </div>
-                        <span className="w-12 text-right font-mono-code text-[11px] tabular-nums text-[var(--text-secondary)]">
+                        <Text as="span" variant="mono" tone="secondary" className="w-12 text-right">
                           {formatHours(u.estimatedHours)}
-                        </span>
+                        </Text>
                       </div>
                       <div className="flex items-center gap-2">
-                        <span className="w-8 text-[10.5px] text-[var(--text-muted)]">实际</span>
-                        <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-[var(--bg-subtle)]">
+                        <Text as="span" variant="micro" tone="muted" className="w-8">
+                          实际
+                        </Text>
+                        <div className="h-1.5 flex-1 overflow-hidden rounded-pill bg-subtle">
                           <div
                             className={cn(
-                              "h-full rounded-full",
-                              over ? "bg-rose-500" : "bg-[var(--accent)]"
+                              "h-full rounded-pill",
+                              over ? "bg-danger-solid" : "bg-accent"
                             )}
                             style={{
                               width: `${Math.min(100, (u.loggedHours / maxMemberHours) * 100)}%`,
                             }}
                           />
                         </div>
-                        <span className="w-12 text-right font-mono-code text-[11px] font-medium tabular-nums text-[var(--text-primary)]">
+                        <Text as="span" variant="mono" className="w-12 text-right font-medium">
                           {formatHours(u.loggedHours)}
-                        </span>
+                        </Text>
                       </div>
                     </div>
 
                     <div className="flex items-center justify-between md:col-span-3 md:justify-end">
-                      <span className="text-[11px] text-[var(--text-muted)] md:hidden">偏差</span>
-                      <span
-                        className={cn(
-                          "font-mono-code text-xs font-medium tabular-nums",
-                          over
-                            ? "text-rose-600 dark:text-rose-400"
-                            : "text-emerald-600 dark:text-emerald-400"
-                        )}
+                      <Text as="span" variant="caption" tone="muted" className="md:hidden">
+                        偏差
+                      </Text>
+                      <Text
+                        as="span"
+                        variant="mono"
+                        tone={over ? "danger" : "success"}
+                        className="font-medium"
                       >
                         {formatVariance(u.varianceHours, u.variancePercent)}
-                      </span>
+                      </Text>
                     </div>
                   </div>
                 );
@@ -558,9 +530,9 @@ export function TimeReportView({
           </div>
         ) : (
           <div className="overflow-x-auto">
-            <table className="w-full border-collapse text-left text-xs">
+            <table className="w-full border-collapse text-left text-caption">
               <thead>
-                <tr className="border-b border-[var(--border-hairline)] bg-[var(--bg-sidebar)] text-[11px] font-medium text-[var(--text-muted)]">
+                <tr className="border-b border-hairline bg-sidebar text-caption font-medium text-fg-muted">
                   <th className="whitespace-nowrap px-4 py-2.5">任务</th>
                   <th className="whitespace-nowrap px-3 py-2.5">所属模块</th>
                   <th className="whitespace-nowrap px-3 py-2.5">负责人</th>
@@ -570,13 +542,10 @@ export function TimeReportView({
                   <th className="whitespace-nowrap px-4 py-2.5 text-right">偏差</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-[var(--border-hairline)]">
+              <tbody className="divide-y divide-hairline">
                 {filteredTasks.length === 0 ? (
                   <tr>
-                    <td
-                      colSpan={7}
-                      className="px-4 py-10 text-center text-xs text-[var(--text-muted)]"
-                    >
+                    <td colSpan={7} className="px-4 py-10 text-center text-caption text-fg-muted">
                       {onlyOverBudget ? "当前没有超支任务" : "暂无任务明细"}
                     </td>
                   </tr>
@@ -585,48 +554,47 @@ export function TimeReportView({
                     <tr
                       key={t.taskId}
                       onClick={() => onOpenTask(t.taskId, t.projectId)}
-                      className="cursor-pointer transition-colors hover:bg-[var(--bg-subtle)]/75"
+                      className="cursor-pointer transition-colors duration-[var(--duration-fast)] hover:bg-subtle/75"
                     >
                       <td className="px-4 py-2.5">
                         <div className="flex items-center gap-2">
-                          <span className="font-mono-code text-[11px] text-[var(--text-muted)]">
+                          <Text as="span" variant="mono" tone="muted">
                             {t.key}
-                          </span>
-                          <span className="max-w-[260px] truncate font-medium text-[var(--text-primary)]">
+                          </Text>
+                          <span className="max-w-[260px] truncate font-medium text-fg">
                             {t.title}
                           </span>
-                          <ExternalLink className="h-3 w-3 shrink-0 text-[var(--text-muted)] opacity-50" />
+                          <ExternalLink className="h-3 w-3 shrink-0 text-fg-muted opacity-50" />
                         </div>
                       </td>
-                      <td className="whitespace-nowrap px-3 py-2.5 text-[var(--text-secondary)]">
+                      <td className="whitespace-nowrap px-3 py-2.5 text-fg-secondary">
                         <span className="block max-w-[160px] truncate">{t.moduleName}</span>
                       </td>
                       <td className="whitespace-nowrap px-3 py-2.5">
                         <div className="inline-flex items-center gap-1.5 whitespace-nowrap">
                           <Avatar name={t.assigneeName} color={t.assigneeColor} size="xs" />
-                          <span className="text-[var(--text-secondary)]">{t.assigneeName}</span>
+                          <span className="text-fg-secondary">{t.assigneeName}</span>
                         </div>
                       </td>
                       <td className="whitespace-nowrap px-3 py-2.5">
                         <StatusPill name={t.statusName} color={t.statusColor} />
                       </td>
-                      <td className="whitespace-nowrap px-3 py-2.5 text-right font-mono-code tabular-nums text-[var(--text-secondary)]">
+                      <td className="whitespace-nowrap px-3 py-2.5 text-right font-mono-code tabular-nums text-fg-secondary">
                         {formatHours(t.estimatedHours)}
                       </td>
-                      <td className="whitespace-nowrap px-3 py-2.5 text-right font-mono-code font-medium tabular-nums text-[var(--text-primary)]">
+                      <td className="whitespace-nowrap px-3 py-2.5 text-right font-mono-code font-medium tabular-nums text-fg">
                         {formatHours(t.loggedHours)}
                       </td>
                       <td className="whitespace-nowrap px-4 py-2.5 text-right font-mono-code tabular-nums">
-                        <span
-                          className={cn(
-                            "inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium",
-                            t.isOverBudget
-                              ? "bg-rose-500/10 text-rose-600 dark:text-rose-400"
-                              : "text-emerald-600 dark:text-emerald-400"
-                          )}
-                        >
-                          {formatVariance(t.varianceHours, t.variancePercent)}
-                        </span>
+                        {t.isOverBudget ? (
+                          <Badge tone="danger" size="sm" className="font-mono-code">
+                            {formatVariance(t.varianceHours, t.variancePercent)}
+                          </Badge>
+                        ) : (
+                          <Text as="span" variant="mono" tone="success" className="font-medium">
+                            {formatVariance(t.varianceHours, t.variancePercent)}
+                          </Text>
+                        )}
                       </td>
                     </tr>
                   ))
@@ -635,7 +603,7 @@ export function TimeReportView({
             </table>
           </div>
         )}
-      </div>
-    </div>
+      </Card>
+    </FadeIn>
   );
 }

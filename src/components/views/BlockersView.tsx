@@ -2,15 +2,21 @@
 
 import React from "react";
 import { AlertOctagon, CheckCircle2 } from "lucide-react";
+import { tasksApi } from "@/client/api";
+import { BlockerBadge, PriorityBadge, RoleTagBadge, StatusPill } from "@/components/domain";
 import {
   Avatar,
-  BlockerBadge,
-  PriorityBadge,
-  RoleTagBadge,
-  StatusPill,
-} from "@/components/ui/primitives";
-import { tasksApi } from "@/client/api";
-import { ProjectWorkspaceData, TaskItem, UserSummary } from "@/shared/types/orbit";
+  Button,
+  Card,
+  EmptyState,
+  FadeIn,
+  PageHeader,
+  Section,
+  StaggerGroup,
+  StaggerItem,
+  Text,
+} from "@/design-system";
+import type { ProjectWorkspaceData, TaskItem, UserSummary } from "@/shared/types/orbit";
 
 export function BlockersView({
   workspace,
@@ -40,124 +46,118 @@ export function BlockersView({
   }
 
   return (
-    <div className="mx-auto max-w-[1200px] space-y-6 px-6 py-6">
-      <div>
-        <h1 className="text-[19px] font-semibold tracking-[-0.02em] text-[var(--text-primary)]">
-          风险与阻塞预警
-        </h1>
-        <p className="mt-1 text-xs text-[var(--text-secondary)]">
-          自动聚合所有被标记阻塞、已超期和 4 天内到期的未完成任务，快速协同解除卡点。
-        </p>
-      </div>
+    <FadeIn className="mx-auto max-w-[1200px] space-y-6 px-6 py-6">
+      <PageHeader
+        title="风险与阻塞预警"
+        description="自动聚合所有被标记阻塞、已超期和 4 天内到期的未完成任务，快速协同解除卡点。"
+      />
 
       {/* Blocked Section */}
-      <section className="space-y-3">
-        <div className="flex items-center gap-2 text-xs font-semibold text-[var(--text-primary)]">
-          <span className="h-2 w-2 rounded-full bg-rose-500" />
-          <span>已阻塞任务</span>
-          <span className="font-mono-code text-[11px] font-normal text-[var(--text-muted)]">
-            {risks.blockedCount}
-          </span>
-        </div>
-
+      <Section
+        title="已阻塞任务"
+        count={risks.blockedCount}
+        dotColor="var(--status-danger-solid)"
+      >
         {risks.blockedTasks.length === 0 ? (
-          <div className="orbit-card flex items-center justify-center gap-2 rounded-xl p-8 text-xs text-[var(--text-muted)]">
-            <span className="h-2 w-2 rounded-full bg-emerald-500" />
-            <span>目前没有被阻塞的任务</span>
-          </div>
+          <EmptyState
+            dotColor="var(--status-success-solid)"
+            title="目前没有被阻塞的任务"
+          />
         ) : (
-          <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+          <StaggerGroup className="grid grid-cols-1 gap-3 md:grid-cols-2">
             {risks.blockedTasks.map((task) => (
-              <div
-                key={task.id}
-                onClick={() => onSelectTask(task.id)}
-                className="orbit-card group relative cursor-pointer overflow-hidden rounded-xl py-4 pl-5 pr-4 transition-all hover:border-[var(--border-strong)]"
-              >
-                <span className="absolute inset-y-0 left-0 w-[3px] bg-rose-500" />
+              <StaggerItem key={task.id}>
+                <Card
+                  interactive
+                  onClick={() => onSelectTask(task.id)}
+                  className="group relative overflow-hidden py-4 pl-5 pr-4"
+                >
+                  <span className="absolute inset-y-0 left-0 w-[3px] bg-danger-solid" />
 
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-2">
-                    <span className="font-mono-code text-xs text-[var(--text-muted)]">
-                      {task.key}
-                    </span>
-                    <BlockerBadge reason={task.blockReason} />
-                    <RoleTagBadge tag={task.roleTag} />
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <Text as="span" variant="mono" tone="muted">
+                        {task.key}
+                      </Text>
+                      <BlockerBadge reason={task.blockReason} />
+                      <RoleTagBadge tag={task.roleTag} />
+                    </div>
+                    <PriorityBadge priority={task.priority} />
                   </div>
-                  <PriorityBadge priority={task.priority} />
-                </div>
 
-                <div className="mt-2 text-[14px] font-medium text-[var(--text-primary)] group-hover:text-[var(--accent)]">
-                  {task.title}
-                </div>
+                  <Text
+                    variant="body"
+                    className="mt-2 font-medium transition-colors duration-[var(--duration-fast)] group-hover:text-accent"
+                  >
+                    {task.title}
+                  </Text>
 
-                <div className="mt-2.5 flex items-start gap-2 rounded-lg bg-[var(--bg-subtle)] px-3 py-2 text-xs leading-relaxed text-[var(--text-secondary)]">
-                  <AlertOctagon className="mt-0.5 h-3.5 w-3.5 shrink-0 text-rose-500" />
-                  <span>{task.blockReason || "未填写具体阻塞原因，点击补充"}</span>
-                </div>
+                  <div className="mt-2.5 flex items-start gap-2 rounded-control bg-subtle px-3 py-2 text-caption leading-relaxed text-fg-secondary">
+                    <AlertOctagon className="mt-0.5 h-3.5 w-3.5 shrink-0 text-danger" />
+                    <span>{task.blockReason || "未填写具体阻塞原因，点击补充"}</span>
+                  </div>
 
-                <div className="mt-3.5 flex items-center justify-between border-t border-[var(--border-hairline)] pt-3">
-                  <div className="flex items-center gap-2.5">
-                    <StatusPill name={task.status.name} color={task.status.color} />
-                    {task.assignee && (
-                      <span className="flex items-center gap-1.5 text-xs text-[var(--text-secondary)]">
-                        <Avatar
-                          name={task.assignee.name}
-                          color={task.assignee.avatarColor}
-                          size="xs"
-                        />
-                        {task.assignee.name}
-                      </span>
+                  <div className="mt-3.5 flex items-center justify-between border-t border-hairline pt-3">
+                    <div className="flex items-center gap-2.5">
+                      <StatusPill name={task.status.name} color={task.status.color} />
+                      {task.assignee && (
+                        <span className="flex items-center gap-1.5 text-caption text-fg-secondary">
+                          <Avatar
+                            name={task.assignee.name}
+                            color={task.assignee.avatarColor}
+                            size="xs"
+                          />
+                          {task.assignee.name}
+                        </span>
+                      )}
+                    </div>
+                    {canWrite && (
+                      <Button
+                        variant="secondary"
+                        size="xs"
+                        onClick={(e) => void resolveBlocker(e, task)}
+                        className="hover:border-success-border hover:text-success"
+                      >
+                        <CheckCircle2 className="h-3.5 w-3.5" />
+                        <span>标记已解除</span>
+                      </Button>
                     )}
                   </div>
-                  {canWrite && (
-                    <button
-                      type="button"
-                      onClick={(e) => resolveBlocker(e, task)}
-                      className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2.5 py-1 text-xs font-medium text-[var(--text-secondary)] shadow-xs transition-colors hover:border-emerald-500/40 hover:text-emerald-600 dark:hover:text-emerald-400"
-                    >
-                      <CheckCircle2 className="h-3.5 w-3.5" />
-                      标记已解除
-                    </button>
-                  )}
-                </div>
-              </div>
+                </Card>
+              </StaggerItem>
             ))}
-          </div>
+          </StaggerGroup>
         )}
-      </section>
+      </Section>
 
       {/* Overdue & Due Soon */}
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
-        <section className="space-y-3">
-          <div className="flex items-center gap-2 text-xs font-semibold text-[var(--text-primary)]">
-            <span className="h-2 w-2 rounded-full bg-amber-500" />
-            <span>已超期任务</span>
-            <span className="font-mono-code text-[11px] font-normal text-[var(--text-muted)]">
-              {risks.overdueCount}
-            </span>
-          </div>
-
-          <div className="orbit-card divide-y divide-[var(--border-hairline)] overflow-hidden rounded-xl">
+        <Section
+          title="已超期任务"
+          count={risks.overdueCount}
+          dotColor="var(--status-warning-solid)"
+        >
+          <Card className="divide-y divide-hairline overflow-hidden">
             {risks.overdueTasks.map((task) => (
               <button
                 key={task.id}
                 type="button"
                 onClick={() => onSelectTask(task.id)}
-                className="relative flex w-full items-center justify-between gap-3 py-3 pl-4 pr-4 text-left transition-colors hover:bg-[var(--bg-subtle)]/75"
+                className="relative flex w-full items-center justify-between gap-3 py-3 pl-4 pr-4 text-left transition-colors duration-[var(--duration-fast)] ease-[var(--ease-standard)] hover:bg-subtle/75"
               >
-                <span className="absolute inset-y-2.5 left-0 w-[2.5px] rounded-r-full bg-amber-500" />
+                <span className="absolute inset-y-2.5 left-0 w-[2.5px] rounded-r-pill bg-warning-solid" />
                 <div className="min-w-0">
                   <div className="flex items-center gap-2">
-                    <span className="font-mono-code text-[11px] text-[var(--text-muted)]">
+                    <Text as="span" variant="mono" tone="muted">
                       {task.key}
-                    </span>
-                    <span className="font-mono-code text-[11px] font-medium text-amber-600 dark:text-amber-400">
+                    </Text>
+                    <Text as="span" variant="mono" tone="warning" className="font-medium">
                       截止 {task.dueDate}
-                    </span>
+                    </Text>
                   </div>
-                  <div className="mt-1 truncate text-[13px] font-medium text-[var(--text-primary)]">
+                  <Text variant="label" className="mt-1 truncate">
                     {task.title}
-                  </div>
+                  </Text>
                 </div>
                 <div className="flex shrink-0 items-center gap-2">
                   <StatusPill name={task.status.name} color={task.status.color} />
@@ -168,40 +168,32 @@ export function BlockersView({
               </button>
             ))}
             {risks.overdueTasks.length === 0 && (
-              <div className="p-6 text-center text-xs text-[var(--text-muted)]">暂无已超期任务</div>
+              <div className="p-6 text-center text-caption text-fg-muted">暂无已超期任务</div>
             )}
-          </div>
-        </section>
+          </Card>
+        </Section>
 
-        <section className="space-y-3">
-          <div className="flex items-center gap-2 text-xs font-semibold text-[var(--text-primary)]">
-            <span className="h-2 w-2 rounded-full bg-[var(--accent)]" />
-            <span>4 天内即将到期</span>
-            <span className="font-mono-code text-[11px] font-normal text-[var(--text-muted)]">
-              {risks.dueSoonCount}
-            </span>
-          </div>
-
-          <div className="orbit-card divide-y divide-[var(--border-hairline)] overflow-hidden rounded-xl">
+        <Section title="4 天内即将到期" count={risks.dueSoonCount} dotColor="var(--accent)">
+          <Card className="divide-y divide-hairline overflow-hidden">
             {risks.dueSoonTasks.map((task) => (
               <button
                 key={task.id}
                 type="button"
                 onClick={() => onSelectTask(task.id)}
-                className="flex w-full items-center justify-between gap-3 px-4 py-3 text-left transition-colors hover:bg-[var(--bg-subtle)]/75"
+                className="flex w-full items-center justify-between gap-3 px-4 py-3 text-left transition-colors duration-[var(--duration-fast)] ease-[var(--ease-standard)] hover:bg-subtle/75"
               >
                 <div className="min-w-0">
                   <div className="flex items-center gap-2">
-                    <span className="font-mono-code text-[11px] text-[var(--text-muted)]">
+                    <Text as="span" variant="mono" tone="muted">
                       {task.key}
-                    </span>
-                    <span className="font-mono-code text-[11px] text-[var(--accent)]">
+                    </Text>
+                    <Text as="span" variant="mono" tone="accent">
                       截止 {task.dueDate}
-                    </span>
+                    </Text>
                   </div>
-                  <div className="mt-1 truncate text-[13px] font-medium text-[var(--text-primary)]">
+                  <Text variant="label" className="mt-1 truncate">
                     {task.title}
-                  </div>
+                  </Text>
                 </div>
                 <div className="flex shrink-0 items-center gap-2">
                   <StatusPill name={task.status.name} color={task.status.color} />
@@ -212,13 +204,11 @@ export function BlockersView({
               </button>
             ))}
             {risks.dueSoonTasks.length === 0 && (
-              <div className="p-6 text-center text-xs text-[var(--text-muted)]">
-                近 4 天无临期任务
-              </div>
+              <div className="p-6 text-center text-caption text-fg-muted">近 4 天无临期任务</div>
             )}
-          </div>
-        </section>
+          </Card>
+        </Section>
       </div>
-    </div>
+    </FadeIn>
   );
 }

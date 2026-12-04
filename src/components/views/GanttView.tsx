@@ -17,7 +17,7 @@ import {
   ZoomIn,
   ZoomOut,
 } from "lucide-react";
-import { Avatar } from "@/components/ui/primitives";
+import { Avatar, Badge, Button, IconButton, SegmentedControl, Text } from "@/design-system";
 import { reportsApi, tasksApi } from "@/client/api";
 import { addDays, cn, diffDays, formatIsoDate, startOfUtcDay } from "@/shared/utils";
 import {
@@ -993,54 +993,35 @@ export function GanttView({
   return (
     <div className="flex h-full flex-col">
       {/* Slim Single-Row Toolbar */}
-      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-5 py-2">
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-hairline bg-canvas px-5 py-2">
         <div className="flex flex-wrap items-center gap-2.5">
           {/* Group Mode Switcher: By Module/WBS vs By Assignee */}
-          <div className="inline-flex items-center rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-subtle)] p-0.5 text-xs">
-            <button
-              type="button"
-              onClick={() => setGroupBy("module")}
-              className={cn(
-                "inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 transition-all",
-                groupBy === "module"
-                  ? "bg-[var(--bg-surface)] font-medium text-[var(--text-primary)] shadow-xs"
-                  : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-              )}
-            >
-              <Layers className="h-3.5 w-3.5" />
-              按模块 / WBS
-            </button>
-            <button
-              type="button"
-              onClick={() => setGroupBy("assignee")}
-              className={cn(
-                "inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 transition-all",
-                groupBy === "assignee"
-                  ? "bg-[var(--bg-surface)] font-medium text-[var(--text-primary)] shadow-xs"
-                  : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-              )}
-            >
-              <Users className="h-3.5 w-3.5" />
-              按人员
-            </button>
-          </div>
+          <SegmentedControl
+            size="xs"
+            value={groupBy}
+            onChange={setGroupBy}
+            options={[
+              { value: "module", label: "按模块 / WBS", icon: <Layers className="h-3.5 w-3.5" /> },
+              { value: "assignee", label: "按人员", icon: <Users className="h-3.5 w-3.5" /> },
+            ]}
+          />
 
           {/* Crisp Inline Color Legend */}
-          <div className="hidden items-center gap-3 text-[11px] text-[var(--text-muted)] xl:flex">
+          <div className="hidden items-center gap-3 text-caption text-fg-muted xl:flex">
             <span className="inline-flex items-center gap-1.5">
-              <span className="h-2 w-2 rounded-xs bg-[var(--accent)]" />
+              <span className="h-2 w-2 rounded-xs bg-accent" />
               进行中
             </span>
             <span className="inline-flex items-center gap-1.5">
-              <span className="h-2 w-2 rounded-xs border border-[var(--border-strong)] bg-[var(--bg-subtle)]" />
+              <span className="h-2 w-2 rounded-xs border border-strong bg-subtle" />
               待办
             </span>
             <span className="inline-flex items-center gap-1.5">
-              <span className="h-2 w-2 rounded-xs bg-emerald-500/70" />
+              <span className="h-2 w-2 rounded-xs bg-success-solid/75" />
               已完成
             </span>
             <span className="inline-flex items-center gap-1.5">
-              <span className="h-2 w-2 rounded-xs bg-rose-500" />
+              <span className="h-2 w-2 rounded-xs bg-danger-solid" />
               阻塞
             </span>
           </div>
@@ -1051,110 +1032,108 @@ export function GanttView({
                 ? "按人员展示实际执行叶子任务：上下拖拽可跨人改派，左右拖拽调排期并自动级联顺延下游任务（支持一键撤销），单击打开详情"
                 : "拖拽任务条或边缘调整排期将自动顺延下游 FS 依赖任务（支持一键撤销），单击打开任务详情"
             }
-            className="inline-flex h-6 w-6 items-center justify-center rounded-md text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+            className="inline-flex h-6 w-6 items-center justify-center rounded-md text-fg-muted transition-colors duration-[var(--duration-fast)] hover:bg-hover hover:text-fg"
           >
             <HelpCircle className="h-3.5 w-3.5" />
           </span>
         </div>
 
         <div className="flex items-center gap-2">
-          <button
-            type="button"
+          <Button
+            variant="secondary"
+            size="xs"
             onClick={toggleAllCollapse}
             title={isAllCollapsed ? "展开全部分组" : "折叠全部分组"}
-            className="inline-flex h-7 items-center gap-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2.5 text-xs text-[var(--text-secondary)] shadow-xs transition-colors hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+            className="border-hairline text-fg-secondary"
           >
             {isAllCollapsed ? (
               <>
                 <ChevronsUpDown className="h-3.5 w-3.5" />
-                展开
+                <span>展开</span>
               </>
             ) : (
               <>
                 <ChevronsDownUp className="h-3.5 w-3.5" />
-                折叠
+                <span>折叠</span>
               </>
             )}
-          </button>
+          </Button>
 
-          <button
-            type="button"
+          <Button
+            variant="secondary"
+            size="xs"
             onClick={() => scrollToToday("smooth")}
-            className="inline-flex h-7 items-center gap-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2.5 text-xs text-[var(--text-secondary)] shadow-xs transition-colors hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+            className="border-hairline text-fg-secondary"
           >
             <Calendar className="h-3.5 w-3.5" />
-            今日
-          </button>
+            <span>今日</span>
+          </Button>
 
-          <div className="inline-flex items-center rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-subtle)] p-0.5 text-xs">
-            <button
-              type="button"
+          <div className="inline-flex items-center gap-0.5 rounded-control border border-hairline bg-subtle p-0.5">
+            <IconButton
+              size="xs"
               onClick={() => stepZoom(-1)}
               disabled={zoom === "month"}
               title="缩小时间粒度"
-              className="rounded-md p-1 text-[var(--text-muted)] hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)] disabled:opacity-35"
             >
               <ZoomOut className="h-3.5 w-3.5" />
-            </button>
+            </IconButton>
             {(["day", "week", "month"] as ZoomMode[]).map((m) => (
               <button
                 type="button"
                 key={m}
                 onClick={() => setZoom(m)}
                 className={cn(
-                  "rounded-md px-2 py-0.5 transition-all",
+                  "rounded-md px-2 py-0.5 text-caption transition-colors duration-[var(--duration-fast)]",
                   zoom === m
-                    ? "bg-[var(--bg-surface)] font-medium text-[var(--text-primary)] shadow-xs"
-                    : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                    ? "bg-surface font-medium text-fg shadow-ds-xs"
+                    : "text-fg-muted hover:text-fg"
                 )}
               >
                 {m === "day" ? "日" : m === "week" ? "周" : "月"}
               </button>
             ))}
-            <button
-              type="button"
+            <IconButton
+              size="xs"
               onClick={() => stepZoom(1)}
               disabled={zoom === "day"}
               title="放大时间粒度"
-              className="rounded-md p-1 text-[var(--text-muted)] hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)] disabled:opacity-35"
             >
               <ZoomIn className="h-3.5 w-3.5" />
-            </button>
+            </IconButton>
           </div>
 
-          <span className="hidden font-mono-code text-[11px] tabular-nums text-[var(--text-muted)] lg:inline">
+          <Text as="span" variant="mono" tone="muted" className="hidden lg:inline">
             {visibleDependencyCount}/{dependencies.length} 依赖
-          </span>
+          </Text>
         </div>
       </div>
 
       {/* SINGLE UNIFIED SCROLL CONTAINER */}
-      <div ref={scrollRef} className="relative min-h-0 flex-1 overflow-auto bg-[var(--bg-canvas)]">
+      <div ref={scrollRef} className="relative min-h-0 flex-1 overflow-auto bg-canvas">
         <div style={{ width: LEFT_COL_W + totalWidth }} className="relative">
-          {/* Sticky Top Header Row (z-30) */}
+          {/* Sticky Top Header Row */}
           <div
             style={{ height: HEADER_HEIGHT, width: LEFT_COL_W + totalWidth }}
-            className="sticky top-0 z-30 flex border-b border-[var(--border-hairline)] bg-[var(--bg-sidebar)]"
+            className="sticky top-0 z-dropdown flex border-b border-hairline bg-sidebar"
           >
-            {/* Top-left frozen corner (z-40) */}
+            {/* Top-left frozen corner */}
             <div
               style={{ width: LEFT_COL_W }}
-              className="sticky left-0 z-40 flex shrink-0 items-center justify-between border-r border-[var(--border-hairline)] bg-[var(--bg-sidebar)] px-3.5 text-[11px] font-semibold text-[var(--text-secondary)]"
+              className="sticky left-0 z-drawer flex shrink-0 items-center justify-between border-r border-hairline bg-sidebar px-3.5 text-caption font-semibold text-fg-secondary"
             >
               <span>{groupBy === "module" ? "模块 / 任务层级" : "成员 / 执行任务"}</span>
-              <span className="text-[var(--text-muted)]">
-                {groupBy === "module" ? "负责人" : "工时"}
-              </span>
+              <span className="text-fg-muted">{groupBy === "module" ? "负责人" : "工时"}</span>
             </div>
 
             {/* 2-Row Calendar Strip */}
             <div style={{ width: totalWidth }} className="flex shrink-0 flex-col">
-              <div className="flex h-6 border-b border-[var(--border-hairline)]">
+              <div className="flex h-6 border-b border-hairline">
                 {monthSpans.map((span) => (
                   <div
                     key={span.key}
                     style={{ width: span.dayCount * dayWidth }}
-                    className="flex shrink-0 items-center overflow-hidden border-r border-[var(--border-hairline)] px-2 text-[11px] font-semibold text-[var(--text-primary)]"
+                    className="flex shrink-0 items-center overflow-hidden border-r border-hairline px-2 text-caption font-semibold text-fg"
                   >
                     <span className="truncate">{span.label}</span>
                   </div>
@@ -1179,11 +1158,11 @@ export function GanttView({
                       key={d.iso}
                       style={{ width: dayWidth }}
                       className={cn(
-                        "relative flex shrink-0 items-center justify-center border-r border-[var(--border-hairline)]/60 font-mono-code text-[10px] tabular-nums",
+                        "relative flex shrink-0 items-center justify-center border-r border-hairline/60 font-mono-code text-micro tabular-nums",
                         d.isWeekend && "bg-[var(--weekend-bg)]",
                         i === todayIndex
-                          ? "bg-[var(--accent-soft)] font-semibold text-[var(--accent)]"
-                          : "text-[var(--text-muted)]"
+                          ? "bg-accent-soft font-semibold text-accent"
+                          : "text-fg-muted"
                       )}
                     >
                       {label && <span className="whitespace-nowrap">{label}</span>}
@@ -1196,10 +1175,10 @@ export function GanttView({
 
           {/* Unified Body Row */}
           <div className="flex" style={{ height: totalBodyHeight }}>
-            {/* Sticky Left Column (z-20 > bars z-10) */}
+            {/* Sticky Left Column */}
             <div
               style={{ width: LEFT_COL_W }}
-              className="sticky left-0 z-20 shrink-0 border-r border-[var(--border-hairline)] bg-[var(--bg-sidebar)]"
+              className="sticky left-0 z-sticky shrink-0 border-r border-hairline bg-sidebar"
             >
               {rows.map((row) => {
                 const isRowHighlighted = highlightedRowKey === row.rowKey;
@@ -1211,28 +1190,28 @@ export function GanttView({
                       style={{ height: ROW_HEIGHT }}
                       onClick={() => toggleModuleCollapse(row.id)}
                       className={cn(
-                        "flex cursor-pointer select-none items-center justify-between gap-2 border-b border-[var(--border-hairline)] bg-[var(--bg-subtle)]/75 px-3 transition-colors hover:bg-[var(--bg-hover)]",
-                        isRowHighlighted && "ring-2 ring-inset ring-[var(--accent)]"
+                        "flex cursor-pointer select-none items-center justify-between gap-2 border-b border-hairline bg-subtle/75 px-3 transition-colors duration-[var(--duration-fast)] hover:bg-hover",
+                        isRowHighlighted && "ring-2 ring-inset ring-accent"
                       )}
                     >
-                      <span className="flex min-w-0 items-center gap-1.5 text-xs font-semibold text-[var(--text-primary)]">
+                      <span className="flex min-w-0 items-center gap-1.5 text-label font-semibold text-fg">
                         {row.collapsed ? (
-                          <ChevronRight className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
+                          <ChevronRight className="h-3.5 w-3.5 shrink-0 text-fg-muted" />
                         ) : (
-                          <ChevronDown className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
+                          <ChevronDown className="h-3.5 w-3.5 shrink-0 text-fg-muted" />
                         )}
                         <span
-                          className="h-2 w-2 shrink-0 rounded-full"
+                          className="h-2 w-2 shrink-0 rounded-pill"
                           style={{ backgroundColor: row.color }}
                         />
                         <span className="truncate">{row.name}</span>
-                        <span className="shrink-0 font-mono-code text-[10px] font-normal text-[var(--text-muted)]">
+                        <span className="shrink-0 font-mono-code text-micro font-normal text-fg-muted">
                           {row.completedCount}/{row.taskCount}
                         </span>
                       </span>
-                      <span className="shrink-0 font-mono-code text-[11px] tabular-nums text-[var(--text-muted)]">
+                      <Text as="span" variant="mono" tone="muted" className="shrink-0">
                         {row.percent}%
-                      </span>
+                      </Text>
                     </div>
                   );
                 }
@@ -1253,25 +1232,25 @@ export function GanttView({
                       style={{ height: ROW_HEIGHT }}
                       onClick={() => toggleAssigneeCollapse(row.assigneeKey)}
                       className={cn(
-                        "flex cursor-pointer select-none items-center justify-between gap-2 border-b border-[var(--border-hairline)] px-3 transition-colors",
+                        "flex cursor-pointer select-none items-center justify-between gap-2 border-b border-hairline px-3 transition-colors duration-[var(--duration-fast)]",
                         isDropTarget
-                          ? "bg-[var(--accent-soft)] ring-2 ring-inset ring-[var(--accent)]"
-                          : "bg-[var(--bg-subtle)]/75 hover:bg-[var(--bg-hover)]",
-                        isRowHighlighted && "bg-[var(--accent-soft)] ring-2 ring-inset ring-[var(--accent)]"
+                          ? "bg-accent-soft ring-2 ring-inset ring-accent"
+                          : "bg-subtle/75 hover:bg-hover",
+                        isRowHighlighted && "bg-accent-soft ring-2 ring-inset ring-accent"
                       )}
                     >
                       <div className="flex min-w-0 items-center gap-1.5">
                         {row.collapsed ? (
-                          <ChevronRight className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
+                          <ChevronRight className="h-3.5 w-3.5 shrink-0 text-fg-muted" />
                         ) : (
-                          <ChevronDown className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
+                          <ChevronDown className="h-3.5 w-3.5 shrink-0 text-fg-muted" />
                         )}
                         <Avatar name={row.name} color={row.avatarColor} size="xs" />
                         <div className="flex min-w-0 items-center gap-1.5">
-                          <span className="truncate text-xs font-semibold text-[var(--text-primary)]">
+                          <Text as="span" variant="label" className="truncate font-semibold">
                             {row.name}
-                          </span>
-                          <span className="shrink-0 font-mono-code text-[10px] text-[var(--text-muted)]">
+                          </Text>
+                          <span className="shrink-0 font-mono-code text-micro text-fg-muted">
                             {row.activeCount}/{row.taskCount}
                           </span>
                         </div>
@@ -1291,13 +1270,13 @@ export function GanttView({
                               }
                             }}
                             title={`全项目存在 ${row.overloadedDays} 天超载，点击直达人员负载矩阵`}
-                            className="inline-flex items-center gap-0.5 rounded-md bg-rose-500/12 px-1.5 py-0.5 text-[10px] font-medium text-rose-600 hover:bg-rose-500/20 dark:text-rose-400"
+                            className="inline-flex items-center gap-0.5 rounded-md bg-danger-soft px-1.5 py-0.5 text-micro font-medium text-danger transition-opacity hover:opacity-85"
                           >
                             <AlertTriangle className="h-2.5 w-2.5" />
                             {row.overloadedDays}天
                           </button>
                         )}
-                        <span className="font-mono-code text-[10.5px] tabular-nums text-[var(--text-muted)]">
+                        <span className="font-mono-code text-micro tabular-nums text-fg-muted">
                           {row.totalEstimatedHours}h
                         </span>
                         {row.userId && onOpenWorkloadForMember && (
@@ -1311,7 +1290,7 @@ export function GanttView({
                               );
                             }}
                             title="前往「人员负载矩阵」查看每日工时热力"
-                            className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10px] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+                            className="rounded-md border border-hairline bg-surface px-1.5 py-0.5 text-micro text-fg-secondary transition-colors hover:border-strong hover:text-fg"
                           >
                             热力
                           </button>
@@ -1339,15 +1318,15 @@ export function GanttView({
                     onMouseLeave={() => setHoveredTaskId(null)}
                     onClick={() => onSelectTask(t.id)}
                     className={cn(
-                      "flex cursor-pointer items-center justify-between gap-2 border-b border-[var(--border-hairline)] px-3 transition-colors",
+                      "flex cursor-pointer items-center justify-between gap-2 border-b border-hairline px-3 transition-colors duration-[var(--duration-fast)]",
                       groupBy === "module" && row.isSubtask && "pl-7",
                       groupBy === "assignee" && "pl-6",
                       isDropAssignee
-                        ? "bg-[var(--accent-soft)]"
+                        ? "bg-accent-soft"
                         : hoveredTaskId === t.id
-                          ? "bg-[var(--bg-hover)]"
-                          : "bg-[var(--bg-sidebar)] hover:bg-[var(--bg-hover)]",
-                      isRowHighlighted && "bg-[var(--accent-soft)] ring-2 ring-inset ring-[var(--accent)]"
+                          ? "bg-hover"
+                          : "bg-sidebar hover:bg-hover",
+                      isRowHighlighted && "bg-accent-soft ring-2 ring-inset ring-accent"
                     )}
                   >
                     <div className="min-w-0 flex-1">
@@ -1360,7 +1339,7 @@ export function GanttView({
                               toggleParentCollapse(t.id);
                             }}
                             title={row.parentCollapsed ? "展开子任务" : "折叠子任务"}
-                            className="-ml-1 rounded p-0.5 text-[var(--text-muted)] hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)]"
+                            className="-ml-1 rounded p-0.5 text-fg-muted hover:bg-surface hover:text-fg"
                           >
                             {row.parentCollapsed ? (
                               <ChevronRight className="h-3.5 w-3.5" />
@@ -1370,29 +1349,29 @@ export function GanttView({
                           </button>
                         )}
                         {t.isBlocked && (
-                          <AlertOctagon className="h-3 w-3 shrink-0 text-rose-500" />
+                          <AlertOctagon className="h-3 w-3 shrink-0 text-danger" />
                         )}
-                        <span className="shrink-0 font-mono-code text-[10px] text-[var(--text-muted)]">
+                        <span className="shrink-0 font-mono-code text-micro text-fg-muted">
                           {t.key}
                         </span>
                         <span
                           className={cn(
-                            "truncate text-xs text-[var(--text-primary)]",
+                            "truncate text-caption text-fg",
                             row.hasSubtasks && "font-medium"
                           )}
                         >
                           {t.title}
                         </span>
                         {groupBy === "module" && row.hasSubtasks && (
-                          <span className="shrink-0 rounded bg-[var(--bg-subtle)] px-1 py-0.5 font-mono-code text-[9.5px] text-[var(--text-muted)]">
+                          <Badge tone="neutral" size="xs" className="font-mono-code">
                             {t.progress.completed}/{t.progress.total}
-                          </span>
+                          </Badge>
                         )}
                       </div>
 
                       {groupBy === "assignee" && row.parentTask ? (
-                        <div className="mt-0.5 flex items-center gap-1 text-[10px] text-[var(--text-muted)]">
-                          <CornerDownRight className="h-2.5 w-2.5 shrink-0 text-[var(--text-muted)]" />
+                        <div className="mt-0.5 flex items-center gap-1 text-micro text-fg-muted">
+                          <CornerDownRight className="h-2.5 w-2.5 shrink-0 text-fg-muted" />
                           <button
                             type="button"
                             onClick={(e) => {
@@ -1400,7 +1379,7 @@ export function GanttView({
                               onSelectTask(row.parentTask!.id);
                             }}
                             title={`打开父任务详情：${row.parentTask.key} ${row.parentTask.title}`}
-                            className="truncate text-left hover:text-[var(--text-primary)] hover:underline"
+                            className="truncate text-left hover:text-fg hover:underline"
                           >
                             {row.parentTask.key} · {row.parentTask.title}
                           </button>
@@ -1411,15 +1390,15 @@ export function GanttView({
                               jumpToParentInWbs(row.parentTask!);
                             }}
                             title="切回「按模块/WBS」定位该父任务"
-                            className="shrink-0 rounded p-0.5 text-[var(--text-muted)] hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)]"
+                            className="shrink-0 rounded p-0.5 text-fg-muted hover:bg-surface hover:text-fg"
                           >
                             <ListTree className="h-3 w-3" />
                           </button>
                         </div>
                       ) : groupBy === "assignee" && row.moduleName ? (
-                        <div className="mt-0.5 flex items-center gap-1 text-[10px] text-[var(--text-muted)]">
+                        <div className="mt-0.5 flex items-center gap-1 text-micro text-fg-muted">
                           <span
-                            className="h-1.5 w-1.5 shrink-0 rounded-full"
+                            className="h-1.5 w-1.5 shrink-0 rounded-pill"
                             style={{ backgroundColor: row.moduleColor ?? "#71717a" }}
                           />
                           <span className="truncate">{row.moduleName}</span>
@@ -1431,10 +1410,10 @@ export function GanttView({
                       t.assignee ? (
                         <Avatar name={t.assignee.name} color={t.assignee.avatarColor} size="xs" />
                       ) : (
-                        <span className="shrink-0 text-[10px] text-[var(--text-muted)]">—</span>
+                        <span className="shrink-0 text-micro text-fg-muted">—</span>
                       )
                     ) : (
-                      <span className="shrink-0 font-mono-code text-[10.5px] tabular-nums text-[var(--text-muted)]">
+                      <span className="shrink-0 font-mono-code text-micro tabular-nums text-fg-muted">
                         {t.estimatedHours}h
                       </span>
                     )}
@@ -1452,19 +1431,19 @@ export function GanttView({
                     key={d.iso}
                     style={{ width: dayWidth }}
                     className={cn(
-                      "h-full shrink-0 border-r border-[var(--border-hairline)]/50",
+                      "h-full shrink-0 border-r border-hairline/50",
                       d.isWeekend && "bg-[var(--weekend-bg)]",
-                      i === todayIndex && "bg-[var(--accent-soft)]/50"
+                      i === todayIndex && "bg-accent-soft/50"
                     )}
                   />
                 ))}
               </div>
 
-              {/* Today Vertical Accent Line (behind opaque bars) */}
+              {/* Today Vertical Accent Line */}
               {todayIndex >= 0 && todayIndex < days.length && (
                 <div
                   style={{ left: todayIndex * dayWidth + dayWidth / 2 }}
-                  className="pointer-events-none absolute bottom-0 top-0 z-[2] w-[1.5px] bg-[var(--accent)]/60"
+                  className="pointer-events-none absolute bottom-0 top-0 z-[2] w-[1.5px] bg-accent/60"
                 />
               )}
 
@@ -1492,17 +1471,17 @@ export function GanttView({
                     data-gantt-assignee-key={assigneeAttr}
                     style={{ top: idx * ROW_HEIGHT, height: ROW_HEIGHT }}
                     className={cn(
-                      "absolute left-0 right-0 border-b border-[var(--border-hairline)]/60 transition-colors",
+                      "absolute left-0 right-0 border-b border-hairline/60 transition-colors duration-[var(--duration-fast)]",
                       !assigneeAttr && "pointer-events-none",
-                      isGroupRow && "bg-[var(--bg-subtle)]/40",
-                      isDropRow && "bg-[var(--accent-soft)]",
-                      isRowHighlighted && "bg-[var(--accent-soft)]"
+                      isGroupRow && "bg-subtle/40",
+                      isDropRow && "bg-accent-soft",
+                      isRowHighlighted && "bg-accent-soft"
                     )}
                   />
                 );
               })}
 
-              {/* Collapsed Group Summary Bars (z-[8]) */}
+              {/* Collapsed Group Summary Bars */}
               {rows.map((row, idx) => {
                 if (row.kind === "module" && row.collapsed && row.summaryStart && row.summaryDue) {
                   const startOffset = diffDays(timelineStart, row.summaryStart);
@@ -1519,12 +1498,12 @@ export function GanttView({
                       }}
                       title={`${row.name}（${row.summaryStart} ~ ${row.summaryDue} · ${row.percent}%）· 点击展开`}
                       className={cn(
-                        "orbit-card absolute z-[8] flex cursor-pointer items-center rounded-md px-2 text-[10.5px] font-medium text-[var(--text-primary)]",
+                        "absolute z-[8] flex cursor-pointer items-center rounded-md border border-hairline bg-surface px-2 text-micro font-medium text-fg shadow-ds-xs",
                         dragState && "pointer-events-none"
                       )}
                     >
                       <span
-                        className="mr-1.5 h-1.5 w-1.5 shrink-0 rounded-full"
+                        className="mr-1.5 h-1.5 w-1.5 shrink-0 rounded-pill"
                         style={{ backgroundColor: row.color }}
                       />
                       <span className="truncate">
@@ -1552,13 +1531,13 @@ export function GanttView({
                             }}
                             title={`${row.name} · ${sp.key}（${sp.start} ~ ${sp.due}）· 点击展开成员排期`}
                             className={cn(
-                              "absolute z-[8] flex cursor-pointer items-center rounded border bg-[var(--bg-surface)] px-1.5 font-mono-code text-[9.5px] font-medium hover:border-[var(--border-strong)]",
+                              "absolute z-[8] flex cursor-pointer items-center rounded border bg-surface px-1.5 font-mono-code text-micro font-medium hover:border-strong",
                               dragState && "pointer-events-none",
                               sp.isBlocked
-                                ? "border-rose-500/60 text-rose-600 dark:text-rose-400"
+                                ? "border-danger-border text-danger"
                                 : sp.isDone
-                                  ? "border-emerald-500/50 text-emerald-700 dark:text-emerald-400"
-                                  : "border-[var(--accent-border)] text-[var(--text-primary)]"
+                                  ? "border-success-border text-success"
+                                  : "border-accent-border text-fg"
                             )}
                           >
                             <span className="truncate">{sp.key}</span>
@@ -1571,7 +1550,7 @@ export function GanttView({
                 return null;
               })}
 
-              {/* SVG Dependency Arrows Layer (z-[5]) */}
+              {/* SVG Dependency Arrows Layer */}
               <svg
                 width={totalWidth}
                 height={totalBodyHeight}
@@ -1635,7 +1614,7 @@ export function GanttView({
                 })}
               </svg>
 
-              {/* Draggable Opaque Task Bars (z-10, cleanly masks Today line behind text) */}
+              {/* Draggable Opaque Task Bars */}
               {rows.map((row, idx) => {
                 if (row.kind !== "task") return null;
                 const t = row.task;
@@ -1647,23 +1626,23 @@ export function GanttView({
                 const isDragging = dragState?.taskId === t.id;
 
                 const barSurface = t.isBlocked
-                  ? "bg-[var(--bg-surface)] border-rose-500/50 text-[var(--text-primary)]"
+                  ? "bg-surface border-danger-border text-fg"
                   : isDone
-                    ? "bg-[var(--bg-surface)] border-emerald-500/40 text-[var(--text-secondary)]"
+                    ? "bg-surface border-success-border text-fg-secondary"
                     : t.isOverdue
-                      ? "bg-[var(--bg-surface)] border-amber-500/50 text-[var(--text-primary)]"
+                      ? "bg-surface border-warning-border text-fg"
                       : t.subtaskCount > 0
-                        ? "bg-[var(--bg-subtle)] border-[var(--border-strong)] text-[var(--text-primary)]"
+                        ? "bg-subtle border-strong text-fg"
                         : isTodo
-                          ? "bg-[var(--bg-surface)] border-[var(--border-strong)] text-[var(--text-primary)]"
-                          : "bg-[var(--accent)] border-[var(--accent)] text-white";
+                          ? "bg-surface border-strong text-fg"
+                          : "bg-accent border-accent text-white";
 
                 const leftCapColor = t.isBlocked
-                  ? "bg-rose-500"
+                  ? "bg-danger-solid"
                   : isDone
-                    ? "bg-emerald-500"
+                    ? "bg-success-solid"
                     : t.isOverdue
-                      ? "bg-amber-500"
+                      ? "bg-warning-solid"
                       : null;
 
                 return (
@@ -1684,11 +1663,11 @@ export function GanttView({
                         : "单击看详情 / 拖动调期"
                     }`}
                     className={cn(
-                      "group absolute z-10 flex select-none items-center overflow-hidden rounded-md border px-2 text-[11px] font-medium shadow-xs transition-shadow",
+                      "group absolute z-10 flex select-none items-center overflow-hidden rounded-md border px-2 text-caption font-medium shadow-ds-xs transition-shadow duration-[var(--duration-fast)]",
                       canWrite ? "cursor-grab active:cursor-grabbing" : "cursor-pointer",
                       barSurface,
                       leftCapColor && "pl-2.5",
-                      isDragging && "z-[15] shadow-lg ring-2 ring-[var(--accent)]"
+                      isDragging && "z-[15] shadow-ds-popover ring-2 ring-accent"
                     )}
                   >
                     {leftCapColor && (
@@ -1703,7 +1682,7 @@ export function GanttView({
                     )}
 
                     <span className="truncate">
-                      <span className="font-mono-code text-[10px] opacity-80">{t.key}</span>{" "}
+                      <span className="font-mono-code text-micro opacity-80">{t.key}</span>{" "}
                       {t.title}
                     </span>
 
@@ -1732,19 +1711,21 @@ export function GanttView({
               left: dragState.clientX + 14,
               top: dragState.clientY + 12,
             }}
-            className="orbit-popover pointer-events-none fixed z-50 flex items-center gap-2 rounded-lg border border-[var(--accent-border)] px-3 py-1.5 text-xs font-medium text-[var(--text-primary)]"
+            className="pointer-events-none fixed z-modal flex items-center gap-2 rounded-control border border-accent-border bg-elevated px-3 py-1.5 text-caption font-medium text-fg shadow-ds-popover"
           >
-            <span className="font-mono-code text-[11px] text-[var(--accent)]">{dragState.key}</span>
+            <Text as="span" variant="mono" tone="accent">
+              {dragState.key}
+            </Text>
             <span className="max-w-[160px] truncate">{dragState.title}</span>
             {dragState.targetAssigneeKey !== dragState.fromAssigneeKey && (
-              <span className="rounded bg-[var(--accent-soft)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--accent)]">
+              <Badge tone="accent" size="xs">
                 → {userNameByKey.get(dragState.targetAssigneeKey) ?? "新成员"}
-              </span>
+              </Badge>
             )}
             {dragState.deltaDays !== 0 && !dragState.overAssigneeHeader && (
-              <span className="rounded bg-amber-500/15 px-1.5 py-0.5 font-mono-code text-[10px] font-semibold text-amber-700 dark:text-amber-300">
+              <Badge tone="warning" size="xs" className="font-mono-code">
                 {dragState.deltaDays > 0 ? `+${dragState.deltaDays}` : dragState.deltaDays} 天
-              </span>
+              </Badge>
             )}
           </div>
         )}

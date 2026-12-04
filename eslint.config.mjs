@@ -24,6 +24,39 @@ const SERVER_ONLY_PATTERNS = [
   },
 ];
 
+const DESIGN_SYSTEM_SYNTAX_RULES = [
+  {
+    selector: "Literal[value=/\\btext-\\[\\d+(?:\\.\\d+)?px\\]/]",
+    message:
+      "禁止手写任意像素字号（text-[*px]），请使用设计系统语义字阶（text-display / page-title / section-title / body / label / caption / micro）。",
+  },
+  {
+    selector: "TemplateElement[value.raw=/\\btext-\\[\\d+(?:\\.\\d+)?px\\]/]",
+    message:
+      "禁止手写任意像素字号（text-[*px]），请使用设计系统语义字阶（text-display / page-title / section-title / body / label / caption / micro）。",
+  },
+  {
+    selector: "Literal[value=/\\borbit-(?:btn-primary|input|card|popover|modal)\\b/]",
+    message: "禁止使用已废弃的 .orbit-* 过渡样式类，请直接使用 @/design-system 中的受控组件。",
+  },
+  {
+    selector: "TemplateElement[value.raw=/\\borbit-(?:btn-primary|input|card|popover|modal)\\b/]",
+    message: "禁止使用已废弃的 .orbit-* 过渡样式类，请直接使用 @/design-system 中的受控组件。",
+  },
+  {
+    selector:
+      "Literal[value=/\\b(?:bg|text|border)-(?:rose|emerald|amber|sky|blue|indigo|violet|purple|slate|zinc|red|green|yellow)-\\d+\\b/]",
+    message:
+      "禁止在业务视图散写原始 Tailwind 色板，请使用设计系统语义色（success / warning / danger / info / accent / fg / surface）。",
+  },
+  {
+    selector:
+      "TemplateElement[value.raw=/\\b(?:bg|text|border)-(?:rose|emerald|amber|sky|blue|indigo|violet|purple|slate|zinc|red|green|yellow)-\\d+\\b/]",
+    message:
+      "禁止在业务视图散写原始 Tailwind 色板，请使用设计系统语义色（success / warning / danger / info / accent / fg / surface）。",
+  },
+];
+
 const eslintConfig = [
   {
     ignores: [
@@ -34,12 +67,28 @@ const eslintConfig = [
     ],
   },
   ...compat.extends("next/core-web-vitals", "next/typescript"),
-  // 1. Frontend boundary: forbid any server imports
+  // 1. Design System boundary: pure tokens, motion & UI primitives (zero feature/API/server coupling)
+  {
+    files: ["src/design-system/**/*.{ts,tsx}"],
+    rules: {
+      "no-restricted-imports": [
+        "error",
+        {
+          patterns: [
+            ...SERVER_ONLY_PATTERNS,
+            {
+              group: ["@/client/*", "@/client/**", "@/components/*", "@/components/**"],
+              message: "设计系统层 (src/design-system) 必须保持纯净，禁止反向导入 client API 或业务组件。",
+            },
+          ],
+        },
+      ],
+    },
+  },
+  // 2. Frontend client layer boundary: forbid any server imports
   {
     files: [
-      "src/components/**/*.{ts,tsx}",
       "src/client/**/*.{ts,tsx}",
-      "src/app/**/page.{ts,tsx}",
       "src/app/layout.{ts,tsx}",
     ],
     rules: {
@@ -51,7 +100,7 @@ const eslintConfig = [
       ],
     },
   },
-  // 2. UI component boundary: force all network calls through @/client/api domain SDKs
+  // 3. UI components & pages boundary: enforce @/client/api, @/design-system, and zero style drift
   {
     files: ["src/components/**/*.{ts,tsx}", "src/app/**/page.{ts,tsx}"],
     rules: {
@@ -63,6 +112,14 @@ const eslintConfig = [
             {
               group: ["@/client/api/http"],
               message: "UI 组件禁止直接导入底层 HTTP 客户端，请使用 @/client/api 暴露的领域 API。",
+            },
+            {
+              group: ["motion", "motion/*", "framer-motion"],
+              message: "UI 组件禁止直接导入 motion/react，请统一通过 @/design-system/motion 使用标准动效原语。",
+            },
+            {
+              group: ["@/components/ui/*", "@/components/ui/**"],
+              message: "通用 UI 组件已统一迁入 @/design-system，业务组件请从 @/components/domain 导入。",
             },
           ],
         },
@@ -78,9 +135,10 @@ const eslintConfig = [
           message: "UI 组件禁止直接实例化 EventSource，请使用 @/client/api 中的 subscribeRealtimeEvents。",
         },
       ],
+      "no-restricted-syntax": ["error", ...DESIGN_SYSTEM_SYNTAX_RULES],
     },
   },
-  // 3. Backend boundary: forbid client/UI imports
+  // 4. Backend boundary: forbid client, design-system, and UI imports
   {
     files: [
       "src/server/**/*.{ts,tsx}",
@@ -93,19 +151,27 @@ const eslintConfig = [
         {
           patterns: [
             {
-              group: ["@/client/*", "@/client/**", "@/components/*", "@/components/**"],
-              message: "后端代码禁止导入前端模块 (@/client/*, @/components/*)。",
+              group: [
+                "@/client/*",
+                "@/client/**",
+                "@/components/*",
+                "@/components/**",
+                "@/design-system",
+                "@/design-system/*",
+                "@/design-system/**",
+              ],
+              message: "后端代码禁止导入前端模块 (@/client/*, @/components/*, @/design-system/*)。",
             },
             {
-              group: ["react", "react-dom", "next-themes", "@dnd-kit/*", "lucide-react"],
-              message: "后端代码禁止导入前端 UI 框架与组件库。",
+              group: ["react", "react-dom", "next-themes", "@dnd-kit/*", "lucide-react", "motion", "motion/*"],
+              message: "后端代码禁止导入前端 UI 框架、动效库与组件库。",
             },
           ],
         },
       ],
     },
   },
-  // 4. Shared boundary: keep isomorphic & dependency-free from both client and server layers
+  // 5. Shared boundary: keep isomorphic & dependency-free
   {
     files: ["src/shared/**/*.{ts,tsx}"],
     rules: {
@@ -121,12 +187,17 @@ const eslintConfig = [
                 "@/server/**",
                 "@/components/*",
                 "@/components/**",
+                "@/design-system",
+                "@/design-system/*",
+                "@/design-system/**",
                 "@prisma/client",
                 "next/*",
                 "react",
                 "react-dom",
+                "motion",
+                "motion/*",
               ],
-              message: "src/shared 仅允许存放前后端共享的纯类型与纯函数，禁止依赖 client/server/Next/React/Prisma。",
+              message: "src/shared 仅允许存放前后端共享的纯类型与纯函数，禁止依赖 client/server/design-system/Next/React/Prisma。",
             },
           ],
         },

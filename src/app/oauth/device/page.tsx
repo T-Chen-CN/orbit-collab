@@ -13,7 +13,7 @@ export default function OAuthDevicePage() {
   return (
     <Suspense
       fallback={
-        <div className="flex min-h-screen items-center justify-center text-xs text-[var(--text-muted)]">
+        <div className="flex min-h-screen items-center justify-center text-caption text-fg-muted">
           正在加载设备授权页...
         </div>
       }

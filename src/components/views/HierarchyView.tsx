@@ -10,17 +10,23 @@ import {
   Plus,
   Sparkles,
 } from "lucide-react";
+import { projectsApi, tasksApi } from "@/client/api";
+import { BlockerBadge, PriorityBadge, RoleTagBadge, StatusPill } from "@/components/domain";
 import {
   Avatar,
-  BlockerBadge,
+  Badge,
+  Button,
+  Card,
+  FadeIn,
+  Field,
+  Input,
   Modal,
-  PriorityBadge,
+  PageHeader,
   ProgressBar,
-  RoleTagBadge,
-  StatusPill,
-} from "@/components/ui/primitives";
-import { projectsApi, tasksApi } from "@/client/api";
-import { ProjectWorkspaceData, TaskItem, UserSummary } from "@/shared/types/orbit";
+  Select,
+  Text,
+} from "@/design-system";
+import type { ProjectWorkspaceData, TaskItem, UserSummary } from "@/shared/types/orbit";
 
 export function HierarchyView({
   workspace,
@@ -182,13 +188,14 @@ export function HierarchyView({
     return (
       <React.Fragment key={task.id}>
         <div
-          className="group flex items-center gap-2 border-b border-[var(--border-hairline)] px-4 py-2 transition-colors hover:bg-[var(--bg-hover)]"
+          className="group flex items-center gap-2 border-b border-hairline px-4 py-2 transition-colors duration-[var(--duration-fast)] hover:bg-hover"
           style={{ paddingLeft: `${depth * 24 + 16}px` }}
         >
           {hasSubs ? (
             <button
+              type="button"
               onClick={() => toggle(`task:${task.id}`)}
-              className="rounded p-0.5 text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+              className="rounded p-0.5 text-fg-muted hover:text-fg"
             >
               {isCollapsed ? (
                 <ChevronRight className="h-3.5 w-3.5" />
@@ -197,34 +204,38 @@ export function HierarchyView({
               )}
             </button>
           ) : (
-            <span className="inline-block w-4 shrink-0 text-center text-[var(--text-muted)]">
+            <span className="inline-block w-4 shrink-0 text-center text-fg-muted">
               {depth > 0 ? "└" : "•"}
             </span>
           )}
 
           <button
+            type="button"
             onClick={() => onSelectTask(task.id)}
             className="flex min-w-0 flex-1 items-center gap-2 text-left"
           >
-            <span className="shrink-0 font-mono-code text-[11px] text-[var(--text-muted)]">
+            <Text as="span" variant="mono" tone="muted" className="shrink-0">
               {task.key}
-            </span>
-            <span className="truncate text-[13px] font-medium text-[var(--text-primary)]">
+            </Text>
+            <Text as="span" variant="label" className="truncate">
               {task.title}
-            </span>
+            </Text>
             <RoleTagBadge tag={task.roleTag} />
             {task.isBlocked && <BlockerBadge reason={task.blockReason} />}
             {task.isOverdue && (
-              <span className="shrink-0 whitespace-nowrap rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-500">
+              <Badge tone="warning" size="xs">
                 超期
-              </span>
+              </Badge>
             )}
           </button>
 
           {/* Actions on hover for parent tasks */}
           {canWrite && !task.parentId && (
             <div className="hidden items-center gap-1 group-hover:flex">
-              <button
+              <Button
+                variant="secondary"
+                size="xs"
+                className="h-6 px-1.5 text-caption"
                 onClick={() =>
                   setQuickTaskTarget({
                     moduleId: task.moduleId,
@@ -232,13 +243,15 @@ export function HierarchyView({
                     label: `${task.key} 子任务`,
                   })
                 }
-                className="inline-flex items-center gap-1 rounded border border-[var(--border-strong)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
               >
                 <Plus className="h-3 w-3" />
-                子任务
-              </button>
+                <span>子任务</span>
+              </Button>
               {!hasSubs && (
-                <button
+                <Button
+                  variant="secondary"
+                  size="xs"
+                  className="h-6 border-hairline px-1.5 text-caption text-fg-secondary"
                   onClick={() => {
                     const memberUsers = users.filter((u) => u.role !== "VIEWER");
                     setSplitRows([
@@ -269,11 +282,10 @@ export function HierarchyView({
                     ]);
                     setSplitTarget(task);
                   }}
-                  className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[11px] font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
                 >
-                  <Sparkles className="h-3 w-3 text-[var(--accent)]" />
-                  一键拆角色
-                </button>
+                  <Sparkles className="h-3 w-3 text-accent" />
+                  <span>一键拆角色</span>
+                </Button>
               )}
             </div>
           )}
@@ -282,9 +294,9 @@ export function HierarchyView({
           {hasSubs && (
             <div className="flex w-24 shrink-0 items-center gap-1.5 tabular-nums">
               <ProgressBar percent={task.progress.percent} height="h-1" className="w-12" />
-              <span className="font-mono-code text-[11px] text-[var(--text-secondary)]">
+              <Text as="span" variant="mono" tone="secondary">
                 {task.progress.completed}/{task.progress.total}
-              </span>
+              </Text>
             </div>
           )}
 
@@ -296,18 +308,22 @@ export function HierarchyView({
             <PriorityBadge priority={task.priority} compact />
           </div>
 
-          <div className="hidden w-36 shrink-0 font-mono-code text-[11px] tabular-nums text-[var(--text-muted)] xl:block">
-            {task.startDate && task.dueDate ? `${task.startDate.slice(5)} → ${task.dueDate.slice(5)}` : "未排期"}
-          </div>
+          <Text as="div" variant="mono" tone="muted" className="hidden w-36 shrink-0 xl:block">
+            {task.startDate && task.dueDate
+              ? `${task.startDate.slice(5)} → ${task.dueDate.slice(5)}`
+              : "未排期"}
+          </Text>
 
           <div className="w-24 shrink-0">
             {task.assignee ? (
-              <span className="flex items-center gap-1.5 text-xs text-[var(--text-secondary)]">
+              <span className="flex items-center gap-1.5 text-caption text-fg-secondary">
                 <Avatar name={task.assignee.name} color={task.assignee.avatarColor} size="xs" />
                 <span className="truncate">{task.assignee.name}</span>
               </span>
             ) : (
-              <span className="text-[11px] text-[var(--text-muted)]">未指派</span>
+              <Text as="span" variant="caption" tone="muted">
+                未指派
+              </Text>
             )}
           </div>
         </div>
@@ -321,81 +337,69 @@ export function HierarchyView({
   const unassignedModuleTasks = tasks.filter((t) => !t.moduleId && !t.parentId);
 
   return (
-    <div className="mx-auto max-w-[1240px] space-y-5 px-6 py-6">
-      {/* Header */}
-      <div className="flex flex-wrap items-end justify-between gap-3">
-        <div>
-          <h1 className="text-[19px] font-semibold tracking-[-0.02em] text-[var(--text-primary)]">
-            WBS 层级拆解与进度汇总
-          </h1>
-          <p className="mt-1 text-xs text-[var(--text-secondary)]">
-            里程碑 → 功能模块 → 父任务 / 子任务，所有进度自动按已完成叶子任务占比向上汇总。
-          </p>
-        </div>
-
-        <div className="flex items-center gap-2">
-          {isAdmin && (
+    <FadeIn className="mx-auto max-w-[1240px] space-y-5 px-6 py-6">
+      <PageHeader
+        title="WBS 层级拆解与进度汇总"
+        description="里程碑 → 功能模块 → 父任务 / 子任务，所有进度自动按已完成叶子任务占比向上汇总。"
+        actions={
+          isAdmin && (
             <>
-              <button
-                type="button"
-                onClick={() => setNewMilestoneOpen(true)}
-                className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3 text-xs font-medium text-[var(--text-secondary)] shadow-xs transition-colors hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
-              >
+              <Button variant="secondary" size="sm" onClick={() => setNewMilestoneOpen(true)}>
                 <Flag className="h-3.5 w-3.5" />
-                新建里程碑
-              </button>
-              <button
-                type="button"
+                <span>新建里程碑</span>
+              </Button>
+              <Button
+                variant="primary"
+                size="sm"
                 onClick={() => {
                   setModMilestoneId(milestones[0]?.id ?? "");
                   setNewModuleOpen(true);
                 }}
-                className="orbit-btn-primary inline-flex h-8 items-center gap-1.5 rounded-lg px-3 text-xs font-medium"
               >
                 <FolderPlus className="h-3.5 w-3.5" />
-                新建模块
-              </button>
+                <span>新建模块</span>
+              </Button>
             </>
-          )}
-        </div>
-      </div>
+          )
+        }
+      />
 
       {/* Tree Container */}
-      <div className="orbit-card overflow-hidden rounded-xl">
+      <Card className="overflow-hidden">
         {milestones.map((ms) => {
           const msMods = modules.filter((m) => m.milestoneId === ms.id);
           const msCollapsed = collapsed[`ms:${ms.id}`];
 
           return (
-            <div key={ms.id} className="border-b border-[var(--border-hairline)] last:border-b-0">
+            <div key={ms.id} className="border-b border-hairline last:border-b-0">
               {/* Milestone Row */}
-              <div className="flex items-center justify-between gap-3 bg-[var(--bg-sidebar)] px-4 py-2.5">
+              <div className="flex items-center justify-between gap-3 bg-sidebar px-4 py-2.5">
                 <button
                   type="button"
                   onClick={() => toggle(`ms:${ms.id}`)}
                   className="flex items-center gap-2 text-left"
                 >
                   {msCollapsed ? (
-                    <ChevronRight className="h-4 w-4 text-[var(--text-muted)]" />
+                    <ChevronRight className="h-4 w-4 text-fg-muted" />
                   ) : (
-                    <ChevronDown className="h-4 w-4 text-[var(--text-muted)]" />
+                    <ChevronDown className="h-4 w-4 text-fg-muted" />
                   )}
-                  <Flag className="h-3.5 w-3.5 text-[var(--text-muted)]" />
-                  <span className="text-[13px] font-semibold text-[var(--text-primary)]">
+                  <Flag className="h-3.5 w-3.5 text-fg-muted" />
+                  <Text as="span" variant="label" className="font-semibold">
                     {ms.name}
-                  </span>
+                  </Text>
                   {ms.dueDate && (
-                    <span className="font-mono-code text-[11px] text-[var(--text-muted)]">
+                    <Text as="span" variant="mono" tone="muted">
                       截止 {ms.dueDate}
-                    </span>
+                    </Text>
                   )}
                 </button>
 
                 <div className="flex items-center gap-3 tabular-nums">
                   <ProgressBar percent={ms.progress.percent} color="var(--accent)" className="w-24" />
-                  <span className="w-24 text-right font-mono-code text-xs font-medium text-[var(--text-primary)]">
+                  <Text as="span" variant="mono" className="w-24 text-right font-medium">
                     {ms.progress.percent}% ({ms.progress.completed}/{ms.progress.total})
-                  </span>
+                  </Text>
                 </div>
               </div>
 
@@ -407,30 +411,32 @@ export function HierarchyView({
 
                   return (
                     <div key={mod.id}>
-                      <div className="flex items-center justify-between gap-3 border-t border-[var(--border-hairline)] bg-[var(--bg-subtle)]/45 px-4 py-2 pl-8">
+                      <div className="flex items-center justify-between gap-3 border-t border-hairline bg-subtle/45 px-4 py-2 pl-8">
                         <button
                           type="button"
                           onClick={() => toggle(`mod:${mod.id}`)}
                           className="flex items-center gap-2 text-left"
                         >
                           {modCollapsed ? (
-                            <ChevronRight className="h-3.5 w-3.5 text-[var(--text-muted)]" />
+                            <ChevronRight className="h-3.5 w-3.5 text-fg-muted" />
                           ) : (
-                            <ChevronDown className="h-3.5 w-3.5 text-[var(--text-muted)]" />
+                            <ChevronDown className="h-3.5 w-3.5 text-fg-muted" />
                           )}
                           <span
-                            className="h-2 w-2 rounded-full"
+                            className="h-2 w-2 rounded-pill"
                             style={{ backgroundColor: mod.color }}
                           />
-                          <span className="text-xs font-semibold text-[var(--text-primary)]">
+                          <Text as="span" variant="label" className="font-semibold">
                             {mod.name}
-                          </span>
+                          </Text>
                         </button>
 
                         <div className="flex items-center gap-3">
                           {canWrite && (
-                            <button
-                              type="button"
+                            <Button
+                              variant="ghost"
+                              size="xs"
+                              className="h-6 px-2"
                               onClick={() =>
                                 setQuickTaskTarget({
                                   moduleId: mod.id,
@@ -438,22 +444,16 @@ export function HierarchyView({
                                   label: `模块「${mod.name}」`,
                                 })
                               }
-                              className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                             >
                               <Plus className="h-3 w-3" />
-                              加任务
-                            </button>
+                              <span>加任务</span>
+                            </Button>
                           )}
                           <div className="flex items-center gap-2 tabular-nums">
-                            <ProgressBar
-                              percent={mod.progress.percent}
-                              color={mod.progress.percent === 100 ? "#10b981" : "var(--accent)"}
-                              height="h-1"
-                              className="w-20"
-                            />
-                            <span className="w-20 text-right font-mono-code text-[11px] text-[var(--text-secondary)]">
+                            <ProgressBar percent={mod.progress.percent} height="h-1" className="w-20" />
+                            <Text as="span" variant="mono" tone="secondary" className="w-20 text-right">
                               {mod.progress.completed}/{mod.progress.total} ({mod.progress.percent}%)
-                            </span>
+                            </Text>
                           </div>
                         </div>
                       </div>
@@ -462,7 +462,7 @@ export function HierarchyView({
                         (modTasks.length > 0 ? (
                           modTasks.map((t) => renderTaskRow(t, 1))
                         ) : (
-                          <div className="border-t border-[var(--border-hairline)] py-3 pl-16 text-xs text-[var(--text-muted)]">
+                          <div className="border-t border-hairline py-3 pl-16 text-caption text-fg-muted">
                             该模块暂无任务
                           </div>
                         ))}
@@ -477,30 +477,32 @@ export function HierarchyView({
           const modTasks = tasks.filter((t) => t.moduleId === mod.id && !t.parentId);
           const modCollapsed = collapsed[`mod:${mod.id}`];
           return (
-            <div key={mod.id} className="border-t border-[var(--border-hairline)]">
-              <div className="flex items-center justify-between gap-3 bg-[var(--bg-subtle)]/45 px-4 py-2">
+            <div key={mod.id} className="border-t border-hairline">
+              <div className="flex items-center justify-between gap-3 bg-subtle/45 px-4 py-2">
                 <button
                   type="button"
                   onClick={() => toggle(`mod:${mod.id}`)}
                   className="flex items-center gap-2 text-left"
                 >
                   {modCollapsed ? (
-                    <ChevronRight className="h-3.5 w-3.5 text-[var(--text-muted)]" />
+                    <ChevronRight className="h-3.5 w-3.5 text-fg-muted" />
                   ) : (
-                    <ChevronDown className="h-3.5 w-3.5 text-[var(--text-muted)]" />
+                    <ChevronDown className="h-3.5 w-3.5 text-fg-muted" />
                   )}
                   <span
-                    className="h-2 w-2 rounded-full"
+                    className="h-2 w-2 rounded-pill"
                     style={{ backgroundColor: mod.color }}
                   />
-                  <span className="text-xs font-semibold text-[var(--text-primary)]">
+                  <Text as="span" variant="label" className="font-semibold">
                     未归属里程碑 · {mod.name}
-                  </span>
+                  </Text>
                 </button>
                 <div className="flex items-center gap-3">
                   {canWrite && (
-                    <button
-                      type="button"
+                    <Button
+                      variant="ghost"
+                      size="xs"
+                      className="h-6 px-2"
                       onClick={() =>
                         setQuickTaskTarget({
                           moduleId: mod.id,
@@ -508,22 +510,21 @@ export function HierarchyView({
                           label: `模块「${mod.name}」`,
                         })
                       }
-                      className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                     >
                       <Plus className="h-3 w-3" />
-                      加任务
-                    </button>
+                      <span>加任务</span>
+                    </Button>
                   )}
-                  <span className="font-mono-code text-[11px] text-[var(--text-secondary)]">
+                  <Text as="span" variant="mono" tone="secondary">
                     {mod.progress.completed}/{mod.progress.total} ({mod.progress.percent}%)
-                  </span>
+                  </Text>
                 </div>
               </div>
               {!modCollapsed &&
                 (modTasks.length > 0 ? (
                   modTasks.map((t) => renderTaskRow(t, 0))
                 ) : (
-                  <div className="border-t border-[var(--border-hairline)] py-3 pl-10 text-xs text-[var(--text-muted)]">
+                  <div className="border-t border-hairline py-3 pl-10 text-caption text-fg-muted">
                     该模块暂无任务
                   </div>
                 ))}
@@ -532,16 +533,16 @@ export function HierarchyView({
         })}
 
         {unassignedModuleTasks.length > 0 && (
-          <div className="border-t border-[var(--border-hairline)]">
-            <div className="flex items-center justify-between bg-[var(--bg-subtle)]/45 px-4 py-2">
-              <span className="text-xs font-semibold text-[var(--text-primary)]">
+          <div className="border-t border-hairline">
+            <div className="flex items-center justify-between bg-subtle/45 px-4 py-2">
+              <Text variant="label" className="font-semibold">
                 未归属模块任务 ({unassignedModuleTasks.length})
-              </span>
+              </Text>
             </div>
             {unassignedModuleTasks.map((t) => renderTaskRow(t, 0))}
           </div>
         )}
-      </div>
+      </Card>
 
       {/* Modals */}
       <Modal
@@ -550,83 +551,58 @@ export function HierarchyView({
         title="新建阶段里程碑"
       >
         <form onSubmit={handleCreateMilestone} className="space-y-3.5">
-          <div>
-            <label className="mb-1.5 block text-xs font-medium text-[var(--text-primary)]">
-              里程碑名称
-            </label>
-            <input
+          <Field label="里程碑名称" required>
+            <Input
               required
               value={msName}
               onChange={(e) => setMsName(e.target.value)}
               placeholder="例如：M4 · 国际化与高可用升级"
-              className="orbit-input h-9 w-full rounded-lg px-3 text-xs"
             />
-          </div>
+          </Field>
           <div className="grid grid-cols-2 gap-3">
-            <div>
-              <label className="mb-1.5 block text-xs font-medium text-[var(--text-primary)]">
-                开始日期
-              </label>
-              <input
+            <Field label="开始日期">
+              <Input
                 type="date"
                 value={msStart}
                 onChange={(e) => setMsStart(e.target.value)}
-                className="orbit-input h-9 w-full rounded-lg px-3 font-mono-code text-xs"
+                className="font-mono-code"
               />
-            </div>
-            <div>
-              <label className="mb-1.5 block text-xs font-medium text-[var(--text-primary)]">
-                目标截止日期
-              </label>
-              <input
+            </Field>
+            <Field label="目标截止日期">
+              <Input
                 type="date"
                 value={msDue}
                 onChange={(e) => setMsDue(e.target.value)}
-                className="orbit-input h-9 w-full rounded-lg px-3 font-mono-code text-xs"
+                className="font-mono-code"
               />
-            </div>
+            </Field>
           </div>
-          <div className="flex justify-end gap-2 border-t border-[var(--border-hairline)] pt-3.5">
-            <button
-              type="button"
-              onClick={() => setNewMilestoneOpen(false)}
-              className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3.5 py-1.5 text-xs font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
-            >
+          <div className="flex justify-end gap-2 border-t border-hairline pt-3.5">
+            <Button variant="secondary" onClick={() => setNewMilestoneOpen(false)}>
               取消
-            </button>
-            <button
-              type="submit"
-              className="orbit-btn-primary rounded-lg px-4 py-1.5 text-xs font-medium"
-            >
+            </Button>
+            <Button type="submit" variant="primary">
               创建
-            </button>
+            </Button>
           </div>
         </form>
       </Modal>
 
       <Modal open={newModuleOpen} onClose={() => setNewModuleOpen(false)} title="新建功能模块">
         <form onSubmit={handleCreateModule} className="space-y-3.5">
-          <div>
-            <label className="mb-1.5 block text-xs font-medium text-[var(--text-primary)]">
-              模块名称
-            </label>
-            <input
+          <Field label="模块名称" required>
+            <Input
               required
               value={modName}
               onChange={(e) => setModName(e.target.value)}
               placeholder="例如：开放 MCP 集成网关"
-              className="orbit-input h-9 w-full rounded-lg px-3 text-xs"
             />
-          </div>
+          </Field>
           <div className="grid grid-cols-2 gap-3">
-            <div>
-              <label className="mb-1.5 block text-xs font-medium text-[var(--text-primary)]">
-                所属里程碑
-              </label>
-              <select
+            <Field label="所属里程碑">
+              <Select
                 value={modMilestoneId}
                 onChange={(e) => setModMilestoneId(e.target.value)}
-                className="orbit-input h-9 w-full rounded-lg px-2.5 text-xs"
               >
                 <option value="">暂不归属</option>
                 {milestones.map((m) => (
@@ -634,34 +610,24 @@ export function HierarchyView({
                     {m.name}
                   </option>
                 ))}
-              </select>
-            </div>
-            <div>
-              <label className="mb-1.5 block text-xs font-medium text-[var(--text-primary)]">
-                标识色
-              </label>
+              </Select>
+            </Field>
+            <Field label="标识色">
               <input
                 type="color"
                 value={modColor}
                 onChange={(e) => setModColor(e.target.value)}
-                className="h-9 w-full cursor-pointer rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] p-1"
+                className="h-9 w-full cursor-pointer rounded-control border border-strong bg-surface p-1"
               />
-            </div>
+            </Field>
           </div>
-          <div className="flex justify-end gap-2 border-t border-[var(--border-hairline)] pt-3.5">
-            <button
-              type="button"
-              onClick={() => setNewModuleOpen(false)}
-              className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3.5 py-1.5 text-xs font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
-            >
+          <div className="flex justify-end gap-2 border-t border-hairline pt-3.5">
+            <Button variant="secondary" onClick={() => setNewModuleOpen(false)}>
               取消
-            </button>
-            <button
-              type="submit"
-              className="orbit-btn-primary rounded-lg px-4 py-1.5 text-xs font-medium"
-            >
+            </Button>
+            <Button type="submit" variant="primary">
               创建
-            </button>
+            </Button>
           </div>
         </form>
       </Modal>
@@ -672,28 +638,20 @@ export function HierarchyView({
         title={`新建任务 · ${quickTaskTarget?.label ?? ""}`}
       >
         <form onSubmit={handleQuickCreateTask} className="space-y-3.5">
-          <div>
-            <label className="mb-1.5 block text-xs font-medium text-[var(--text-primary)]">
-              任务标题
-            </label>
-            <input
+          <Field label="任务标题" required>
+            <Input
               required
               autoFocus
               value={taskTitle}
               onChange={(e) => setTaskTitle(e.target.value)}
               placeholder="输入具体的开发或交付任务..."
-              className="orbit-input h-9 w-full rounded-lg px-3 text-xs"
             />
-          </div>
+          </Field>
           <div className="grid grid-cols-3 gap-2.5">
-            <div>
-              <label className="mb-1.5 block text-xs font-medium text-[var(--text-primary)]">
-                负责人
-              </label>
-              <select
+            <Field label="负责人">
+              <Select
                 value={taskAssigneeId}
                 onChange={(e) => setTaskAssigneeId(e.target.value)}
-                className="orbit-input h-9 w-full rounded-lg px-2.5 text-xs"
               >
                 <option value="">未指派</option>
                 {users.map((u) => (
@@ -701,24 +659,17 @@ export function HierarchyView({
                     {u.name}
                   </option>
                 ))}
-              </select>
-            </div>
-            <div>
-              <label className="mb-1.5 block text-xs font-medium text-[var(--text-primary)]">
-                角色标签
-              </label>
-              <input
+              </Select>
+            </Field>
+            <Field label="角色标签">
+              <Input
                 value={taskRoleTag}
                 onChange={(e) => setTaskRoleTag(e.target.value)}
                 placeholder="后端/前端/测试"
-                className="orbit-input h-9 w-full rounded-lg px-2.5 text-xs"
               />
-            </div>
-            <div>
-              <label className="mb-1.5 block text-xs font-medium text-[var(--text-primary)]">
-                预估工时(h) <span className="text-rose-500">*</span>
-              </label>
-              <input
+            </Field>
+            <Field label="预估工时(h)" required>
+              <Input
                 required
                 type="number"
                 min="0.5"
@@ -726,24 +677,17 @@ export function HierarchyView({
                 step="0.5"
                 value={taskHours}
                 onChange={(e) => setTaskHours(e.target.value)}
-                className="orbit-input h-9 w-full rounded-lg px-2.5 font-mono-code text-xs"
+                className="font-mono-code"
               />
-            </div>
+            </Field>
           </div>
-          <div className="flex justify-end gap-2 border-t border-[var(--border-hairline)] pt-3.5">
-            <button
-              type="button"
-              onClick={() => setQuickTaskTarget(null)}
-              className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3.5 py-1.5 text-xs font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
-            >
+          <div className="flex justify-end gap-2 border-t border-hairline pt-3.5">
+            <Button variant="secondary" onClick={() => setQuickTaskTarget(null)}>
               取消
-            </button>
-            <button
-              type="submit"
-              className="orbit-btn-primary rounded-lg px-4 py-1.5 text-xs font-medium"
-            >
+            </Button>
+            <Button type="submit" variant="primary">
               创建任务
-            </button>
+            </Button>
           </div>
         </form>
       </Modal>
@@ -760,39 +704,39 @@ export function HierarchyView({
             {splitRows.map((row, idx) => (
               <div
                 key={idx}
-                className="grid grid-cols-12 items-center gap-2 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-sidebar)] p-2"
+                className="grid grid-cols-12 items-center gap-2 rounded-control border border-hairline bg-sidebar p-2"
               >
                 <div className="col-span-2">
-                  <input
+                  <Input
+                    size="sm"
                     value={row.roleTag}
                     onChange={(e) =>
                       setSplitRows((prev) =>
                         prev.map((r, i) => (i === idx ? { ...r, roleTag: e.target.value } : r))
                       )
                     }
-                    className="orbit-input h-8 w-full rounded-md px-2 text-xs"
                   />
                 </div>
                 <div className="col-span-5">
-                  <input
+                  <Input
+                    size="sm"
                     value={row.title}
                     onChange={(e) =>
                       setSplitRows((prev) =>
                         prev.map((r, i) => (i === idx ? { ...r, title: e.target.value } : r))
                       )
                     }
-                    className="orbit-input h-8 w-full rounded-md px-2 text-xs"
                   />
                 </div>
                 <div className="col-span-3">
-                  <select
+                  <Select
+                    size="sm"
                     value={row.assigneeId}
                     onChange={(e) =>
                       setSplitRows((prev) =>
                         prev.map((r, i) => (i === idx ? { ...r, assigneeId: e.target.value } : r))
                       )
                     }
-                    className="orbit-input h-8 w-full rounded-md px-2 text-xs"
                   >
                     <option value="">未指派</option>
                     {users.map((u) => (
@@ -800,10 +744,11 @@ export function HierarchyView({
                         {u.name}
                       </option>
                     ))}
-                  </select>
+                  </Select>
                 </div>
                 <div className="col-span-2">
-                  <input
+                  <Input
+                    size="sm"
                     required
                     type="number"
                     min="0.5"
@@ -817,35 +762,28 @@ export function HierarchyView({
                         )
                       )
                     }
-                    className="orbit-input h-8 w-full rounded-md px-2 font-mono-code text-xs"
+                    className="font-mono-code"
                   />
                 </div>
               </div>
             ))}
           </div>
-          <div className="flex items-center justify-between border-t border-[var(--border-hairline)] pt-3.5">
-            <span className="inline-flex items-center gap-1.5 text-[11px] text-[var(--text-muted)]">
-              <GitFork className="h-3.5 w-3.5 text-[var(--accent)]" />
+          <div className="flex items-center justify-between border-t border-hairline pt-3.5">
+            <span className="inline-flex items-center gap-1.5 text-caption text-fg-muted">
+              <GitFork className="h-3.5 w-3.5 text-accent" />
               自动按序建立 FS 甘特依赖链
             </span>
             <div className="flex gap-2">
-              <button
-                type="button"
-                onClick={() => setSplitTarget(null)}
-                className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3.5 py-1.5 text-xs font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
-              >
+              <Button variant="secondary" onClick={() => setSplitTarget(null)}>
                 取消
-              </button>
-              <button
-                type="submit"
-                className="orbit-btn-primary rounded-lg px-4 py-1.5 text-xs font-medium"
-              >
+              </Button>
+              <Button type="submit" variant="primary">
                 确认一键拆分
-              </button>
+              </Button>
             </div>
           </div>
         </form>
       </Modal>
-    </div>
+    </FadeIn>
   );
 }

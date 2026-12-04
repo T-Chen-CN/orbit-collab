@@ -15,7 +15,25 @@ import {
   Trash2,
   Users,
 } from "lucide-react";
-import { AgentBadge, Avatar, Modal } from "@/components/ui/primitives";
+import { AgentBadge } from "@/components/domain";
+import {
+  Avatar,
+  Badge,
+  Button,
+  Card,
+  ConfirmDialog,
+  EmptyState,
+  FadeIn,
+  Field,
+  IconButton,
+  Input,
+  PageHeader,
+  SegmentedControl,
+  Select,
+  Spinner,
+  Text,
+  Textarea,
+} from "@/design-system";
 import { mcpApi, oauthApi } from "@/client/api";
 import { cn } from "@/shared/utils";
 import {
@@ -26,19 +44,10 @@ import {
   UserSummary,
 } from "@/shared/types/orbit";
 
-const SOURCE_BADGE: Record<string, { label: string; cls: string }> = {
-  OAUTH: {
-    label: "OAuth 2.1",
-    cls: "border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent)]",
-  },
-  DEVICE: {
-    label: "设备码授权",
-    cls: "border-[var(--border-hairline)] bg-[var(--bg-subtle)] text-[var(--text-primary)]",
-  },
-  PAT: {
-    label: "手动 PAT",
-    cls: "border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[var(--text-secondary)]",
-  },
+const SOURCE_BADGE: Record<string, { label: string; tone: "accent" | "primary" | "neutral" }> = {
+  OAUTH: { label: "OAuth 2.1", tone: "accent" },
+  DEVICE: { label: "设备码授权", tone: "primary" },
+  PAT: { label: "手动 PAT", tone: "neutral" },
 };
 
 export function McpCenterView({
@@ -310,69 +319,66 @@ export function McpCenterView({
   const visibleTokens = isAdmin && tokenViewMode === "team" ? teamTokens : tokens;
 
   return (
-    <div className="mx-auto max-w-[1200px] space-y-6 px-6 py-6">
-      {/* Clean Frameless Header + Endpoint Pill */}
-      <div className="flex flex-col justify-between gap-4 md:flex-row md:items-end">
-        <div>
-          <h1 className="text-[19px] font-semibold tracking-[-0.02em] text-[var(--text-primary)]">
-            开放 MCP 接入中心
-          </h1>
-          <p className="mt-1 max-w-2xl text-xs leading-relaxed text-[var(--text-secondary)]">
+    <FadeIn className="mx-auto max-w-[1200px] space-y-6 px-6 py-6">
+      {/* Header + Endpoint Pill */}
+      <PageHeader
+        title="开放 MCP 接入中心"
+        description={
+          <>
             内置标准远程 MCP 发现端点（
-            <code className="font-mono-code text-[var(--text-primary)]">
-              /.well-known/oauth-protected-resource
-            </code>
+            <code className="font-mono-code text-fg">/.well-known/oauth-protected-resource</code>
             ）与 OAuth 2.1 + PKCE / 设备码登录流，浏览器账密授权即可安全接入。
-          </p>
-        </div>
-
-        <div className="orbit-card shrink-0 rounded-xl px-3.5 py-2.5">
-          <div className="text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-            Streamable HTTP Endpoint
-          </div>
-          <div className="mt-1 flex items-center gap-2">
-            <code className="font-mono-code text-xs font-medium text-[var(--accent)]">
-              {mcpEndpoint}
-            </code>
-            <button
-              type="button"
-              onClick={() => void copyText("endpoint", mcpEndpoint)}
-              className="rounded-md p-1 text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-            >
-              {copiedKey === "endpoint" ? (
-                <Check className="h-3.5 w-3.5 text-emerald-500" />
-              ) : (
-                <Copy className="h-3.5 w-3.5" />
-              )}
-            </button>
-          </div>
-        </div>
-      </div>
+          </>
+        }
+        actions={
+          <Card padding="sm" className="shrink-0 py-2.5">
+            <div className="text-micro font-semibold uppercase tracking-wider text-fg-muted">
+              Streamable HTTP Endpoint
+            </div>
+            <div className="mt-1 flex items-center gap-2">
+              <code className="font-mono-code text-caption font-medium text-accent">
+                {mcpEndpoint}
+              </code>
+              <IconButton
+                size="xs"
+                onClick={() => void copyText("endpoint", mcpEndpoint)}
+                title="复制 MCP 端点"
+              >
+                {copiedKey === "endpoint" ? (
+                  <Check className="h-3.5 w-3.5 text-success" />
+                ) : (
+                  <Copy className="h-3.5 w-3.5" />
+                )}
+              </IconButton>
+            </div>
+          </Card>
+        }
+      />
 
       {/* Primary Zero-Manual-Token Onboarding Cards */}
       <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
         {/* Card 1: Standard MCP OAuth 2.1 Single-URL Setup */}
-        <div className="orbit-card flex flex-col justify-between rounded-xl p-5 lg:col-span-5">
+        <Card padding="md" className="flex flex-col justify-between lg:col-span-5">
           <div>
             <div className="flex items-center justify-between gap-2">
-              <h2 className="flex items-center gap-2 text-[13px] font-semibold text-[var(--text-primary)]">
-                <Sparkles className="h-4 w-4 text-[var(--accent)]" />
+              <h2 className="flex items-center gap-2 text-label font-semibold text-fg">
+                <Sparkles className="h-4 w-4 text-accent" />
                 方式 1：单行 URL 自动弹框登录
               </h2>
-              <span className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-2 py-0.5 font-mono-code text-[10px] font-medium text-[var(--text-secondary)]">
+              <Badge tone="neutral" size="xs" className="font-mono-code">
                 OAuth 2.1
-              </span>
+              </Badge>
             </div>
-            <p className="mt-1.5 text-xs leading-relaxed text-[var(--text-secondary)]">
+            <Text variant="caption" tone="secondary" className="mt-1.5 leading-relaxed">
               适用于 Antigravity / Cursor / Claude / VS Code。首次连接自动拉起浏览器登录并勾选权限，零明文密钥：
-            </p>
+            </Text>
             <div className="mt-3">
-              <div className="mb-1.5 flex items-center justify-between text-[11px] text-[var(--text-muted)]">
+              <div className="mb-1.5 flex items-center justify-between text-caption text-fg-muted">
                 <span>极简配置</span>
                 <button
                   type="button"
                   onClick={() => void copyText("oauth-json", singleUrlOAuthConfig)}
-                  className="inline-flex items-center gap-1 font-medium text-[var(--accent)] hover:underline"
+                  className="inline-flex items-center gap-1 font-medium text-accent hover:underline"
                 >
                   {copiedKey === "oauth-json" ? (
                     <>
@@ -385,175 +391,169 @@ export function McpCenterView({
                   )}
                 </button>
               </div>
-              <pre className="overflow-x-auto rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-sidebar)] p-3 font-mono-code text-[11px] text-[var(--text-primary)]">
+              <pre className="overflow-x-auto rounded-control border border-hairline bg-sidebar p-3 font-mono-code text-caption text-fg">
                 {singleUrlOAuthConfig}
               </pre>
             </div>
           </div>
 
-          <div className="mt-4 flex flex-wrap gap-2 border-t border-[var(--border-hairline)] pt-3 text-[11px] text-[var(--text-muted)]">
+          <div className="mt-4 flex flex-wrap gap-2 border-t border-hairline pt-3 text-caption text-fg-muted">
             <span>① 填 URL</span>
             <span>→</span>
             <span>② 自动弹登录页</span>
             <span>→</span>
             <span>③ 换发短期 Token + 原子续期</span>
           </div>
-        </div>
+        </Card>
 
         {/* Card 2: Device Flow Prompt + Live Test */}
-        <div className="orbit-card flex flex-col justify-between rounded-xl p-5 lg:col-span-7">
+        <Card padding="md" className="flex flex-col justify-between lg:col-span-7">
           <div>
             <div className="flex items-center justify-between gap-2">
-              <h2 className="flex items-center gap-2 text-[13px] font-semibold text-[var(--text-primary)]">
-                <MessageSquareCode className="h-4 w-4 text-[var(--text-muted)]" />
+              <h2 className="flex items-center gap-2 text-label font-semibold text-fg">
+                <MessageSquareCode className="h-4 w-4 text-fg-muted" />
                 方式 2：发给 Agent 一段话 → 设备码链接授权
               </h2>
-              <button
-                type="button"
+              <Button
+                variant="subtle"
+                size="xs"
                 onClick={() => void copyText("agent-prompt", agentPromptText)}
-                className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-2.5 py-1 text-[11px] font-medium text-[var(--text-primary)] transition-colors hover:border-[var(--border-strong)]"
               >
                 {copiedKey === "agent-prompt" ? (
                   <>
-                    <Check className="h-3 w-3 text-emerald-500" /> 已复制
+                    <Check className="h-3 w-3 text-success" />
+                    <span>已复制</span>
                   </>
                 ) : (
                   <>
-                    <Copy className="h-3 w-3" /> 复制提示词
+                    <Copy className="h-3 w-3" />
+                    <span>复制提示词</span>
                   </>
                 )}
-              </button>
+              </Button>
             </div>
 
-            <pre className="mt-3 whitespace-pre-wrap break-words rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-sidebar)] p-3 font-mono-code text-[11px] leading-relaxed text-[var(--text-secondary)]">
+            <pre className="mt-3 whitespace-pre-wrap break-words rounded-control border border-hairline bg-sidebar p-3 font-mono-code text-caption leading-relaxed text-fg-secondary">
               {agentPromptText}
             </pre>
           </div>
 
-          <div className="mt-3.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-sidebar)] p-3 text-xs">
+          <div className="mt-3.5 rounded-control border border-hairline bg-sidebar p-3">
             {!demoDevice ? (
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="text-[11px] text-[var(--text-secondary)]">
+                <Text as="span" variant="caption" tone="secondary">
                   立即验证「设备码生成 → 网页登录授权 → 自动换领 Token」完整链路
-                </span>
-                <button
-                  type="button"
-                  onClick={handleStartDemoDeviceFlow}
-                  className="orbit-btn-primary inline-flex h-8 items-center gap-1.5 rounded-lg px-3 text-xs font-medium"
-                >
+                </Text>
+                <Button variant="primary" size="sm" onClick={handleStartDemoDeviceFlow}>
                   <Sparkles className="h-3.5 w-3.5" />
-                  发起设备码授权测试
-                </button>
+                  <span>发起设备码授权测试</span>
+                </Button>
               </div>
             ) : (
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="text-xs text-[var(--text-primary)]">
+                <Text as="span" variant="caption">
                   第 1 步：打开授权页（确认码{" "}
-                  <strong className="font-mono-code text-[var(--accent)]">
-                    {demoDevice.user_code}
-                  </strong>
-                  ）
-                </span>
+                  <strong className="font-mono-code text-accent">{demoDevice.user_code}</strong>）
+                </Text>
                 <div className="flex items-center gap-2">
                   <a
                     href={demoDevice.verification_uri_complete}
                     target="_blank"
                     rel="noreferrer"
-                    className="inline-flex h-7 items-center gap-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2.5 text-xs font-medium text-[var(--text-primary)] hover:border-[var(--border-strong)]"
+                    className="inline-flex h-7 items-center gap-1 rounded-control border border-hairline bg-surface px-2.5 text-caption font-medium text-fg transition-colors hover:border-strong"
                   >
                     打开授权页
                     <ExternalLink className="h-3 w-3" />
                   </a>
-                  <button
-                    type="button"
-                    disabled={pollingDevice}
+                  <Button
+                    variant="primary"
+                    size="xs"
+                    loading={pollingDevice}
                     onClick={handleClaimDemoDeviceToken}
-                    className="orbit-btn-primary inline-flex h-7 items-center gap-1 rounded-lg px-2.5 text-xs font-medium disabled:opacity-50"
                   >
                     {pollingDevice ? "领取中..." : "第 2 步：领取 Token"}
-                  </button>
+                  </Button>
                 </div>
               </div>
             )}
           </div>
-        </div>
+        </Card>
       </div>
 
       {/* Newly Minted One-Time PAT Secret Banner */}
       {mintedSecret && (
-        <div className="orbit-card relative space-y-3 overflow-hidden rounded-xl border-emerald-500/30 p-4 pl-5">
-          <span className="absolute inset-y-0 left-0 w-[3px] bg-emerald-500" />
+        <Card className="relative space-y-3 overflow-hidden border-success-border p-4 pl-5">
+          <span className="absolute inset-y-0 left-0 w-[3px] bg-success-solid" />
           <div className="flex items-center justify-between gap-2">
-            <span className="flex items-center gap-2 text-xs font-semibold text-emerald-700 dark:text-emerald-400">
+            <span className="flex items-center gap-2 text-label font-semibold text-success">
               <ShieldCheck className="h-4 w-4" />
               PAT「{mintedSecret.name}」已签发（明文仅展示这一次，请立即保存）
             </span>
-            <button
-              type="button"
+            <Button
+              variant="subtle"
+              size="xs"
               onClick={() => void copyText("raw", mintedSecret.rawToken)}
-              className="inline-flex h-7 items-center gap-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-2.5 text-xs font-medium text-[var(--text-primary)] hover:border-[var(--border-strong)]"
             >
               {copiedKey === "raw" ? (
-                <Check className="h-3.5 w-3.5 text-emerald-500" />
+                <Check className="h-3.5 w-3.5 text-success" />
               ) : (
                 <Copy className="h-3.5 w-3.5" />
               )}
-              复制 Token
-            </button>
+              <span>复制 Token</span>
+            </Button>
           </div>
-          <div className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-sidebar)] px-3 py-2 font-mono-code text-xs break-all text-[var(--text-primary)]">
+          <div className="rounded-control border border-hairline bg-sidebar px-3 py-2 font-mono-code text-caption break-all text-fg">
             {mintedSecret.rawToken}
           </div>
           <div>
-            <div className="mb-1 flex items-center justify-between text-[11px] text-[var(--text-secondary)]">
+            <div className="mb-1 flex items-center justify-between text-caption text-fg-secondary">
               <span>静态 Header 配置 JSON（适用于 CI / 无浏览器脚本）</span>
               <button
                 type="button"
                 onClick={() => void copyText("json", patClientConfigSnippet)}
-                className="inline-flex items-center gap-1 font-medium text-[var(--accent)] hover:underline"
+                className="inline-flex items-center gap-1 font-medium text-accent hover:underline"
               >
                 {copiedKey === "json" ? "已复制" : "复制 JSON"}
               </button>
             </div>
-            <pre className="overflow-x-auto rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-sidebar)] p-3 font-mono-code text-[11px] text-[var(--text-secondary)]">
+            <pre className="overflow-x-auto rounded-control border border-hairline bg-sidebar p-3 font-mono-code text-caption text-fg-secondary">
               {patClientConfigSnippet}
             </pre>
           </div>
-        </div>
+        </Card>
       )}
 
       {/* Middle Split: Manual PAT Minting + Real JSON-RPC Sandbox */}
       <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
         {/* Left: Manual PAT Form */}
-        <div className="orbit-card rounded-xl p-5 lg:col-span-5">
-          <h2 className="flex items-center gap-2 text-[13px] font-semibold text-[var(--text-primary)]">
-            <KeyRound className="h-4 w-4 text-[var(--text-muted)]" />
+        <Card padding="md" className="lg:col-span-5">
+          <h2 className="flex items-center gap-2 text-label font-semibold text-fg">
+            <KeyRound className="h-4 w-4 text-fg-muted" />
             备用方式：手动签发个人 PAT
           </h2>
-          <p className="mt-1 text-[11px] text-[var(--text-muted)]">
-            当前身份：<strong>{currentUser.name}</strong>（{currentUser.role}），权限上限自动受角色约束。
-          </p>
+          <Text variant="caption" tone="muted" className="mt-1">
+            当前身份：<strong className="text-fg-secondary">{currentUser.name}</strong>（
+            {currentUser.role}），权限上限自动受角色约束。
+          </Text>
 
-          <form onSubmit={handleMintToken} className="mt-4 space-y-3.5 text-xs">
-            <div>
-              <label className="mb-1.5 block font-medium text-[var(--text-primary)]">Token 标识名称</label>
-              <input
+          <form onSubmit={handleMintToken} className="mt-4 space-y-3.5 text-caption">
+            <Field label="Token 标识名称" required>
+              <Input
                 required
                 value={tokenName}
                 onChange={(e) => setTokenName(e.target.value)}
                 placeholder="例如：GitLab CI 巡检机器人"
-                className="orbit-input h-9 w-full rounded-lg px-3 text-xs"
               />
-            </div>
+            </Field>
 
-            <div className="space-y-2 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-sidebar)] p-3">
-              <div className="text-[11px] font-semibold text-[var(--text-secondary)]">
+            <div className="space-y-2 rounded-card border border-hairline bg-sidebar p-3">
+              <Text variant="caption" tone="secondary" className="font-semibold">
                 权限范围（上限：{currentUser.role}）
-              </div>
-              <label className="flex items-center gap-2 text-[var(--text-primary)]">
+              </Text>
+              <label className="flex items-center gap-2 text-fg">
                 <input type="checkbox" checked readOnly className="accent-[var(--accent)]" />
                 <span>
-                  只读查询（<code className="font-mono-code text-[var(--accent)]">read</code>）—
+                  只读查询（<code className="font-mono-code text-accent">read</code>）—
                   查项目/看板/甘特/负载/阻塞
                 </span>
               </label>
@@ -561,8 +561,8 @@ export function McpCenterView({
                 className={cn(
                   "flex items-center gap-2",
                   currentUser.role === "VIEWER"
-                    ? "cursor-not-allowed text-[var(--text-muted)] opacity-50"
-                    : "cursor-pointer text-[var(--text-primary)]"
+                    ? "cursor-not-allowed text-fg-muted opacity-50"
+                    : "cursor-pointer text-fg"
                 )}
               >
                 <input
@@ -573,7 +573,7 @@ export function McpCenterView({
                   className="accent-[var(--accent)]"
                 />
                 <span>
-                  研发写操作（<code className="font-mono-code text-[var(--accent)]">write</code>）—
+                  研发写操作（<code className="font-mono-code text-accent">write</code>）—
                   建任务/拆子任务/改状态/记工时
                 </span>
               </label>
@@ -581,8 +581,8 @@ export function McpCenterView({
                 className={cn(
                   "flex items-center gap-2",
                   currentUser.role !== "ADMIN"
-                    ? "cursor-not-allowed text-[var(--text-muted)] opacity-50"
-                    : "cursor-pointer text-[var(--text-primary)]"
+                    ? "cursor-not-allowed text-fg-muted opacity-50"
+                    : "cursor-pointer text-fg"
                 )}
               >
                 <input
@@ -593,18 +593,18 @@ export function McpCenterView({
                   className="accent-[var(--accent)]"
                 />
                 <span>
-                  项目管理（<code className="font-mono-code text-[var(--accent)]">admin</code>）—
+                  项目管理（<code className="font-mono-code text-accent">admin</code>）—
                   项目 / 成员 / 工作流配置
                 </span>
               </label>
             </div>
 
-            <div className="space-y-2.5 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-sidebar)] p-3">
-              <div className="flex items-center gap-1.5 text-[11px] font-semibold text-[var(--text-primary)]">
-                <ShieldAlert className="h-3.5 w-3.5 text-amber-500" />
+            <div className="space-y-2.5 rounded-card border border-hairline bg-sidebar p-3">
+              <div className="flex items-center gap-1.5 text-caption font-semibold text-fg">
+                <ShieldAlert className="h-3.5 w-3.5 text-warning" />
                 细粒度安全收紧（推荐开启）
               </div>
-              <label className="flex cursor-pointer items-start gap-2 text-[var(--text-primary)]">
+              <label className="flex cursor-pointer items-start gap-2 text-fg">
                 <input
                   type="checkbox"
                   checked={onlyAssignedToSelf}
@@ -617,9 +617,9 @@ export function McpCenterView({
               </label>
 
               <div>
-                <div className="mb-1.5 text-[11px] text-[var(--text-secondary)]">
+                <Text variant="caption" tone="secondary" className="mb-1.5">
                   限定项目白名单（不选则允许当前可见的全部项目）：
-                </div>
+                </Text>
                 <div className="flex flex-wrap gap-1.5">
                   {projects.map((p) => {
                     const checked = selectedProjects.includes(p.id);
@@ -633,10 +633,10 @@ export function McpCenterView({
                           )
                         }
                         className={cn(
-                          "rounded-md border px-2 py-1 text-[11px] font-medium transition-colors",
+                          "rounded-md border px-2 py-1 text-caption font-medium transition-colors duration-[var(--duration-fast)]",
                           checked
-                            ? "border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]"
-                            : "border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--border-strong)]"
+                            ? "border-accent bg-accent-soft text-accent"
+                            : "border-hairline bg-surface text-fg-secondary hover:border-strong"
                         )}
                       >
                         {p.key} · {p.name}
@@ -649,54 +649,55 @@ export function McpCenterView({
 
             <div className="flex items-center justify-between gap-3 pt-1">
               <div className="flex items-center gap-2">
-                <span className="text-[var(--text-secondary)]">有效期</span>
-                <select
+                <Text as="span" variant="caption" tone="secondary">
+                  有效期
+                </Text>
+                <Select
+                  size="sm"
                   value={expiresInDays}
                   onChange={(e) => setExpiresInDays(e.target.value)}
-                  className="orbit-input h-8 rounded-lg px-2 text-xs"
+                  className="w-auto"
                 >
                   <option value="7">7 天</option>
                   <option value="30">30 天</option>
                   <option value="90">90 天</option>
                   <option value="">永不过期</option>
-                </select>
+                </Select>
               </div>
-              <button
-                type="submit"
-                disabled={creating}
-                className="orbit-btn-primary h-8 rounded-lg px-4 text-xs font-medium disabled:opacity-50"
-              >
+              <Button type="submit" variant="primary" size="sm" loading={creating}>
                 {creating ? "签发中..." : "生成个人 PAT"}
-              </button>
+              </Button>
             </div>
           </form>
-        </div>
+        </Card>
 
         {/* Right: Built-in Real MCP JSON-RPC Sandbox */}
-        <div className="orbit-card flex flex-col rounded-xl p-5 lg:col-span-7">
+        <Card padding="md" className="flex flex-col lg:col-span-7">
           <div className="flex items-center justify-between">
-            <h2 className="flex items-center gap-2 text-[13px] font-semibold text-[var(--text-primary)]">
-              <Terminal className="h-4 w-4 text-[var(--text-muted)]" />
-              <span>
-                在线 MCP 协议调试器{" "}
-                <code className="font-mono-code rounded bg-[var(--bg-subtle)] px-1.5 py-0.5 text-[11px] font-medium text-[var(--text-secondary)]">
+            <h2 className="flex items-center gap-2 text-label font-semibold text-fg">
+              <Terminal className="h-4 w-4 text-fg-muted" />
+              <span className="flex items-center gap-1.5">
+                在线 MCP 协议调试器
+                <Badge tone="neutral" size="xs" className="font-mono-code">
                   /api/mcp
-                </code>
+                </Badge>
               </span>
             </h2>
-            <span className="font-mono-code text-[11px] text-[var(--text-muted)]">JSON-RPC 2.0</span>
+            <Text as="span" variant="mono" tone="muted">
+              JSON-RPC 2.0
+            </Text>
           </div>
 
-          <div className="mt-3.5 space-y-2.5 text-xs">
-            <input
+          <div className="mt-3.5 space-y-2.5">
+            <Input
               value={testToken}
               onChange={(e) => setTestToken(e.target.value)}
               placeholder="粘贴 OAuth / PAT Bearer Token（orb_oat_... 或 orb_pat_...）"
-              className="orbit-input h-9 w-full rounded-lg px-3 font-mono-code text-xs"
+              className="font-mono-code text-caption"
             />
 
             <div className="flex flex-wrap gap-2">
-              <select
+              <Select
                 value={testTool}
                 onChange={(e) => {
                   const v = e.target.value;
@@ -760,7 +761,7 @@ export function McpCenterView({
                     );
                   }
                 }}
-                className="orbit-input h-9 flex-1 rounded-lg px-2.5 font-mono-code text-xs"
+                className="flex-1 font-mono-code text-caption"
               >
                 <option value="tools/list">tools/list（查看该 Token 实际可见工具列表）</option>
                 <option value="whoami">whoami（查看身份与权限约束）</option>
@@ -776,84 +777,75 @@ export function McpCenterView({
                 <option value="log_time">log_time（写测试：记录耗时）</option>
                 <option value="create_team_member">create_team_member（管理员：创建团队成员）</option>
                 <option value="create_workflow_status">create_workflow_status（管理员：新增工作流状态列）</option>
-              </select>
+              </Select>
 
-              <button
-                type="button"
-                disabled={testRunning}
+              <Button
+                variant="primary"
+                size="md"
+                loading={testRunning}
                 onClick={runSandboxCall}
-                className="orbit-btn-primary inline-flex h-9 items-center gap-1.5 rounded-lg px-4 text-xs font-medium disabled:opacity-50"
               >
-                <Play className="h-3.5 w-3.5" />
-                {testRunning ? "执行中..." : "发起调用"}
-              </button>
+                {!testRunning && <Play className="h-3.5 w-3.5" />}
+                <span>{testRunning ? "执行中..." : "发起调用"}</span>
+              </Button>
             </div>
 
             {testTool !== "tools/list" && (
-              <textarea
+              <Textarea
                 rows={3}
                 value={testArgsJson}
                 onChange={(e) => setTestArgsJson(e.target.value)}
-                className="orbit-input w-full rounded-lg p-2.5 font-mono-code text-[11px]"
+                className="font-mono-code text-caption"
               />
             )}
 
-            <pre className="min-h-56 max-h-96 overflow-y-auto whitespace-pre-wrap break-words rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-sidebar)] p-3 font-mono-code text-[11px] leading-relaxed text-[var(--text-secondary)]">
+            <pre className="min-h-56 max-h-96 overflow-y-auto whitespace-pre-wrap break-words rounded-control border border-hairline bg-sidebar p-3 font-mono-code text-caption leading-relaxed text-fg-secondary">
               {testOutput || "// 点击「发起调用」可实时验证 Token 权限边界与返回结构"}
             </pre>
           </div>
-        </div>
+        </Card>
       </div>
 
       {/* Bottom Split: My Tokens / Admin Team Audit + Recent Agent Audit Log */}
       <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
-        <div className="orbit-card rounded-xl p-5 lg:col-span-7">
+        <Card padding="md" className="lg:col-span-7">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <h2 className="text-[13px] font-semibold text-[var(--text-primary)]">
+            <Text variant="label" className="font-semibold">
               {isAdmin && tokenViewMode === "team"
                 ? `团队全员 MCP 令牌审计 (${teamTokens.length})`
                 : `已授权的 MCP 令牌 (${tokens.length})`}
-            </h2>
+            </Text>
             {isAdmin && (
-              <div className="inline-flex rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-subtle)] p-0.5 text-[11px]">
-                <button
-                  type="button"
-                  onClick={() => setTokenViewMode("mine")}
-                  className={cn(
-                    "rounded-md px-2.5 py-1 font-medium transition-all",
-                    tokenViewMode === "mine"
-                      ? "bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-xs"
-                      : "text-[var(--text-muted)]"
-                  )}
-                >
-                  我的 ({tokens.length})
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setTokenViewMode("team")}
-                  className={cn(
-                    "inline-flex items-center gap-1 rounded-md px-2.5 py-1 font-medium transition-all",
-                    tokenViewMode === "team"
-                      ? "bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-xs"
-                      : "text-[var(--text-muted)]"
-                  )}
-                >
-                  <Users className="h-3 w-3" />
-                  团队审计 ({teamTokens.filter((t) => t.isActive).length} 活跃)
-                </button>
-              </div>
+              <SegmentedControl
+                size="xs"
+                value={tokenViewMode}
+                onChange={setTokenViewMode}
+                options={[
+                  { value: "mine", label: `我的 (${tokens.length})` },
+                  {
+                    value: "team",
+                    label: `团队审计 (${teamTokens.filter((t) => t.isActive).length} 活跃)`,
+                    icon: <Users className="h-3 w-3" />,
+                  },
+                ]}
+              />
             )}
           </div>
 
           <div className="mt-3.5">
             {loading ? (
-              <div className="text-xs text-[var(--text-muted)]">加载中...</div>
-            ) : visibleTokens.length === 0 ? (
-              <div className="rounded-xl border border-dashed border-[var(--border-strong)] p-6 text-center text-xs text-[var(--text-muted)]">
-                暂无已授权的 Agent 或令牌；通过 OAuth 弹窗登录、设备码授权或手动签发后都会展示在此并支持随时吊销。
+              <div className="flex items-center gap-2 text-caption text-fg-muted">
+                <Spinner size="xs" />
+                <span>加载中...</span>
               </div>
+            ) : visibleTokens.length === 0 ? (
+              <EmptyState
+                title="暂无已授权的 Agent 或令牌"
+                description="通过 OAuth 弹窗登录、设备码授权或手动签发后都会展示在此并支持随时吊销。"
+                className="border-dashed border-strong"
+              />
             ) : (
-              <div className="divide-y divide-[var(--border-hairline)] overflow-hidden rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-sidebar)]">
+              <Card elevation="flat" className="divide-y divide-hairline overflow-hidden bg-sidebar">
                 {visibleTokens.map((t) => {
                   const src = SOURCE_BADGE[t.source ?? "PAT"] ?? SOURCE_BADGE.PAT;
                   return (
@@ -867,131 +859,112 @@ export function McpCenterView({
                       <div className="min-w-0">
                         <div className="flex flex-wrap items-center gap-2">
                           {t.owner && tokenViewMode === "team" && (
-                            <span className="inline-flex items-center gap-1.5 rounded-md bg-[var(--bg-surface)] px-1.5 py-0.5 text-[11px] font-medium text-[var(--text-primary)]">
+                            <span className="inline-flex items-center gap-1.5 rounded-md bg-surface px-1.5 py-0.5 text-caption font-medium text-fg">
                               <Avatar name={t.owner.name} color={t.owner.avatarColor} size="xs" />
                               <span>{t.owner.name}</span>
                               {t.owner.isDisabled && (
-                                <span className="text-[10px] text-rose-500">(已停用)</span>
+                                <span className="text-micro text-danger">(已停用)</span>
                               )}
                             </span>
                           )}
-                          <span className="text-xs font-semibold text-[var(--text-primary)]">
+                          <Text as="span" variant="label" className="font-semibold">
                             {t.name}
-                          </span>
-                          <span className={cn("rounded border px-1.5 py-0.5 text-[10px] font-medium", src.cls)}>
+                          </Text>
+                          <Badge tone={src.tone} size="xs">
                             {src.label}
-                          </span>
-                          <code className="font-mono-code rounded bg-[var(--bg-surface)] px-1.5 py-0.5 text-[11px] text-[var(--text-secondary)]">
+                          </Badge>
+                          <code className="font-mono-code rounded bg-surface px-1.5 py-0.5 text-caption text-fg-secondary">
                             {t.tokenPrefix}••••
                           </code>
                           {!t.isActive && (
-                            <span className="rounded bg-rose-500/12 px-1.5 py-0.5 text-[10px] font-medium text-rose-600 dark:text-rose-400">
+                            <Badge tone="danger" size="xs">
                               已失效
-                            </span>
+                            </Badge>
                           )}
                         </div>
-                        <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[10px]">
+                        <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
                           {t.scopes.map((s) => (
-                            <span
-                              key={s}
-                              className="rounded border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-1.5 py-0.5 font-mono-code text-[var(--text-secondary)]"
-                            >
+                            <Badge key={s} tone="neutral" size="xs" className="bg-surface font-mono-code">
                               {s}
-                            </span>
+                            </Badge>
                           ))}
                           {t.onlyAssignedToSelf && (
-                            <span className="rounded bg-amber-500/12 px-1.5 py-0.5 text-amber-700 dark:text-amber-400">
+                            <Badge tone="warning" size="xs">
                               仅限本人任务
-                            </span>
+                            </Badge>
                           )}
                           {t.allowedProjectIds && (
-                            <span className="rounded bg-[var(--accent-soft)] px-1.5 py-0.5 text-[var(--accent)]">
+                            <Badge tone="accent" size="xs">
                               限定 {t.allowedProjectIds.length} 项目
-                            </span>
+                            </Badge>
                           )}
                           {t.lastUsedAt && (
-                            <span className="text-[var(--text-muted)]">
+                            <Text as="span" variant="micro" tone="muted">
                               最近调用：{new Date(t.lastUsedAt).toLocaleString("zh-CN")}
-                            </span>
+                            </Text>
                           )}
                         </div>
                       </div>
 
                       {t.isActive && (
-                        <button
-                          type="button"
+                        <Button
+                          variant="secondary"
+                          size="xs"
                           onClick={() => setRevokeTarget(t)}
-                          className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2.5 py-1 text-xs font-medium text-rose-600 transition-colors hover:border-rose-500/40 hover:bg-rose-500/10 dark:text-rose-400"
+                          className="border-hairline text-danger hover:border-danger-border hover:bg-danger-soft"
                         >
                           <Trash2 className="h-3.5 w-3.5" />
-                          吊销
-                        </button>
+                          <span>吊销</span>
+                        </Button>
                       )}
                     </div>
                   );
                 })}
-              </div>
+              </Card>
             )}
           </div>
-        </div>
+        </Card>
 
-        <div className="orbit-card rounded-xl p-5 lg:col-span-5">
-          <h2 className="text-[13px] font-semibold text-[var(--text-primary)]">
+        <Card padding="md" className="lg:col-span-5">
+          <Text variant="label" className="font-semibold">
             近期 Agent 操作审计
-          </h2>
-          <div className="mt-3.5 divide-y divide-[var(--border-hairline)] overflow-hidden rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-sidebar)]">
+          </Text>
+          <Card elevation="flat" className="mt-3.5 divide-y divide-hairline overflow-hidden bg-sidebar">
             {agentLogs.map((l) => (
-              <div key={l.id} className="p-3 text-xs">
+              <div key={l.id} className="p-3 text-caption">
                 <div className="flex flex-wrap items-center gap-1.5">
                   <Avatar
                     name={l.actorUser?.name ?? "Agent"}
                     color={l.actorUser?.avatarColor ?? "#52525b"}
                     size="xs"
                   />
-                  <span className="font-medium text-[var(--text-primary)]">
+                  <Text as="span" variant="caption" className="font-medium">
                     {l.actorUser?.name}
-                  </span>
+                  </Text>
                   <AgentBadge tokenName={l.mcpTokenName} />
                 </div>
-                <p className="mt-1 text-[11px] leading-relaxed text-[var(--text-secondary)]">
+                <Text variant="caption" tone="secondary" className="mt-1 leading-relaxed">
                   {l.summary}
-                </p>
+                </Text>
               </div>
             ))}
             {agentLogs.length === 0 && (
-              <div className="p-6 text-center text-xs text-[var(--text-muted)]">
-                暂无 Agent 写入日志
-              </div>
+              <div className="p-6 text-center text-caption text-fg-muted">暂无 Agent 写入日志</div>
             )}
-          </div>
-        </div>
+          </Card>
+        </Card>
       </div>
 
-      {/* Revoke Token Confirmation Modal */}
-      <Modal
+      {/* Revoke Token Confirmation Dialog */}
+      <ConfirmDialog
         open={Boolean(revokeTarget)}
         onClose={() => setRevokeTarget(null)}
+        onConfirm={confirmRevoke}
         title={`确认吊销令牌「${revokeTarget?.name ?? ""}」`}
-        subtitle="吊销后对应 Agent 的访问令牌、刷新令牌及已建立的 SSE 推送连接都将立即失效。"
-        maxWidth="max-w-md"
-      >
-        <div className="flex justify-end gap-2 text-xs">
-          <button
-            type="button"
-            onClick={() => setRevokeTarget(null)}
-            className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3.5 py-1.5 font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
-          >
-            取消
-          </button>
-          <button
-            type="button"
-            onClick={() => void confirmRevoke()}
-            className="rounded-lg bg-rose-600 px-3.5 py-1.5 font-medium text-white hover:bg-rose-500"
-          >
-            确认立即吊销
-          </button>
-        </div>
-      </Modal>
-    </div>
+        description="吊销后对应 Agent 的访问令牌、刷新令牌及已建立的 SSE 推送连接都将立即失效。"
+        confirmLabel="确认立即吊销"
+        variant="danger"
+      />
+    </FadeIn>
   );
 }

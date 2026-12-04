@@ -1,76 +1,7 @@
 @import "tailwindcss";
+@import "../design-system/tokens/tokens.css";
 
 @custom-variant dark (&:where(.dark, .dark *));
-
-:root {
-  color-scheme: light;
-  --bg-canvas: #fafafa;
-  --bg-sidebar: #f4f4f5;
-  --bg-surface: #ffffff;
-  --bg-elevated: #ffffff;
-  --bg-subtle: #f1f1f3;
-  --bg-hover: #e9e9ed;
-  --bg-active: #e4e4e9;
-
-  --border-hairline: rgba(9, 9, 11, 0.08);
-  --border-strong: rgba(9, 9, 11, 0.15);
-
-  --text-primary: #09090b;
-  --text-secondary: #52525b;
-  --text-muted: #71717a;
-
-  --accent: #2563eb;
-  --accent-hover: #1d4ed8;
-  --accent-soft: rgba(37, 99, 235, 0.09);
-  --accent-border: rgba(37, 99, 235, 0.25);
-
-  --btn-primary-bg: #18181b;
-  --btn-primary-hover: #27272a;
-  --btn-primary-text: #fafafa;
-
-  --shadow-xs: 0 1px 2px rgba(9, 9, 11, 0.04);
-  --shadow-sm: 0 1px 3px rgba(9, 9, 11, 0.06), 0 1px 2px -1px rgba(9, 9, 11, 0.04);
-  --shadow-popover: 0 10px 30px -6px rgba(9, 9, 11, 0.12), 0 0 0 1px rgba(9, 9, 11, 0.07);
-  --shadow-modal: 0 24px 60px -12px rgba(9, 9, 11, 0.22), 0 0 0 1px rgba(9, 9, 11, 0.08);
-
-  --weekend-bg: rgba(9, 9, 11, 0.028);
-  --grid-dot: rgba(9, 9, 11, 0.08);
-}
-
-.dark {
-  color-scheme: dark;
-  --bg-canvas: #09090b;
-  --bg-sidebar: #0d0d10;
-  --bg-surface: #121216;
-  --bg-elevated: #18181e;
-  --bg-subtle: #18181d;
-  --bg-hover: #202028;
-  --bg-active: #272731;
-
-  --border-hairline: rgba(255, 255, 255, 0.075);
-  --border-strong: rgba(255, 255, 255, 0.15);
-
-  --text-primary: #f4f4f5;
-  --text-secondary: #a1a1aa;
-  --text-muted: #71717a;
-
-  --accent: #3b82f6;
-  --accent-hover: #60a5fa;
-  --accent-soft: rgba(59, 130, 246, 0.14);
-  --accent-border: rgba(59, 130, 246, 0.3);
-
-  --btn-primary-bg: #f4f4f5;
-  --btn-primary-hover: #e4e4e7;
-  --btn-primary-text: #09090b;
-
-  --shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.24);
-  --shadow-sm: 0 2px 6px rgba(0, 0, 0, 0.32);
-  --shadow-popover: 0 16px 40px -8px rgba(0, 0, 0, 0.65), 0 0 0 1px rgba(255, 255, 255, 0.09);
-  --shadow-modal: 0 28px 70px -12px rgba(0, 0, 0, 0.78), 0 0 0 1px rgba(255, 255, 255, 0.1);
-
-  --weekend-bg: rgba(255, 255, 255, 0.025);
-  --grid-dot: rgba(255, 255, 255, 0.07);
-}
 
 @layer base {
   * {
@@ -82,15 +13,7 @@
     height: 100%;
     background-color: var(--bg-canvas);
     color: var(--text-primary);
-    font-family:
-      "Inter",
-      -apple-system,
-      BlinkMacSystemFont,
-      "PingFang SC",
-      "Hiragino Sans GB",
-      "Microsoft YaHei UI",
-      "Segoe UI",
-      sans-serif;
+    font-family: var(--font-sans);
     font-size: 13.5px;
     line-height: 1.5;
     font-feature-settings: "cv02", "cv03", "cv04", "cv11";
@@ -114,7 +37,7 @@
 }
 
 .font-mono-code {
-  font-family: "JetBrains Mono", "Cascadia Code", "SF Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-family: var(--font-mono);
 }
 
 .tabular-nums {
@@ -124,54 +47,6 @@
 .orbit-dot-grid {
   background-image: radial-gradient(var(--grid-dot) 1px, transparent 1px);
   background-size: 24px 24px;
-}
-
-.orbit-btn-primary {
-  background-color: var(--btn-primary-bg);
-  color: var(--btn-primary-text);
-  box-shadow: var(--shadow-xs);
-  transition: background-color 140ms ease, opacity 140ms ease, transform 100ms ease;
-}
-
-.orbit-btn-primary:hover:not(:disabled) {
-  background-color: var(--btn-primary-hover);
-}
-
-.orbit-btn-primary:active:not(:disabled) {
-  transform: translateY(0.5px);
-}
-
-.orbit-input {
-  background-color: var(--bg-surface);
-  border: 1px solid var(--border-strong);
-  color: var(--text-primary);
-  transition: border-color 140ms ease, box-shadow 140ms ease, background-color 140ms ease;
-}
-
-.orbit-input::placeholder {
-  color: var(--text-muted);
-}
-
-.orbit-input:focus {
-  outline: none;
-  border-color: var(--accent);
-  box-shadow: 0 0 0 3px var(--accent-soft);
-}
-
-.orbit-card {
-  background-color: var(--bg-surface);
-  border: 1px solid var(--border-hairline);
-  box-shadow: var(--shadow-xs);
-}
-
-.orbit-popover {
-  background-color: var(--bg-elevated);
-  box-shadow: var(--shadow-popover);
-}
-
-.orbit-modal {
-  background-color: var(--bg-elevated);
-  box-shadow: var(--shadow-modal);
 }
 
 /* Crisp minimal scrollbars */

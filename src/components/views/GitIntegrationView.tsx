@@ -13,7 +13,19 @@ import {
   ShieldCheck,
   Webhook,
 } from "lucide-react";
-import { Modal, StatusPill } from "@/components/ui/primitives";
+import { StatusPill } from "@/components/domain";
+import {
+  Badge,
+  Button,
+  Card,
+  ConfirmDialog,
+  FadeIn,
+  Field,
+  PageHeader,
+  SegmentedControl,
+  Select,
+  Text,
+} from "@/design-system";
 import { projectsApi } from "@/client/api";
 import { cn } from "@/shared/utils";
 import {
@@ -25,13 +37,11 @@ import {
 
 const PROVIDER_META: Record<
   "GITHUB" | "GITLAB" | "GITEE",
-  { label: string; headerName: string; badgeClass: string; guideSteps: string[] }
+  { label: string; headerName: string; guideSteps: string[] }
 > = {
   GITHUB: {
     label: "GitHub",
     headerName: "X-Hub-Signature-256 (HMAC-SHA256)",
-    badgeClass:
-      "border-slate-500/35 bg-slate-500/12 text-slate-700 dark:text-slate-300",
     guideSteps: [
       "进入仓库 Settings → Webhooks → Add webhook",
       "Payload URL 填入上方地址，Content type 选择 application/json",
@@ -42,8 +52,6 @@ const PROVIDER_META: Record<
   GITLAB: {
     label: "GitLab",
     headerName: "X-Gitlab-Token",
-    badgeClass:
-      "border-orange-500/35 bg-orange-500/12 text-orange-700 dark:text-orange-300",
     guideSteps: [
       "进入项目 Settings → Webhooks → Add new webhook",
       "URL 填入上方地址，Secret token 粘贴上方 Webhook 密钥",
@@ -54,8 +62,6 @@ const PROVIDER_META: Record<
   GITEE: {
     label: "Gitee",
     headerName: "X-Gitee-Token（支持密码或 HMAC-SHA256 签名密钥）",
-    badgeClass:
-      "border-rose-500/35 bg-rose-500/12 text-rose-700 dark:text-rose-300",
     guideSteps: [
       "进入仓库 管理 → WebHooks → 添加 WebHook",
       "URL 填入上方地址，WebHook 密码或签名密钥粘贴上方密钥（两者均支持自动验签）",
@@ -178,112 +184,106 @@ export function GitIntegrationView({
   }
 
   return (
-    <div className="mx-auto max-w-[1200px] space-y-6 px-6 py-6">
-      <div className="flex flex-wrap items-end justify-between gap-3">
-        <div>
-          <h1 className="text-[19px] font-semibold tracking-[-0.02em] text-[var(--text-primary)]">
-            Git 代码仓联动
-          </h1>
-          <p className="mt-1 text-xs text-[var(--text-secondary)]">
+    <FadeIn className="mx-auto max-w-[1200px] space-y-6 px-6 py-6">
+      <PageHeader
+        title="Git 代码仓联动"
+        description={
+          <>
             提交 Commit 或发起 PR/MR 时在标题或分支名中携带任务编号（如{" "}
-            <span className="font-mono-code font-medium text-[var(--text-primary)]">
-              {workspace.project.key}-8
-            </span>
+            <span className="font-mono-code font-medium text-fg">{workspace.project.key}-8</span>
             ），系统自动验签、挂载代码链接并按规则推进任务状态。
-          </p>
-        </div>
-        <button
-          type="button"
-          onClick={() => void loadConfig(true)}
-          disabled={loading}
-          className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3 text-xs font-medium text-[var(--text-secondary)] shadow-xs transition-colors hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] disabled:opacity-50"
-        >
-          <RefreshCw className={cn("h-3.5 w-3.5", loading && "animate-spin")} />
-          刷新动态
-        </button>
-      </div>
+          </>
+        }
+        actions={
+          <Button
+            variant="secondary"
+            size="sm"
+            disabled={loading}
+            onClick={() => void loadConfig(true)}
+          >
+            <RefreshCw className={cn("h-3.5 w-3.5", loading && "animate-spin")} />
+            <span>刷新动态</span>
+          </Button>
+        }
+      />
 
       {/* Top Row: Credentials + Automation Rules */}
       <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
         {/* Webhook Endpoint & Platform Guide */}
-        <section className="orbit-card space-y-4 rounded-xl p-5 lg:col-span-7">
+        <Card padding="md" className="space-y-4 lg:col-span-7">
           <div className="flex items-center justify-between">
-            <div className="flex items-center gap-2 text-[13px] font-semibold text-[var(--text-primary)]">
-              <Webhook className="h-4 w-4 text-[var(--text-muted)]" />
+            <div className="flex items-center gap-2 text-label font-semibold text-fg">
+              <Webhook className="h-4 w-4 text-fg-muted" />
               项目级 Webhook 接入凭据
             </div>
-            <span
-              className={cn(
-                "inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-medium",
-                data?.config.enabled
-                  ? "bg-emerald-500/12 text-emerald-700 dark:text-emerald-400"
-                  : "bg-[var(--bg-subtle)] text-[var(--text-muted)]"
-              )}
+            <Badge
+              tone={data?.config.enabled ? "success" : "neutral"}
+              shape="pill"
+              size="md"
+              className="gap-1.5"
             >
               <ShieldCheck className="h-3 w-3" />
               {data?.config.enabled ? "验签监听中" : "已暂停监听"}
-            </span>
+            </Badge>
           </div>
 
-          <div className="space-y-3 text-xs">
-            <div>
-              <label className="mb-1.5 block text-[11px] font-medium text-[var(--text-secondary)]">
-                Webhook Payload URL
-              </label>
+          <div className="space-y-3">
+            <Field label="Webhook Payload URL">
               <div className="flex items-center gap-2">
-                <code className="font-mono-code flex-1 truncate rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-3 py-2 text-xs text-[var(--text-primary)]">
+                <code className="font-mono-code flex-1 truncate rounded-control border border-hairline bg-subtle px-3 py-2 text-caption text-fg">
                   {data?.webhookUrl ?? "加载中..."}
                 </code>
-                <button
-                  type="button"
+                <Button
+                  variant="secondary"
+                  size="sm"
                   onClick={() => data && void copyText("url", data.webhookUrl)}
-                  className="inline-flex h-8 shrink-0 items-center gap-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2.5 text-xs font-medium text-[var(--text-secondary)] shadow-xs hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
                 >
                   {copiedField === "url" ? (
-                    <Check className="h-3.5 w-3.5 text-emerald-500" />
+                    <Check className="h-3.5 w-3.5 text-success" />
                   ) : (
                     <Copy className="h-3.5 w-3.5" />
                   )}
-                  复制
-                </button>
+                  <span>复制</span>
+                </Button>
               </div>
-            </div>
+            </Field>
 
-            <div>
-              <div className="mb-1.5 flex items-center justify-between text-[11px]">
-                <span className="font-medium text-[var(--text-secondary)]">
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between text-caption">
+                <span className="font-medium text-fg-secondary">
                   Webhook Secret（{PROVIDER_META[guideProvider].headerName}）
                 </span>
-                {!isAdmin && <span className="text-[var(--text-muted)]">仅管理员可见完整密钥</span>}
+                {!isAdmin && <span className="text-fg-muted">仅管理员可见完整密钥</span>}
               </div>
               <div className="flex items-center gap-2">
-                <code className="font-mono-code flex-1 truncate rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-3 py-2 text-xs text-[var(--text-primary)]">
+                <code className="font-mono-code flex-1 truncate rounded-control border border-hairline bg-subtle px-3 py-2 text-caption text-fg">
                   {data?.config.webhookSecret ?? "••••••••••••••••••••••••"}
                 </code>
                 {isAdmin && data && (
                   <>
-                    <button
-                      type="button"
+                    <Button
+                      variant="secondary"
+                      size="sm"
                       onClick={() => void copyText("secret", data.config.webhookSecret)}
-                      className="inline-flex h-8 shrink-0 items-center gap-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2.5 text-xs font-medium text-[var(--text-secondary)] shadow-xs hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
                     >
                       {copiedField === "secret" ? (
-                        <Check className="h-3.5 w-3.5 text-emerald-500" />
+                        <Check className="h-3.5 w-3.5 text-success" />
                       ) : (
                         <Copy className="h-3.5 w-3.5" />
                       )}
-                      复制
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setRotateConfirmOpen(true)}
+                      <span>复制</span>
+                    </Button>
+                    <Button
+                      variant="secondary"
+                      size="sm"
                       disabled={saving}
                       title="轮换密钥"
-                      className="inline-flex h-8 shrink-0 items-center gap-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2.5 text-xs font-medium text-amber-600 shadow-xs hover:border-amber-500/40 disabled:opacity-50 dark:text-amber-400"
+                      onClick={() => setRotateConfirmOpen(true)}
+                      className="text-warning hover:border-warning-border"
                     >
                       <RotateCcw className="h-3.5 w-3.5" />
-                      重置
-                    </button>
+                      <span>重置</span>
+                    </Button>
                   </>
                 )}
               </div>
@@ -291,50 +291,43 @@ export function GitIntegrationView({
           </div>
 
           {/* Platform Quick Guide Tabs */}
-          <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-sidebar)] p-3.5">
+          <div className="rounded-card border border-hairline bg-sidebar p-3.5">
             <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
-              <div className="inline-flex rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-subtle)] p-0.5 text-[11px]">
-                {(["GITHUB", "GITLAB", "GITEE"] as const).map((p) => (
-                  <button
-                    type="button"
-                    key={p}
-                    onClick={() => setGuideProvider(p)}
-                    className={cn(
-                      "rounded-md px-2.5 py-1 font-medium transition-all",
-                      guideProvider === p
-                        ? "bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-xs"
-                        : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-                    )}
-                  >
-                    {PROVIDER_META[p].label}
-                  </button>
-                ))}
-              </div>
-              <span className="font-mono-code text-[10.5px] text-[var(--text-muted)]">
+              <SegmentedControl
+                size="xs"
+                value={guideProvider}
+                onChange={setGuideProvider}
+                options={[
+                  { value: "GITHUB", label: PROVIDER_META.GITHUB.label },
+                  { value: "GITLAB", label: PROVIDER_META.GITLAB.label },
+                  { value: "GITEE", label: PROVIDER_META.GITEE.label },
+                ]}
+              />
+              <Text as="span" variant="micro" tone="muted" className="font-mono-code">
                 示例：feat({workspace.project.key}-8): 修复并发锁
-              </span>
+              </Text>
             </div>
-            <ol className="list-decimal space-y-1 pl-4 text-xs leading-relaxed text-[var(--text-secondary)]">
+            <ol className="list-decimal space-y-1 pl-4 text-caption leading-relaxed text-fg-secondary">
               {PROVIDER_META[guideProvider].guideSteps.map((step, idx) => (
                 <li key={idx}>{step}</li>
               ))}
             </ol>
           </div>
-        </section>
+        </Card>
 
         {/* Status Transition Rules */}
-        <section className="orbit-card flex flex-col justify-between space-y-4 rounded-xl p-5 lg:col-span-5">
+        <Card padding="md" className="flex flex-col justify-between space-y-4 lg:col-span-5">
           <div className="space-y-4">
             <div className="flex items-center justify-between">
-              <div className="flex items-center gap-2 text-[13px] font-semibold text-[var(--text-primary)]">
+              <div className="flex items-center gap-2 text-label font-semibold text-fg">
                 <span>自动状态流转规则</span>
                 {formDirty && (
-                  <span className="rounded-md bg-amber-500/12 px-1.5 py-0.5 text-[10px] font-medium text-amber-600 dark:text-amber-400">
+                  <Badge tone="warning" size="xs">
                     未保存
-                  </span>
+                  </Badge>
                 )}
               </div>
-              <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-[var(--text-secondary)]">
+              <label className="inline-flex cursor-pointer items-center gap-2 text-caption text-fg-secondary">
                 <input
                   type="checkbox"
                   disabled={!isAdmin}
@@ -349,19 +342,18 @@ export function GitIntegrationView({
               </label>
             </div>
 
-            <div className="space-y-3.5 text-xs">
-              <div>
-                <label className="mb-1.5 block text-[11px] font-medium text-[var(--text-secondary)]">
-                  收到代码提交（Push Commit）
-                </label>
-                <select
+            <div className="space-y-3.5">
+              <Field
+                label="收到代码提交（Push Commit）"
+                hint="仅推进「待规划/待开始」任务，绝不倒退评审中或已完成任务。"
+              >
+                <Select
                   disabled={!isAdmin}
                   value={onCommitStatusId}
                   onChange={(e) => {
                     setOnCommitStatusId(e.target.value);
                     setFormDirty(true);
                   }}
-                  className="orbit-input h-9 w-full rounded-lg px-2.5 text-xs disabled:opacity-60"
                 >
                   <option value="">仅关联提交，不修改状态</option>
                   {workspace.statuses.map((s) => (
@@ -369,24 +361,20 @@ export function GitIntegrationView({
                       推进至「{s.name}」
                     </option>
                   ))}
-                </select>
-                <p className="mt-1 text-[10.5px] text-[var(--text-muted)]">
-                  仅推进「待规划/待开始」任务，绝不倒退评审中或已完成任务。
-                </p>
-              </div>
+                </Select>
+              </Field>
 
-              <div>
-                <label className="mb-1.5 block text-[11px] font-medium text-[var(--text-secondary)]">
-                  发起合并请求（Open / Reopen PR / MR）
-                </label>
-                <select
+              <Field
+                label="发起合并请求（Open / Reopen PR / MR）"
+                hint="仅响应新开/重开/就绪事件；编辑标题仅同步元信息。"
+              >
+                <Select
                   disabled={!isAdmin}
                   value={onPrOpenStatusId}
                   onChange={(e) => {
                     setOnPrOpenStatusId(e.target.value);
                     setFormDirty(true);
                   }}
-                  className="orbit-input h-9 w-full rounded-lg px-2.5 text-xs disabled:opacity-60"
                 >
                   <option value="">仅关联 PR，不修改状态</option>
                   {workspace.statuses.map((s) => (
@@ -394,24 +382,20 @@ export function GitIntegrationView({
                       流转至「{s.name}」
                     </option>
                   ))}
-                </select>
-                <p className="mt-1 text-[10.5px] text-[var(--text-muted)]">
-                  仅响应新开/重开/就绪事件；编辑标题仅同步元信息。
-                </p>
-              </div>
+                </Select>
+              </Field>
 
-              <div>
-                <label className="mb-1.5 block text-[11px] font-medium text-[var(--text-secondary)]">
-                  代码合并主干（Merge PR / MR）
-                </label>
-                <select
+              <Field
+                label="代码合并主干（Merge PR / MR）"
+                hint="已标记「已完成」的任务不会因后续补充合并而被回退。"
+              >
+                <Select
                   disabled={!isAdmin}
                   value={onPrMergeStatusId}
                   onChange={(e) => {
                     setOnPrMergeStatusId(e.target.value);
                     setFormDirty(true);
                   }}
-                  className="orbit-input h-9 w-full rounded-lg px-2.5 text-xs disabled:opacity-60"
                 >
                   <option value="">仅更新 PR 为已合并，不修改状态</option>
                   {workspace.statuses.map((s) => (
@@ -419,92 +403,86 @@ export function GitIntegrationView({
                       流转至「{s.name}」（全子任务完成自动闭环父任务）
                     </option>
                   ))}
-                </select>
-                <p className="mt-1 text-[10.5px] text-[var(--text-muted)]">
-                  已标记「已完成」的任务不会因后续补充合并而被回退。
-                </p>
-              </div>
+                </Select>
+              </Field>
             </div>
           </div>
 
-          <div className="flex items-center justify-between border-t border-[var(--border-hairline)] pt-3.5">
-            <span className="text-[11px] text-[var(--text-muted)]">
+          <div className="flex items-center justify-between border-t border-hairline pt-3.5">
+            <Text as="span" variant="caption" tone="muted">
               {isAdmin ? "修改后立即作用于该项目仓库" : "仅项目管理员可修改规则"}
-            </span>
+            </Text>
             {isAdmin && (
-              <button
-                type="button"
+              <Button
+                variant="primary"
+                size="sm"
+                loading={saving}
                 onClick={() => void handleSaveConfig(false)}
-                disabled={saving}
-                className="orbit-btn-primary inline-flex h-8 items-center gap-1.5 rounded-lg px-3.5 text-xs font-medium disabled:opacity-50"
               >
-                <Save className="h-3.5 w-3.5" />
-                {saving ? "保存中..." : "保存规则"}
-              </button>
+                {!saving && <Save className="h-3.5 w-3.5" />}
+                <span>{saving ? "保存中..." : "保存规则"}</span>
+              </Button>
             )}
           </div>
-        </section>
+        </Card>
       </div>
 
       {/* Recent Project Git Links */}
-      <section className="orbit-card overflow-hidden rounded-xl">
-        <div className="flex items-center justify-between border-b border-[var(--border-hairline)] px-5 py-3">
-          <div className="text-[13px] font-semibold text-[var(--text-primary)]">
+      <Card className="overflow-hidden">
+        <div className="flex items-center justify-between border-b border-hairline px-5 py-3">
+          <Text variant="label" className="font-semibold">
             最近关联的代码提交与 PR/MR ({data?.recentLinks.length ?? 0})
-          </div>
-          <span className="text-[11px] text-[var(--text-muted)]">点击任务编号直达详情</span>
+          </Text>
+          <Text as="span" variant="caption" tone="muted">
+            点击任务编号直达详情
+          </Text>
         </div>
 
         {!data || data.recentLinks.length === 0 ? (
-          <div className="p-10 text-center text-xs text-[var(--text-muted)]">
+          <div className="p-10 text-center text-caption text-fg-muted">
             暂无代码关联记录，在 GitHub / GitLab / Gitee 配置上述 Webhook 即可自动接收提交与合并事件。
           </div>
         ) : (
-          <div className="divide-y divide-[var(--border-hairline)]">
+          <div className="divide-y divide-hairline">
             {data.recentLinks.map((link) => {
               const pMeta = PROVIDER_META[link.provider] ?? PROVIDER_META.GITHUB;
-              const stateTone =
+              const stateBadgeTone =
                 link.state === "MERGED"
-                  ? "bg-emerald-500/12 text-emerald-700 dark:text-emerald-400"
+                  ? "success"
                   : link.state === "OPEN"
-                    ? "bg-[var(--accent-soft)] text-[var(--accent)]"
-                    : "bg-[var(--bg-subtle)] text-[var(--text-secondary)]";
+                    ? "accent"
+                    : "neutral";
 
               return (
                 <div
                   key={link.id}
-                  className="flex flex-wrap items-center justify-between gap-3 px-5 py-3 text-xs transition-colors hover:bg-[var(--bg-subtle)]/70"
+                  className="flex flex-wrap items-center justify-between gap-3 px-5 py-3 text-caption transition-colors duration-[var(--duration-fast)] hover:bg-subtle/70"
                 >
                   <div className="flex min-w-0 flex-1 items-center gap-2.5">
                     {link.kind === "PR" ? (
-                      <GitPullRequest className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
+                      <GitPullRequest className="h-3.5 w-3.5 shrink-0 text-fg-muted" />
                     ) : (
-                      <GitCommitHorizontal className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
+                      <GitCommitHorizontal className="h-3.5 w-3.5 shrink-0 text-fg-muted" />
                     )}
-                    <span className="shrink-0 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--text-secondary)]">
+                    <Badge tone="neutral" size="xs">
                       {pMeta.label}
-                    </span>
-                    <span className="font-mono-code shrink-0 text-[11px] font-semibold text-[var(--text-primary)]">
+                    </Badge>
+                    <Text as="span" variant="mono" className="shrink-0 font-semibold">
                       {link.ref}
-                    </span>
-                    <span
-                      className={cn(
-                        "shrink-0 rounded px-1.5 py-0.5 font-mono-code text-[10px] font-medium",
-                        stateTone
-                      )}
-                    >
+                    </Text>
+                    <Badge tone={stateBadgeTone} size="xs" className="font-mono-code">
                       {link.state}
-                    </span>
-                    <span className="truncate font-medium text-[var(--text-primary)]">
+                    </Badge>
+                    <Text as="span" variant="label" className="truncate">
                       {link.title}
-                    </span>
+                    </Text>
                     {isSafeHttpUrl(link.url) && (
                       <a
                         href={link.url}
                         target="_blank"
                         rel="noopener noreferrer"
                         title="在代码托管平台中打开"
-                        className="shrink-0 text-[var(--text-muted)] hover:text-[var(--accent)]"
+                        className="shrink-0 text-fg-muted transition-colors hover:text-accent"
                       >
                         <ExternalLink className="h-3.5 w-3.5" />
                       </a>
@@ -512,14 +490,17 @@ export function GitIntegrationView({
                   </div>
 
                   <div className="flex shrink-0 items-center gap-2.5">
-                    <span className="text-[11px] text-[var(--text-muted)]">{link.author}</span>
-                    <button
-                      type="button"
+                    <Text as="span" variant="caption" tone="muted">
+                      {link.author}
+                    </Text>
+                    <Button
+                      variant="subtle"
+                      size="xs"
+                      className="h-6 px-2 font-mono-code text-accent hover:border-accent-border hover:text-accent"
                       onClick={() => onSelectTask(link.task.id)}
-                      className="inline-flex items-center gap-1 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-2 py-0.5 font-mono-code text-[11px] font-medium text-[var(--accent)] hover:border-[var(--accent-border)]"
                     >
                       {link.task.key}
-                    </button>
+                    </Button>
                     <StatusPill name={link.task.status.name} color={link.task.status.color} />
                   </div>
                 </div>
@@ -527,33 +508,18 @@ export function GitIntegrationView({
             })}
           </div>
         )}
-      </section>
+      </Card>
 
-      <Modal
+      <ConfirmDialog
         open={rotateConfirmOpen}
         onClose={() => setRotateConfirmOpen(false)}
+        onConfirm={() => void handleSaveConfig(true)}
+        loading={saving}
         title="确认轮换 Webhook 密钥"
-        subtitle="旧密钥将立即失效，请同步更新代码仓库中的 Webhook Secret。"
-        maxWidth="max-w-md"
-      >
-        <div className="flex justify-end gap-2 text-xs">
-          <button
-            type="button"
-            onClick={() => setRotateConfirmOpen(false)}
-            className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3.5 py-1.5 font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
-          >
-            取消
-          </button>
-          <button
-            type="button"
-            disabled={saving}
-            onClick={() => void handleSaveConfig(true)}
-            className="rounded-lg bg-amber-600 px-3.5 py-1.5 font-medium text-white hover:bg-amber-500 disabled:opacity-50"
-          >
-            确认重置密钥
-          </button>
-        </div>
-      </Modal>
-    </div>
+        description="旧密钥将立即失效，请同步更新代码仓库中的 Webhook Secret。"
+        confirmLabel="确认重置密钥"
+        variant="primary"
+      />
+    </FadeIn>
   );
 }

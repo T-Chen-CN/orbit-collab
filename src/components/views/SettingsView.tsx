@@ -21,7 +21,22 @@ import {
   UserPlus,
   X,
 } from "lucide-react";
-import { Avatar, Modal } from "@/components/ui/primitives";
+import {
+  Avatar,
+  Badge,
+  Button,
+  Card,
+  ConfirmDialog,
+  FadeIn,
+  Field,
+  IconButton,
+  Input,
+  Modal,
+  PageHeader,
+  Select,
+  Spinner,
+  Text,
+} from "@/design-system";
 import { authApi, projectsApi, systemApi, usersApi } from "@/client/api";
 import { cn } from "@/shared/utils";
 import {
@@ -298,39 +313,34 @@ export function SettingsView({
   }
 
   return (
-    <div className="mx-auto max-w-[1100px] space-y-6 px-6 py-6">
-      <div>
-        <h1 className="text-[19px] font-semibold tracking-[-0.02em] text-[var(--text-primary)]">
-          个人安全、团队成员与工作流设置
-        </h1>
-        <p className="mt-1 text-xs text-[var(--text-secondary)]">
-          成员角色同时作为网页端权限与个人 MCP Token 的最高权限上限；修改密码或停用账号会立即吊销既有登录会话。
-        </p>
-      </div>
+    <FadeIn className="mx-auto max-w-[1100px] space-y-6 px-6 py-6">
+      <PageHeader
+        title="个人安全、团队成员与工作流设置"
+        description="成员角色同时作为网页端权限与个人 MCP Token 的最高权限上限；修改密码或停用账号会立即吊销既有登录会话。"
+      />
 
       {/* Personal Account & Password Security */}
-      <section className="orbit-card rounded-xl p-5">
-        <h2 className="flex items-center gap-2 text-[13px] font-semibold text-[var(--text-primary)]">
-          <Lock className="h-4 w-4 text-[var(--text-muted)]" />
+      <Card padding="md">
+        <h2 className="flex items-center gap-2 text-label font-semibold text-fg">
+          <Lock className="h-4 w-4 text-fg-muted" />
           修改当前账号密码（{currentUser.email}）
         </h2>
-        <p className="mt-1 text-[11px] text-[var(--text-muted)]">
+        <Text variant="caption" tone="muted" className="mt-1">
           密码至少需要 8 位字符。修改成功后当前浏览器保持登录，其他设备的旧会话立即失效。
-        </p>
+        </Text>
         <form
           onSubmit={handleChangeMyPassword}
-          className="mt-3.5 grid grid-cols-1 gap-2.5 text-xs sm:grid-cols-4"
+          className="mt-3.5 grid grid-cols-1 gap-2.5 sm:grid-cols-4"
         >
-          <input
+          <Input
             required
             type="password"
             autoComplete="current-password"
             placeholder="当前密码"
             value={curPwd}
             onChange={(e) => setCurPwd(e.target.value)}
-            className="orbit-input h-9 rounded-lg px-3"
           />
-          <input
+          <Input
             required
             minLength={8}
             type="password"
@@ -338,9 +348,8 @@ export function SettingsView({
             placeholder="新密码（至少 8 位）"
             value={newPwd}
             onChange={(e) => setNewPwd(e.target.value)}
-            className="orbit-input h-9 rounded-lg px-3"
           />
-          <input
+          <Input
             required
             minLength={8}
             type="password"
@@ -348,62 +357,62 @@ export function SettingsView({
             placeholder="再次确认新密码"
             value={confirmPwd}
             onChange={(e) => setConfirmPwd(e.target.value)}
-            className="orbit-input h-9 rounded-lg px-3"
           />
-          <button
-            type="submit"
-            disabled={pwdSaving}
-            className="orbit-btn-primary inline-flex h-9 items-center justify-center gap-1.5 rounded-lg px-3 font-medium disabled:opacity-50"
-          >
-            <KeyRound className="h-3.5 w-3.5" />
-            {pwdSaving ? "提交中..." : "更新密码"}
-          </button>
+          <Button type="submit" variant="primary" size="md" loading={pwdSaving}>
+            {!pwdSaving && <KeyRound className="h-3.5 w-3.5" />}
+            <span>{pwdSaving ? "提交中..." : "更新密码"}</span>
+          </Button>
         </form>
-      </section>
+      </Card>
 
       {/* Team Members */}
-      <section className="orbit-card rounded-xl p-5">
+      <Card padding="md">
         <div className="flex items-center justify-between">
-          <h2 className="flex items-center gap-2 text-[13px] font-semibold text-[var(--text-primary)]">
-            <Shield className="h-4 w-4 text-[var(--text-muted)]" />
+          <h2 className="flex items-center gap-2 text-label font-semibold text-fg">
+            <Shield className="h-4 w-4 text-fg-muted" />
             团队成员列表 ({users.length})
           </h2>
           {!isAdmin && (
-            <span className="text-[11px] text-[var(--text-muted)]">
+            <Text as="span" variant="caption" tone="muted">
               仅管理员可增改成员角色、重置密码与停用账号
-            </span>
+            </Text>
           )}
         </div>
 
-        <div className="mt-4 divide-y divide-[var(--border-hairline)] overflow-hidden rounded-xl border border-[var(--border-hairline)]">
+        <Card elevation="flat" className="mt-4 divide-y divide-hairline overflow-hidden">
           {users.map((u) => (
             <div
               key={u.id}
               className={cn(
-                "flex flex-wrap items-center justify-between gap-3 px-4 py-2.5 text-xs",
-                u.isDisabled && "bg-[var(--bg-subtle)]/50 opacity-65"
+                "flex flex-wrap items-center justify-between gap-3 px-4 py-2.5 text-caption",
+                u.isDisabled && "bg-subtle/50 opacity-65"
               )}
             >
               <div className="flex items-center gap-3">
                 <Avatar name={u.name} color={u.avatarColor} size="md" />
                 <div>
-                  <div className="flex items-center gap-1.5 font-medium text-[var(--text-primary)]">
+                  <div className="flex items-center gap-1.5 font-medium text-fg">
                     <span>{u.name}</span>
-                    <span className="font-normal text-[var(--text-muted)]">· {u.title}</span>
+                    <span className="font-normal text-fg-muted">· {u.title}</span>
                     {u.isDisabled && (
-                      <span className="rounded bg-rose-500/12 px-1.5 py-0.5 text-[10px] font-medium text-rose-600 dark:text-rose-400">
+                      <Badge tone="danger" size="xs">
                         已停用
-                      </span>
+                      </Badge>
                     )}
                   </div>
-                  <div className="font-mono-code text-[11px] text-[var(--text-muted)]">{u.email}</div>
+                  <Text variant="mono" tone="muted">
+                    {u.email}
+                  </Text>
                 </div>
               </div>
 
               <div className="flex flex-wrap items-center gap-2.5">
                 <div className="flex items-center gap-1.5">
-                  <span className="text-[11px] text-[var(--text-muted)]">日产能</span>
-                  <input
+                  <Text as="span" variant="caption" tone="muted">
+                    日产能
+                  </Text>
+                  <Input
+                    size="sm"
                     disabled={!isAdmin || u.isDisabled}
                     type="number"
                     min="0.5"
@@ -426,118 +435,125 @@ export function SettingsView({
                         }));
                       }
                     }}
-                    className="orbit-input h-8 w-14 rounded-lg px-2 font-mono-code text-xs disabled:opacity-60"
+                    className="w-16 px-2 font-mono-code"
                   />
-                  <span className="text-[11px] text-[var(--text-muted)]">h</span>
+                  <Text as="span" variant="caption" tone="muted">
+                    h
+                  </Text>
                 </div>
 
-                <select
+                <Select
+                  size="sm"
                   disabled={!isAdmin || u.id === currentUser.id || u.isDisabled}
                   value={u.role}
                   onChange={(e) => void handleUpdateMember(u.id, { role: e.target.value })}
-                  className="orbit-input h-8 w-36 rounded-lg px-2 text-xs disabled:opacity-60"
+                  className="w-36 px-2"
                 >
                   <option value="ADMIN">ADMIN (管理员)</option>
                   <option value="MEMBER">MEMBER (开发成员)</option>
                   <option value="VIEWER">VIEWER (只读访客)</option>
-                </select>
+                </Select>
 
                 {isAdmin && (
                   <div className="flex items-center gap-1.5">
-                    <button
-                      type="button"
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      title="重置密码"
                       onClick={() => {
                         setResetTarget(u);
                         setResetNewPwd("");
                       }}
-                      title="重置密码"
-                      className="inline-flex h-8 items-center gap-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2.5 text-[11px] font-medium text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+                      className="border-hairline px-2.5 text-caption text-fg-secondary"
                     >
                       <KeyRound className="h-3 w-3" />
-                      重置密码
-                    </button>
+                      <span>重置密码</span>
+                    </Button>
 
                     {u.id !== currentUser.id && (
-                      <button
-                        type="button"
+                      <Button
+                        variant="secondary"
+                        size="sm"
                         onClick={() =>
                           void handleUpdateMember(u.id, { disabled: !u.isDisabled })
                         }
                         title={u.isDisabled ? "重新启用账号" : "停用账号并吊销所有会话和令牌"}
                         className={cn(
-                          "inline-flex h-8 items-center gap-1 rounded-lg border px-2.5 text-[11px] font-medium transition-colors",
+                          "border-hairline px-2.5 text-caption",
                           u.isDisabled
-                            ? "border-[var(--border-hairline)] bg-[var(--bg-surface)] text-emerald-600 hover:border-emerald-500/40 dark:text-emerald-400"
-                            : "border-[var(--border-hairline)] bg-[var(--bg-surface)] text-amber-600 hover:border-amber-500/40 dark:text-amber-400"
+                            ? "text-success hover:border-success-border"
+                            : "text-warning hover:border-warning-border"
                         )}
                       >
                         {u.isDisabled ? (
                           <>
                             <RotateCcw className="h-3 w-3" />
-                            启用
+                            <span>启用</span>
                           </>
                         ) : (
                           <>
                             <Ban className="h-3 w-3" />
-                            停用
+                            <span>停用</span>
                           </>
                         )}
-                      </button>
+                      </Button>
                     )}
 
                     {u.canDelete && (
-                      <button
-                        type="button"
+                      <IconButton
+                        variant="danger"
+                        size="md"
                         onClick={() => setDeleteUserTarget(u)}
                         title="物理删除无历史记录账号"
-                        className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-rose-600 hover:border-rose-500/40 hover:bg-rose-500/10 dark:text-rose-400"
+                        className="border border-hairline bg-surface"
                       >
                         <Trash2 className="h-3.5 w-3.5" />
-                      </button>
+                      </IconButton>
                     )}
                   </div>
                 )}
               </div>
             </div>
           ))}
-        </div>
+        </Card>
 
         {isAdmin && (
           <form
             onSubmit={handleAddMember}
-            className="mt-4 grid grid-cols-2 gap-2.5 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-sidebar)] p-3.5 text-xs md:grid-cols-7"
+            className="mt-4 grid grid-cols-2 gap-2.5 rounded-card border border-hairline bg-sidebar p-3.5 md:grid-cols-7"
           >
-            <input
+            <Input
+              size="sm"
               required
               placeholder="姓名"
               value={name}
               onChange={(e) => setName(e.target.value)}
-              className="orbit-input h-8 rounded-lg px-2.5"
             />
-            <input
+            <Input
+              size="sm"
               required
               type="email"
               placeholder="邮箱"
               value={email}
               onChange={(e) => setEmail(e.target.value)}
-              className="orbit-input h-8 rounded-lg px-2.5"
             />
-            <input
+            <Input
+              size="sm"
               placeholder="岗位职责"
               value={title}
               onChange={(e) => setTitle(e.target.value)}
-              className="orbit-input h-8 rounded-lg px-2.5"
             />
-            <select
+            <Select
+              size="sm"
               value={role}
               onChange={(e) => setRole(e.target.value as UserRole)}
-              className="orbit-input h-8 rounded-lg px-2"
             >
               <option value="MEMBER">MEMBER</option>
               <option value="ADMIN">ADMIN</option>
               <option value="VIEWER">VIEWER</option>
-            </select>
-            <input
+            </Select>
+            <Input
+              size="sm"
               required
               type="number"
               min="0.5"
@@ -547,41 +563,38 @@ export function SettingsView({
               placeholder="日产能h"
               value={capacity}
               onChange={(e) => setCapacity(e.target.value)}
-              className="orbit-input h-8 rounded-lg px-2 font-mono-code"
+              className="font-mono-code"
             />
-            <input
+            <Input
+              size="sm"
               required
               minLength={8}
               type="password"
               placeholder="初始密码(≥8位)"
               value={password}
               onChange={(e) => setPassword(e.target.value)}
-              className="orbit-input h-8 rounded-lg px-2.5"
             />
-            <button
-              type="submit"
-              className="orbit-btn-primary inline-flex h-8 items-center justify-center gap-1 rounded-lg px-3 font-medium"
-            >
+            <Button type="submit" variant="primary" size="sm">
               <UserPlus className="h-3.5 w-3.5" />
-              新增成员
-            </button>
+              <span>新增成员</span>
+            </Button>
           </form>
         )}
-      </section>
+      </Card>
 
       {/* Project Workflow Status Columns */}
       {workspace && (
-        <section className="orbit-card rounded-xl p-5">
-          <h2 className="text-[13px] font-semibold text-[var(--text-primary)]">
+        <Card padding="md">
+          <Text variant="label" className="font-semibold">
             当前项目看板状态列（{workspace.project.name}）
-          </h2>
-          <div className="mt-3.5 divide-y divide-[var(--border-hairline)] overflow-hidden rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-sidebar)]">
+          </Text>
+          <Card elevation="flat" className="mt-3.5 divide-y divide-hairline overflow-hidden bg-sidebar">
             {workspace.statuses.map((s, idx) => {
               const isEditing = editingStatus?.id === s.id;
               return (
                 <div
                   key={s.id}
-                  className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 text-xs"
+                  className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 text-caption"
                 >
                   {isEditing ? (
                     <div className="flex flex-1 flex-wrap items-center gap-2">
@@ -591,16 +604,18 @@ export function SettingsView({
                         onChange={(e) =>
                           setEditingStatus({ ...editingStatus, color: e.target.value })
                         }
-                        className="h-8 w-9 cursor-pointer rounded-md border border-[var(--border-strong)] bg-[var(--bg-surface)] p-0.5"
+                        className="h-8 w-9 cursor-pointer rounded-md border border-strong bg-surface p-0.5"
                       />
-                      <input
+                      <Input
+                        size="sm"
                         value={editingStatus.name}
                         onChange={(e) =>
                           setEditingStatus({ ...editingStatus, name: e.target.value })
                         }
-                        className="orbit-input h-8 min-w-[140px] flex-1 rounded-lg px-2.5"
+                        className="min-w-[140px] flex-1"
                       />
-                      <select
+                      <Select
+                        size="sm"
                         value={editingStatus.category}
                         onChange={(e) =>
                           setEditingStatus({
@@ -608,69 +623,70 @@ export function SettingsView({
                             category: e.target.value as StatusCategory,
                           })
                         }
-                        className="orbit-input h-8 rounded-lg px-2"
+                        className="w-auto"
                       >
                         <option value="BACKLOG">BACKLOG</option>
                         <option value="TODO">TODO</option>
                         <option value="IN_PROGRESS">IN_PROGRESS</option>
                         <option value="REVIEW">REVIEW</option>
                         <option value="DONE">DONE</option>
-                      </select>
-                      <button
-                        type="button"
+                      </Select>
+                      <Button
+                        variant="primary"
+                        size="sm"
                         onClick={() => void handleSaveStatusEdit()}
-                        className="orbit-btn-primary inline-flex h-8 items-center gap-1 rounded-lg px-3 font-medium"
                       >
                         <Check className="h-3.5 w-3.5" />
-                        保存
-                      </button>
-                      <button
-                        type="button"
+                        <span>保存</span>
+                      </Button>
+                      <IconButton
+                        variant="secondary"
+                        size="md"
                         onClick={() => setEditingStatus(null)}
-                        className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                        title="取消编辑"
                       >
                         <X className="h-3.5 w-3.5" />
-                      </button>
+                      </IconButton>
                     </div>
                   ) : (
                     <>
                       <div className="flex items-center gap-2.5">
                         <span
-                          className="h-2 w-2 rounded-full"
+                          className="h-2 w-2 rounded-pill"
                           style={{ backgroundColor: s.color }}
                         />
-                        <span className="font-medium text-[var(--text-primary)]">{s.name}</span>
-                        <span className="rounded bg-[var(--bg-surface)] px-1.5 py-0.5 font-mono-code text-[10px] text-[var(--text-muted)]">
+                        <Text as="span" variant="label">
+                          {s.name}
+                        </Text>
+                        <Badge tone="neutral" size="xs" className="bg-surface font-mono-code">
                           {s.category}
-                        </span>
+                        </Badge>
                         {s.isDefault && (
-                          <span className="rounded bg-[var(--accent-soft)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--accent)]">
+                          <Badge tone="accent" size="xs">
                             默认列
-                          </span>
+                          </Badge>
                         )}
                       </div>
                       {isAdmin && (
                         <div className="flex items-center gap-1">
-                          <button
-                            type="button"
+                          <IconButton
+                            size="xs"
                             disabled={idx === 0}
                             onClick={() => void handleMoveStatus(idx, -1)}
                             title="上移"
-                            className="rounded-md p-1 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-30"
                           >
                             <ArrowUp className="h-3.5 w-3.5" />
-                          </button>
-                          <button
-                            type="button"
+                          </IconButton>
+                          <IconButton
+                            size="xs"
                             disabled={idx === workspace.statuses.length - 1}
                             onClick={() => void handleMoveStatus(idx, 1)}
                             title="下移"
-                            className="rounded-md p-1 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-30"
                           >
                             <ArrowDown className="h-3.5 w-3.5" />
-                          </button>
-                          <button
-                            type="button"
+                          </IconButton>
+                          <IconButton
+                            size="xs"
                             onClick={() =>
                               setEditingStatus({
                                 id: s.id,
@@ -680,12 +696,12 @@ export function SettingsView({
                               })
                             }
                             title="编辑状态列"
-                            className="rounded-md p-1 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                           >
                             <Pencil className="h-3.5 w-3.5" />
-                          </button>
-                          <button
-                            type="button"
+                          </IconButton>
+                          <IconButton
+                            variant="danger"
+                            size="xs"
                             disabled={workspace.statuses.length <= 1}
                             onClick={() => setDeleteStatusTarget(s)}
                             title={
@@ -693,10 +709,9 @@ export function SettingsView({
                                 ? "项目至少保留 1 个状态列"
                                 : "删除状态列"
                             }
-                            className="rounded-md p-1 text-[var(--text-muted)] hover:bg-rose-500/10 hover:text-rose-500 disabled:opacity-30"
                           >
                             <Trash2 className="h-3.5 w-3.5" />
-                          </button>
+                          </IconButton>
                         </div>
                       )}
                     </>
@@ -704,116 +719,119 @@ export function SettingsView({
                 </div>
               );
             })}
-          </div>
+          </Card>
 
           {isAdmin && (
-            <form onSubmit={handleAddStatus} className="mt-3.5 flex flex-wrap gap-2 text-xs">
-              <input
+            <form onSubmit={handleAddStatus} className="mt-3.5 flex flex-wrap gap-2">
+              <Input
                 required
                 value={stName}
                 onChange={(e) => setStName(e.target.value)}
                 placeholder="新增状态列名称..."
-                className="orbit-input h-9 flex-1 rounded-lg px-3"
+                className="flex-1"
               />
-              <select
+              <Select
                 value={stCat}
                 onChange={(e) => setStCat(e.target.value as StatusCategory)}
-                className="orbit-input h-9 rounded-lg px-2.5"
+                className="w-auto"
               >
                 <option value="BACKLOG">BACKLOG (待规划)</option>
                 <option value="TODO">TODO (待开始)</option>
                 <option value="IN_PROGRESS">IN_PROGRESS (进行中)</option>
                 <option value="REVIEW">REVIEW (评审/测试)</option>
                 <option value="DONE">DONE (计入完成率)</option>
-              </select>
+              </Select>
               <input
                 type="color"
                 value={stColor}
                 onChange={(e) => setStColor(e.target.value)}
-                className="h-9 w-10 cursor-pointer rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] p-0.5"
+                className="h-9 w-10 cursor-pointer rounded-control border border-strong bg-surface p-0.5"
               />
-              <button
-                type="submit"
-                className="orbit-btn-primary inline-flex h-9 items-center gap-1 rounded-lg px-3.5 font-medium"
-              >
+              <Button type="submit" variant="primary" size="md">
                 <Plus className="h-3.5 w-3.5" />
-                添加状态
-              </button>
+                <span>添加状态</span>
+              </Button>
             </form>
           )}
-        </section>
+        </Card>
       )}
 
       {/* System Version & Upgrade Center (ADMIN only) */}
       {isAdmin && (
-        <section className="orbit-card rounded-xl p-5">
+        <Card padding="md">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
-              <h3 className="flex items-center gap-2 text-[13px] font-semibold text-[var(--text-primary)]">
-                <Download className="h-4 w-4 text-[var(--text-muted)]" />
+              <h3 className="flex items-center gap-2 text-label font-semibold text-fg">
+                <Download className="h-4 w-4 text-fg-muted" />
                 系统版本与安全升级
               </h3>
-              <p className="mt-0.5 text-xs text-[var(--text-secondary)]">
+              <Text variant="caption" tone="secondary" className="mt-0.5">
                 查看当前运行版本、检测 GitHub Releases 新版本，并通过宿主机脚本完成自动备份与可回滚升级。
-              </p>
+              </Text>
             </div>
-            <button
-              type="button"
+            <Button
+              variant="secondary"
+              size="sm"
               disabled={checkingUpdate}
               onClick={() => void loadSystemVersion(true)}
-              className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3 text-xs font-medium text-[var(--text-secondary)] shadow-xs hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] disabled:opacity-50"
             >
               <RefreshCw className={cn("h-3.5 w-3.5", checkingUpdate && "animate-spin")} />
-              {checkingUpdate ? "正在检查..." : "检查新版本"}
-            </button>
+              <span>{checkingUpdate ? "正在检查..." : "检查新版本"}</span>
+            </Button>
           </div>
 
           {versionInfo ? (
-            <div className="mt-4 space-y-3 text-xs">
-              <div className="grid grid-cols-1 divide-y divide-[var(--border-hairline)] overflow-hidden rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-sidebar)] sm:grid-cols-3 sm:divide-x sm:divide-y-0">
+            <div className="mt-4 space-y-3 text-caption">
+              <div className="grid grid-cols-1 divide-y divide-hairline overflow-hidden rounded-card border border-hairline bg-sidebar sm:grid-cols-3 sm:divide-x sm:divide-y-0">
                 <div className="p-3.5">
-                  <div className="text-[11px] text-[var(--text-muted)]">当前运行版本</div>
-                  <div className="mt-1 flex items-center gap-2 font-mono-code text-sm font-semibold text-[var(--text-primary)]">
+                  <Text variant="caption" tone="muted">
+                    当前运行版本
+                  </Text>
+                  <div className="mt-1 flex items-center gap-2 font-mono-code text-body font-semibold text-fg">
                     <span>v{versionInfo.current.version}</span>
-                    <span className="rounded bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10px] font-normal text-[var(--text-secondary)]">
+                    <Badge tone="neutral" size="xs" className="bg-surface font-mono-code font-normal">
                       {versionInfo.current.commitSha}
-                    </span>
+                    </Badge>
                   </div>
                 </div>
 
                 <div className="p-3.5">
-                  <div className="text-[11px] text-[var(--text-muted)]">版本状态</div>
-                  <div className="mt-1 flex items-center gap-1.5 text-xs font-medium">
+                  <Text variant="caption" tone="muted">
+                    版本状态
+                  </Text>
+                  <div className="mt-1 flex items-center gap-1.5 text-caption font-medium">
                     {versionInfo.release.status === "update_available" ? (
-                      <span className="inline-flex items-center gap-1 text-[var(--accent)]">
+                      <span className="inline-flex items-center gap-1 text-accent">
                         <Sparkles className="h-3.5 w-3.5" />
                         可升级至 v{versionInfo.release.latestVersion}
                       </span>
                     ) : versionInfo.release.status === "up_to_date" ? (
-                      <span className="inline-flex items-center gap-1 text-emerald-600 dark:text-emerald-400">
+                      <span className="inline-flex items-center gap-1 text-success">
                         <Check className="h-3.5 w-3.5" />
                         已是最新版本
                       </span>
                     ) : (
-                      <span className="text-[var(--text-secondary)]">
+                      <Text as="span" variant="caption" tone="secondary">
                         {versionInfo.release.status === "no_release"
                           ? "暂无正式 Release"
                           : versionInfo.release.status === "rate_limited"
                             ? "API 频次受限"
                             : "离线或暂不可达"}
-                      </span>
+                      </Text>
                     )}
                   </div>
                 </div>
 
                 <div className="p-3.5">
-                  <div className="text-[11px] text-[var(--text-muted)]">开源仓库</div>
+                  <Text variant="caption" tone="muted">
+                    开源仓库
+                  </Text>
                   <div className="mt-1 flex items-center gap-2">
                     <a
                       href={versionInfo.release.releaseUrl ?? `${versionInfo.current.repoUrl}/releases`}
                       target="_blank"
                       rel="noopener noreferrer"
-                      className="inline-flex items-center gap-1 font-mono-code text-xs text-[var(--accent)] hover:underline"
+                      className="inline-flex items-center gap-1 font-mono-code text-caption text-accent hover:underline"
                     >
                       {versionInfo.current.repo}
                       <ExternalLink className="h-3 w-3" />
@@ -824,45 +842,45 @@ export function SettingsView({
 
               <div
                 className={cn(
-                  "relative overflow-hidden rounded-xl border px-4 py-2.5 pl-5 text-xs",
+                  "relative overflow-hidden rounded-card border px-4 py-2.5 pl-5 text-caption",
                   versionInfo.release.status === "update_available"
-                    ? "border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--text-primary)]"
+                    ? "border-accent-border bg-accent-soft text-fg"
                     : versionInfo.release.status === "up_to_date"
-                      ? "border-emerald-500/25 bg-emerald-500/[0.06] text-[var(--text-primary)]"
-                      : "border-[var(--border-hairline)] bg-[var(--bg-sidebar)] text-[var(--text-secondary)]"
+                      ? "border-success-border bg-success-soft text-fg"
+                      : "border-hairline bg-sidebar text-fg-secondary"
                 )}
               >
                 <span
                   className={cn(
                     "absolute inset-y-0 left-0 w-[3px]",
                     versionInfo.release.status === "update_available"
-                      ? "bg-[var(--accent)]"
+                      ? "bg-accent"
                       : versionInfo.release.status === "up_to_date"
-                        ? "bg-emerald-500"
-                        : "bg-[var(--border-strong)]"
+                        ? "bg-success-solid"
+                        : "bg-strong"
                   )}
                 />
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="font-medium">{versionInfo.release.message}</span>
                   {versionInfo.current.buildTime && (
-                    <span className="font-mono-code text-[10px] text-[var(--text-muted)]">
+                    <Text as="span" variant="micro" tone="muted" className="font-mono-code">
                       构建于 {versionInfo.current.buildTime}
-                    </span>
+                    </Text>
                   )}
                 </div>
                 {versionInfo.release.status === "update_available" &&
                   versionInfo.release.releaseNotes && (
-                    <pre className="mt-2 max-h-40 overflow-auto whitespace-pre-wrap rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-2.5 font-sans text-[11px] leading-relaxed text-[var(--text-secondary)]">
+                    <pre className="mt-2 max-h-40 overflow-auto whitespace-pre-wrap rounded-md border border-hairline bg-surface p-2.5 font-sans text-caption leading-relaxed text-fg-secondary">
                       {versionInfo.release.releaseNotes}
                     </pre>
                   )}
               </div>
 
-              <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-sidebar)] p-3.5">
+              <div className="rounded-card border border-hairline bg-sidebar p-3.5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="text-[11px] font-medium text-[var(--text-primary)]">
+                  <Text as="span" variant="caption" className="font-medium">
                     服务器一键安全升级命令（自动备份数据库并保留上一版镜像）
-                  </span>
+                  </Text>
                   <div className="flex items-center gap-1.5">
                     {(() => {
                       const targetTag =
@@ -874,50 +892,55 @@ export function SettingsView({
                       const rollbackCmd = `./deploy/upgrade.sh --rollback`;
                       return (
                         <>
-                          <button
-                            type="button"
+                          <Button
+                            variant="secondary"
+                            size="xs"
+                            className="h-6 border-hairline px-2"
                             onClick={() => void copyUpgradeCommand("upgrade", upgradeCmd)}
-                            className="inline-flex items-center gap-1 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2 py-1 text-[11px] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
                           >
                             {copiedCmd === "upgrade" ? (
-                              <Check className="h-3 w-3 text-emerald-500" />
+                              <Check className="h-3 w-3 text-success" />
                             ) : (
                               <Copy className="h-3 w-3" />
                             )}
-                            复制升级
-                          </button>
-                          <button
-                            type="button"
+                            <span>复制升级</span>
+                          </Button>
+                          <Button
+                            variant="secondary"
+                            size="xs"
+                            className="h-6 border-hairline px-2"
                             onClick={() => void copyUpgradeCommand("rollback", rollbackCmd)}
-                            className="inline-flex items-center gap-1 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2 py-1 text-[11px] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
                           >
                             {copiedCmd === "rollback" ? (
-                              <Check className="h-3 w-3 text-emerald-500" />
+                              <Check className="h-3 w-3 text-success" />
                             ) : (
                               <RotateCcw className="h-3 w-3" />
                             )}
-                            复制回滚
-                          </button>
+                            <span>复制回滚</span>
+                          </Button>
                         </>
                       );
                     })()}
                   </div>
                 </div>
-                <pre className="mt-2 overflow-x-auto rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3 py-2 font-mono-code text-[11px] text-[var(--text-primary)]">
+                <pre className="mt-2 overflow-x-auto rounded-control border border-hairline bg-surface px-3 py-2 font-mono-code text-caption text-fg">
                   {versionInfo.release.status === "update_available" &&
                   versionInfo.release.latestVersion
                     ? `./deploy/upgrade.sh v${versionInfo.release.latestVersion}`
                     : "./deploy/upgrade.sh"}
                 </pre>
-                <p className="mt-1.5 text-[11px] text-[var(--text-muted)]">
+                <Text variant="caption" tone="muted" className="mt-1.5">
                   出于容器安全最小权限原则，Web 容器不挂载宿主机 docker.sock；在宿主机部署目录执行脚本即可完成自动备份、滚动更新与健康检查。
-                </p>
+                </Text>
               </div>
             </div>
           ) : (
-            <div className="mt-3 text-xs text-[var(--text-muted)]">正在读取当前版本信息...</div>
+            <div className="mt-3 flex items-center gap-2 text-caption text-fg-muted">
+              <Spinner size="xs" />
+              <span>正在读取当前版本信息...</span>
+            </div>
           )}
-        </section>
+        </Card>
       )}
 
       {/* Admin Reset Password Modal */}
@@ -928,12 +951,9 @@ export function SettingsView({
         subtitle="重置后该成员在所有设备上的既有登录态都会立即失效。"
         maxWidth="max-w-md"
       >
-        <form onSubmit={handleAdminResetPassword} className="space-y-3.5 text-xs">
-          <div>
-            <label className="mb-1.5 block font-medium text-[var(--text-primary)]">
-              新密码（至少 8 位）
-            </label>
-            <input
+        <form onSubmit={handleAdminResetPassword} className="space-y-3.5">
+          <Field label="新密码（至少 8 位）" required>
+            <Input
               required
               minLength={8}
               type="password"
@@ -941,78 +961,40 @@ export function SettingsView({
               value={resetNewPwd}
               onChange={(e) => setResetNewPwd(e.target.value)}
               placeholder="输入新的临时或正式密码"
-              className="orbit-input h-9 w-full rounded-lg px-3"
             />
-          </div>
-          <div className="flex justify-end gap-2 border-t border-[var(--border-hairline)] pt-3.5">
-            <button
-              type="button"
-              onClick={() => setResetTarget(null)}
-              className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3.5 py-1.5 font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
-            >
+          </Field>
+          <div className="flex justify-end gap-2 border-t border-hairline pt-3.5">
+            <Button variant="secondary" onClick={() => setResetTarget(null)}>
               取消
-            </button>
-            <button
-              type="submit"
-              className="orbit-btn-primary rounded-lg px-4 py-1.5 font-medium"
-            >
+            </Button>
+            <Button type="submit" variant="primary">
               确认重置密码
-            </button>
+            </Button>
           </div>
         </form>
       </Modal>
 
-      {/* Delete Unused User Confirmation Modal */}
-      <Modal
+      {/* Delete Unused User Confirmation Dialog */}
+      <ConfirmDialog
         open={Boolean(deleteUserTarget)}
         onClose={() => setDeleteUserTarget(null)}
+        onConfirm={handleConfirmDeleteUser}
         title={`确认删除账号「${deleteUserTarget?.name ?? ""}」`}
-        subtitle="该账号暂无任何历史任务、工时或操作日志，可安全物理删除。"
-        maxWidth="max-w-md"
-      >
-        <div className="flex justify-end gap-2 text-xs">
-          <button
-            type="button"
-            onClick={() => setDeleteUserTarget(null)}
-            className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3.5 py-1.5 font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
-          >
-            取消
-          </button>
-          <button
-            type="button"
-            onClick={() => void handleConfirmDeleteUser()}
-            className="rounded-lg bg-rose-600 px-3.5 py-1.5 font-medium text-white hover:bg-rose-500"
-          >
-            确认物理删除
-          </button>
-        </div>
-      </Modal>
+        description="该账号暂无任何历史任务、工时或操作日志，可安全物理删除。"
+        confirmLabel="确认物理删除"
+        variant="danger"
+      />
 
-      {/* Delete Workflow Status Confirmation Modal */}
-      <Modal
+      {/* Delete Workflow Status Confirmation Dialog */}
+      <ConfirmDialog
         open={Boolean(deleteStatusTarget)}
         onClose={() => setDeleteStatusTarget(null)}
+        onConfirm={handleConfirmDeleteStatus}
         title={`确认删除状态列「${deleteStatusTarget?.name ?? ""}」`}
-        subtitle="若该状态列下无任务，删除后会自动清理关联的 Git 流转规则引用。"
-        maxWidth="max-w-md"
-      >
-        <div className="flex justify-end gap-2 text-xs">
-          <button
-            type="button"
-            onClick={() => setDeleteStatusTarget(null)}
-            className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3.5 py-1.5 font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
-          >
-            取消
-          </button>
-          <button
-            type="button"
-            onClick={() => void handleConfirmDeleteStatus()}
-            className="rounded-lg bg-rose-600 px-3.5 py-1.5 font-medium text-white hover:bg-rose-500"
-          >
-            确认删除
-          </button>
-        </div>
-      </Modal>
-    </div>
+        description="若该状态列下无任务，删除后会自动清理关联的 Git 流转规则引用。"
+        confirmLabel="确认删除"
+        variant="danger"
+      />
+    </FadeIn>
   );
 }

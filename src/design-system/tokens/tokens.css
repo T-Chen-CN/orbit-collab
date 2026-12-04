@@ -1,0 +1,280 @@
+/* ============================================================================
+ * Orbit Design System — Single Source of Truth Tokens
+ * Dual-theme: Paper (Light) & Obsidian (Dark)
+ * ========================================================================== */
+
+:root {
+  color-scheme: light;
+
+  /* Surfaces */
+  --bg-canvas: #fafafa;
+  --bg-sidebar: #f4f4f5;
+  --bg-surface: #ffffff;
+  --bg-elevated: #ffffff;
+  --bg-subtle: #f1f1f3;
+  --bg-hover: #e9e9ed;
+  --bg-active: #e4e4e9;
+  --bg-overlay: rgba(9, 9, 11, 0.48);
+
+  /* Borders */
+  --border-hairline: rgba(9, 9, 11, 0.08);
+  --border-strong: rgba(9, 9, 11, 0.15);
+
+  /* Foreground / Text */
+  --text-primary: #09090b;
+  --text-secondary: #52525b;
+  --text-muted: #71717a;
+  --text-inverse: #fafafa;
+
+  /* Brand / Accent */
+  --accent: #2563eb;
+  --accent-hover: #1d4ed8;
+  --accent-soft: rgba(37, 99, 235, 0.09);
+  --accent-border: rgba(37, 99, 235, 0.25);
+
+  /* Primary Action */
+  --btn-primary-bg: #18181b;
+  --btn-primary-hover: #27272a;
+  --btn-primary-text: #fafafa;
+
+  /* Semantic Status Palette (Paper / Light) */
+  --status-success-fg: #047857;
+  --status-success-solid: #10b981;
+  --status-success-soft: rgba(16, 185, 129, 0.1);
+  --status-success-border: rgba(16, 185, 129, 0.26);
+
+  --status-warning-fg: #b45309;
+  --status-warning-solid: #f59e0b;
+  --status-warning-soft: rgba(245, 158, 11, 0.11);
+  --status-warning-border: rgba(245, 158, 11, 0.28);
+
+  --status-danger-fg: #be123c;
+  --status-danger-solid: #f43f5e;
+  --status-danger-soft: rgba(244, 63, 94, 0.1);
+  --status-danger-border: rgba(244, 63, 94, 0.25);
+
+  --status-info-fg: #0369a1;
+  --status-info-solid: #0ea5e9;
+  --status-info-soft: rgba(14, 165, 233, 0.1);
+  --status-info-border: rgba(14, 165, 233, 0.25);
+
+  /* Elevation / Shadows */
+  --shadow-xs: 0 1px 2px rgba(9, 9, 11, 0.04);
+  --shadow-sm: 0 1px 3px rgba(9, 9, 11, 0.06), 0 1px 2px -1px rgba(9, 9, 11, 0.04);
+  --shadow-popover: 0 10px 30px -6px rgba(9, 9, 11, 0.12), 0 0 0 1px rgba(9, 9, 11, 0.07);
+  --shadow-modal: 0 24px 60px -12px rgba(9, 9, 11, 0.22), 0 0 0 1px rgba(9, 9, 11, 0.08);
+
+  /* Radii */
+  --radius-control: 0.5rem;
+  --radius-card: 0.75rem;
+  --radius-modal: 1rem;
+  --radius-pill: 9999px;
+
+  /* Z-Index Ladder */
+  --z-sticky: 20;
+  --z-dropdown: 30;
+  --z-drawer: 40;
+  --z-modal: 50;
+  --z-command: 60;
+  --z-toast: 70;
+
+  /* Motion Timing (mirrors src/design-system/motion/tokens.ts) */
+  --duration-instant: 100ms;
+  --duration-fast: 150ms;
+  --duration-normal: 220ms;
+  --duration-slow: 320ms;
+  --ease-standard: cubic-bezier(0.2, 0, 0, 1);
+  --ease-enter: cubic-bezier(0, 0, 0.2, 1);
+  --ease-exit: cubic-bezier(0.4, 0, 1, 1);
+
+  /* Canvas Grid / Misc */
+  --weekend-bg: rgba(9, 9, 11, 0.028);
+  --grid-dot: rgba(9, 9, 11, 0.08);
+}
+
+.dark {
+  color-scheme: dark;
+
+  /* Surfaces */
+  --bg-canvas: #09090b;
+  --bg-sidebar: #0d0d10;
+  --bg-surface: #121216;
+  --bg-elevated: #18181e;
+  --bg-subtle: #18181d;
+  --bg-hover: #202028;
+  --bg-active: #272731;
+  --bg-overlay: rgba(0, 0, 0, 0.62);
+
+  /* Borders */
+  --border-hairline: rgba(255, 255, 255, 0.075);
+  --border-strong: rgba(255, 255, 255, 0.15);
+
+  /* Foreground / Text */
+  --text-primary: #f4f4f5;
+  --text-secondary: #a1a1aa;
+  --text-muted: #71717a;
+  --text-inverse: #09090b;
+
+  /* Brand / Accent */
+  --accent: #3b82f6;
+  --accent-hover: #60a5fa;
+  --accent-soft: rgba(59, 130, 246, 0.14);
+  --accent-border: rgba(59, 130, 246, 0.3);
+
+  /* Primary Action */
+  --btn-primary-bg: #f4f4f5;
+  --btn-primary-hover: #e4e4e7;
+  --btn-primary-text: #09090b;
+
+  /* Semantic Status Palette (Obsidian / Dark) */
+  --status-success-fg: #34d399;
+  --status-success-solid: #10b981;
+  --status-success-soft: rgba(16, 185, 129, 0.14);
+  --status-success-border: rgba(16, 185, 129, 0.28);
+
+  --status-warning-fg: #fbbf24;
+  --status-warning-solid: #f59e0b;
+  --status-warning-soft: rgba(245, 158, 11, 0.14);
+  --status-warning-border: rgba(245, 158, 11, 0.28);
+
+  --status-danger-fg: #fb7185;
+  --status-danger-solid: #f43f5e;
+  --status-danger-soft: rgba(244, 63, 94, 0.15);
+  --status-danger-border: rgba(244, 63, 94, 0.28);
+
+  --status-info-fg: #38bdf8;
+  --status-info-solid: #0ea5e9;
+  --status-info-soft: rgba(14, 165, 233, 0.14);
+  --status-info-border: rgba(14, 165, 233, 0.28);
+
+  /* Elevation / Shadows */
+  --shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.24);
+  --shadow-sm: 0 2px 6px rgba(0, 0, 0, 0.32);
+  --shadow-popover: 0 16px 40px -8px rgba(0, 0, 0, 0.65), 0 0 0 1px rgba(255, 255, 255, 0.09);
+  --shadow-modal: 0 28px 70px -12px rgba(0, 0, 0, 0.78), 0 0 0 1px rgba(255, 255, 255, 0.1);
+
+  /* Canvas Grid / Misc */
+  --weekend-bg: rgba(255, 255, 255, 0.025);
+  --grid-dot: rgba(255, 255, 255, 0.07);
+}
+
+/* ============================================================================
+ * Tailwind CSS v4 @theme inline — First-Class Semantic Utilities
+ * ========================================================================== */
+@theme inline {
+  /* Surface Colors */
+  --color-canvas: var(--bg-canvas);
+  --color-sidebar: var(--bg-sidebar);
+  --color-surface: var(--bg-surface);
+  --color-elevated: var(--bg-elevated);
+  --color-subtle: var(--bg-subtle);
+  --color-hover: var(--bg-hover);
+  --color-active: var(--bg-active);
+  --color-overlay: var(--bg-overlay);
+
+  /* Border Colors */
+  --color-hairline: var(--border-hairline);
+  --color-strong: var(--border-strong);
+
+  /* Foreground Colors */
+  --color-fg: var(--text-primary);
+  --color-fg-secondary: var(--text-secondary);
+  --color-fg-muted: var(--text-muted);
+  --color-fg-inverse: var(--text-inverse);
+
+  /* Brand & Action Colors */
+  --color-accent: var(--accent);
+  --color-accent-hover: var(--accent-hover);
+  --color-accent-soft: var(--accent-soft);
+  --color-accent-border: var(--accent-border);
+  --color-action: var(--btn-primary-bg);
+  --color-action-hover: var(--btn-primary-hover);
+  --color-action-fg: var(--btn-primary-text);
+
+  /* Status Semantic Colors */
+  --color-success: var(--status-success-fg);
+  --color-success-solid: var(--status-success-solid);
+  --color-success-soft: var(--status-success-soft);
+  --color-success-border: var(--status-success-border);
+
+  --color-warning: var(--status-warning-fg);
+  --color-warning-solid: var(--status-warning-solid);
+  --color-warning-soft: var(--status-warning-soft);
+  --color-warning-border: var(--status-warning-border);
+
+  --color-danger: var(--status-danger-fg);
+  --color-danger-solid: var(--status-danger-solid);
+  --color-danger-soft: var(--status-danger-soft);
+  --color-danger-border: var(--status-danger-border);
+
+  --color-info: var(--status-info-fg);
+  --color-info-solid: var(--status-info-solid);
+  --color-info-soft: var(--status-info-soft);
+  --color-info-border: var(--status-info-border);
+
+  /* Typography Scale (7 Semantic Levels) */
+  --text-display: 1.5rem;
+  --text-display--line-height: 1.25;
+  --text-display--letter-spacing: -0.025em;
+
+  --text-page-title: 1.1875rem;
+  --text-page-title--line-height: 1.3;
+  --text-page-title--letter-spacing: -0.02em;
+
+  --text-section-title: 0.9375rem;
+  --text-section-title--line-height: 1.35;
+  --text-section-title--letter-spacing: -0.015em;
+
+  --text-body: 0.84375rem;
+  --text-body--line-height: 1.5;
+
+  --text-label: 0.78125rem;
+  --text-label--line-height: 1.4;
+
+  --text-caption: 0.71875rem;
+  --text-caption--line-height: 1.35;
+
+  --text-micro: 0.65625rem;
+  --text-micro--line-height: 1.25;
+
+  /* Font Families */
+  --font-sans:
+    "Inter", -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB",
+    "Microsoft YaHei UI", "Segoe UI", sans-serif;
+  --font-mono:
+    "JetBrains Mono", "Cascadia Code", "SF Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  /* Radii */
+  --radius-control: var(--radius-control);
+  --radius-card: var(--radius-card);
+  --radius-modal: var(--radius-modal);
+  --radius-pill: var(--radius-pill);
+
+  /* Elevation Shadows */
+  --shadow-ds-xs: var(--shadow-xs);
+  --shadow-ds-sm: var(--shadow-sm);
+  --shadow-ds-popover: var(--shadow-popover);
+  --shadow-ds-modal: var(--shadow-modal);
+}
+
+/* ============================================================================
+ * Z-Index Semantic Utilities
+ * ========================================================================== */
+@utility z-sticky {
+  z-index: var(--z-sticky);
+}
+@utility z-dropdown {
+  z-index: var(--z-dropdown);
+}
+@utility z-drawer {
+  z-index: var(--z-drawer);
+}
+@utility z-modal {
+  z-index: var(--z-modal);
+}
+@utility z-command {
+  z-index: var(--z-command);
+}
+@utility z-toast {
+  z-index: var(--z-toast);
+}

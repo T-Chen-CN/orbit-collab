@@ -12,9 +12,21 @@ import {
   ShieldCheck,
   Sun,
 } from "lucide-react";
-import { OrbitLogoMark } from "@/components/ui/primitives";
 import { ApiClientError, authApi } from "@/client/api";
-import { UserSummary } from "@/shared/types/orbit";
+import { OrbitLogoMark } from "@/components/domain";
+import {
+  Alert,
+  Badge,
+  Button,
+  Card,
+  FadeIn,
+  Field,
+  Heading,
+  IconButton,
+  Input,
+  Text,
+} from "@/design-system";
+import type { UserSummary } from "@/shared/types/orbit";
 
 export function SetupView({
   onInitialized,
@@ -85,22 +97,26 @@ export function SetupView({
   }
 
   return (
-    <div className="orbit-dot-grid relative flex min-h-screen flex-col bg-[var(--bg-canvas)] text-[var(--text-primary)]">
+    <div className="orbit-dot-grid relative flex min-h-screen flex-col bg-canvas text-fg">
       {/* Integrated Top Bar */}
       <header className="mx-auto flex w-full max-w-5xl items-center justify-between px-6 py-5">
         <div className="flex items-center gap-2.5">
           <OrbitLogoMark size="md" />
           <div className="flex items-baseline gap-2">
-            <span className="text-[14px] font-semibold tracking-tight">Orbit</span>
-            <span className="text-xs text-[var(--text-muted)]">首次部署初始化向导</span>
+            <Text as="span" variant="label" className="font-semibold tracking-tight">
+              Orbit
+            </Text>
+            <Text as="span" variant="caption" tone="muted">
+              首次部署初始化向导
+            </Text>
           </div>
         </div>
 
-        <button
-          type="button"
-          onClick={() => setTheme(theme === "dark" ? "light" : "dark")}
+        <Button
+          variant="secondary"
+          size="sm"
           title="切换亮色/深色主题"
-          className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3 py-1.5 text-xs font-medium text-[var(--text-secondary)] shadow-xs transition-colors hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+          onClick={() => setTheme(theme === "dark" ? "light" : "dark")}
         >
           {mounted && theme === "dark" ? (
             <>
@@ -113,204 +129,171 @@ export function SetupView({
               <span>深色外观</span>
             </>
           )}
-        </button>
+        </Button>
       </header>
 
       <main className="mx-auto flex w-full max-w-5xl flex-1 items-center justify-center px-6 pb-12 pt-2">
-        <div className="orbit-card grid w-full max-w-[900px] grid-cols-1 overflow-hidden rounded-2xl md:grid-cols-12">
-          {/* Left Guidance Panel */}
-          <div className="flex flex-col justify-between border-b border-[var(--border-hairline)] bg-[var(--bg-sidebar)] p-8 md:col-span-6 md:border-b-0 md:border-r">
-            <div>
-              <div className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2.5 py-1 text-[11px] font-medium text-[var(--text-secondary)]">
-                <ShieldCheck className="h-3.5 w-3.5 text-[var(--accent)]" />
-                <span>空库检测 · 等待创建首位管理员</span>
-              </div>
+        <FadeIn y={10} className="w-full max-w-[900px]">
+          <Card className="grid grid-cols-1 overflow-hidden rounded-modal md:grid-cols-12">
+            {/* Left Guidance Panel */}
+            <div className="flex flex-col justify-between border-b border-hairline bg-sidebar p-8 md:col-span-6 md:border-b-0 md:border-r">
+              <div>
+                <Badge tone="neutral" shape="pill" size="md" className="bg-surface gap-1.5">
+                  <ShieldCheck className="h-3.5 w-3.5 text-accent" />
+                  <span>空库检测 · 等待创建首位管理员</span>
+                </Badge>
 
-              <h1 className="mt-4 text-[21px] font-semibold leading-[1.3] tracking-[-0.02em] text-[var(--text-primary)]">
-                初始化你的 Orbit 工作台
-              </h1>
-              <p className="mt-2.5 text-xs leading-relaxed text-[var(--text-secondary)]">
-                当前数据库尚未创建任何账号。请在右侧设置首位系统管理员账号（ADMIN），无需在环境变量中明文存放密码。
-              </p>
+                <Heading level="display" as="h1" className="mt-4 leading-[1.3]">
+                  初始化你的 Orbit 工作台
+                </Heading>
+                <Text variant="caption" tone="secondary" className="mt-2.5 leading-relaxed">
+                  当前数据库尚未创建任何账号。请在右侧设置首位系统管理员账号（ADMIN），无需在环境变量中明文存放密码。
+                </Text>
 
-              <div className="mt-6 divide-y divide-[var(--border-hairline)] rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)]">
-                <div className="flex items-start gap-3 p-3.5">
-                  <Lock className="mt-0.5 h-4 w-4 shrink-0 text-emerald-500" />
-                  <div>
-                    <div className="text-xs font-medium text-[var(--text-primary)]">
-                      一次性初始化，完成后永久锁定
-                    </div>
-                    <div className="mt-0.5 text-[11px] leading-relaxed text-[var(--text-muted)]">
-                      首位管理员创建成功后，初始化接口（/api/auth/setup）自动永久关闭，后续仅支持正常登录与后台增删成员。
-                    </div>
-                  </div>
-                </div>
-
-                <div className="flex items-start gap-3 p-3.5">
-                  <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-[var(--accent)]" />
-                  <div>
-                    <div className="text-xs font-medium text-[var(--text-primary)]">
-                      创建后自动登录并进入工作台
-                    </div>
-                    <div className="mt-0.5 text-[11px] leading-relaxed text-[var(--text-muted)]">
-                      进入后即可创建研发项目、配置团队成员与工作流，并通过 OAuth 2.1 / PAT 接入 AI Agent MCP。
+                <Card elevation="flat" className="mt-6 divide-y divide-hairline overflow-hidden">
+                  <div className="flex items-start gap-3 p-3.5">
+                    <Lock className="mt-0.5 h-4 w-4 shrink-0 text-success" />
+                    <div>
+                      <Text variant="label">一次性初始化，完成后永久锁定</Text>
+                      <Text variant="caption" tone="muted" className="mt-0.5 leading-relaxed">
+                        首位管理员创建成功后，初始化接口（/api/auth/setup）自动永久关闭，后续仅支持正常登录与后台增删成员。
+                      </Text>
                     </div>
                   </div>
-                </div>
+
+                  <div className="flex items-start gap-3 p-3.5">
+                    <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-accent" />
+                    <div>
+                      <Text variant="label">创建后自动登录并进入工作台</Text>
+                      <Text variant="caption" tone="muted" className="mt-0.5 leading-relaxed">
+                        进入后即可创建研发项目、配置团队成员与工作流，并通过 OAuth 2.1 / PAT 接入 AI Agent MCP。
+                      </Text>
+                    </div>
+                  </div>
+                </Card>
               </div>
+
+              <Text variant="caption" tone="muted" className="mt-6 border-t border-hairline pt-4">
+                建议为管理员设置 12 位以上包含大小写字母、数字与符号的高强度密码。
+              </Text>
             </div>
 
-            <div className="mt-6 border-t border-[var(--border-hairline)] pt-4 text-[11px] text-[var(--text-muted)]">
-              建议为管理员设置 12 位以上包含大小写字母、数字与符号的高强度密码。
-            </div>
-          </div>
+            {/* Right Interactive Setup Form */}
+            <div className="flex flex-col justify-center bg-surface p-8 md:col-span-6">
+              <Heading level="section" as="h2">
+                创建系统管理员账号
+              </Heading>
+              <Text variant="caption" tone="secondary" className="mt-1">
+                该账号拥有全部项目、成员权限、Git Webhook 与 MCP 审计权限
+              </Text>
 
-          {/* Right Interactive Setup Form */}
-          <div className="flex flex-col justify-center bg-[var(--bg-surface)] p-8 md:col-span-6">
-            <h2 className="text-[16px] font-semibold tracking-tight text-[var(--text-primary)]">
-              创建系统管理员账号
-            </h2>
-            <p className="mt-1 text-xs text-[var(--text-secondary)]">
-              该账号拥有全部项目、成员权限、Git Webhook 与 MCP 审计权限
-            </p>
+              <form className="mt-5 space-y-3.5" onSubmit={handleSubmit}>
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <Field label="管理员姓名" required>
+                    <Input
+                      type="text"
+                      autoComplete="name"
+                      placeholder="例如：张明"
+                      value={name}
+                      onChange={(e) => setName(e.target.value)}
+                      required
+                      maxLength={60}
+                    />
+                  </Field>
 
-            <form className="mt-5 space-y-3.5" onSubmit={handleSubmit}>
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                <div>
-                  <label className="mb-1.5 block text-xs font-medium text-[var(--text-primary)]">
-                    管理员姓名 <span className="text-rose-500">*</span>
-                  </label>
-                  <input
-                    type="text"
-                    autoComplete="name"
-                    placeholder="例如：张明"
-                    value={name}
-                    onChange={(e) => setName(e.target.value)}
+                  <Field label="职位 / 头衔">
+                    <Input
+                      type="text"
+                      placeholder="系统管理员"
+                      value={title}
+                      onChange={(e) => setTitle(e.target.value)}
+                      maxLength={60}
+                    />
+                  </Field>
+                </div>
+
+                <Field label="工作邮箱" required>
+                  <Input
+                    type="email"
+                    autoComplete="username"
+                    placeholder="admin@your-company.com"
+                    value={email}
+                    onChange={(e) => setEmail(e.target.value)}
                     required
-                    maxLength={60}
-                    className="orbit-input h-9 w-full rounded-lg px-3 text-[13px]"
                   />
-                </div>
+                </Field>
 
-                <div>
-                  <label className="mb-1.5 block text-xs font-medium text-[var(--text-primary)]">
-                    职位 / 头衔
-                  </label>
-                  <input
-                    type="text"
-                    placeholder="系统管理员"
-                    value={title}
-                    onChange={(e) => setTitle(e.target.value)}
-                    maxLength={60}
-                    className="orbit-input h-9 w-full rounded-lg px-3 text-[13px]"
-                  />
-                </div>
-              </div>
-
-              <div>
-                <label className="mb-1.5 block text-xs font-medium text-[var(--text-primary)]">
-                  工作邮箱 <span className="text-rose-500">*</span>
-                </label>
-                <input
-                  type="email"
-                  autoComplete="username"
-                  placeholder="admin@your-company.com"
-                  value={email}
-                  onChange={(e) => setEmail(e.target.value)}
+                <Field
+                  label="登录密码"
                   required
-                  className="orbit-input h-9 w-full rounded-lg px-3 text-[13px]"
-                />
-              </div>
+                  error={passwordTooShort ? "至少 8 位字符" : undefined}
+                  hint={!passwordTooShort ? "至少 8 位字符" : undefined}
+                >
+                  <div className="relative">
+                    <Input
+                      type={showPassword ? "text" : "password"}
+                      autoComplete="new-password"
+                      placeholder="请设置高强度密码（至少 8 位）"
+                      value={password}
+                      onChange={(e) => setPassword(e.target.value)}
+                      required
+                      minLength={8}
+                      maxLength={128}
+                      invalid={passwordTooShort}
+                      className="pr-9"
+                    />
+                    <IconButton
+                      size="xs"
+                      onClick={() => setShowPassword((v) => !v)}
+                      title={showPassword ? "隐藏密码" : "显示密码"}
+                      className="absolute right-1.5 top-1/2 -translate-y-1/2"
+                    >
+                      {showPassword ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+                    </IconButton>
+                  </div>
+                </Field>
 
-              <div>
-                <label className="mb-1.5 flex items-center justify-between text-xs font-medium text-[var(--text-primary)]">
-                  <span>
-                    登录密码 <span className="text-rose-500">*</span>
-                  </span>
-                  <span
-                    className={
-                      passwordTooShort
-                        ? "text-[11px] text-rose-500"
-                        : "text-[11px] font-normal text-[var(--text-muted)]"
-                    }
-                  >
-                    至少 8 位字符
-                  </span>
-                </label>
-                <div className="relative">
-                  <input
+                <Field
+                  label="确认密码"
+                  required
+                  error={passwordMismatch ? "两次输入的密码不一致" : undefined}
+                >
+                  <Input
                     type={showPassword ? "text" : "password"}
                     autoComplete="new-password"
-                    placeholder="请设置高强度密码（至少 8 位）"
-                    value={password}
-                    onChange={(e) => setPassword(e.target.value)}
+                    placeholder="请再次输入密码"
+                    value={confirmPassword}
+                    onChange={(e) => setConfirmPassword(e.target.value)}
                     required
                     minLength={8}
                     maxLength={128}
-                    className="orbit-input h-9 w-full rounded-lg pl-3 pr-9 text-[13px]"
+                    invalid={passwordMismatch}
                   />
-                  <button
+                </Field>
+
+                {error && <Alert tone="danger">{error}</Alert>}
+
+                {alreadyDone ? (
+                  <Button
                     type="button"
-                    onClick={() => setShowPassword((v) => !v)}
-                    title={showPassword ? "隐藏密码" : "显示密码"}
-                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                    variant="primary"
+                    size="md"
+                    fullWidth
+                    onClick={onAlreadyInitialized}
                   >
-                    {showPassword ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
-                  </button>
-                </div>
-              </div>
-
-              <div>
-                <label className="mb-1.5 flex items-center justify-between text-xs font-medium text-[var(--text-primary)]">
-                  <span>
-                    确认密码 <span className="text-rose-500">*</span>
-                  </span>
-                  {passwordMismatch && (
-                    <span className="text-[11px] text-rose-500">两次输入的密码不一致</span>
-                  )}
-                </label>
-                <input
-                  type={showPassword ? "text" : "password"}
-                  autoComplete="new-password"
-                  placeholder="请再次输入密码"
-                  value={confirmPassword}
-                  onChange={(e) => setConfirmPassword(e.target.value)}
-                  required
-                  minLength={8}
-                  maxLength={128}
-                  className="orbit-input h-9 w-full rounded-lg px-3 text-[13px]"
-                />
-              </div>
-
-              {error && (
-                <div className="relative overflow-hidden rounded-lg border border-rose-500/25 bg-rose-500/[0.06] py-2 pl-3.5 pr-3 text-xs text-rose-700 dark:text-rose-300">
-                  <span className="absolute inset-y-0 left-0 w-[2.5px] bg-rose-500" />
-                  {error}
-                </div>
-              )}
-
-              {alreadyDone ? (
-                <button
-                  type="button"
-                  onClick={onAlreadyInitialized}
-                  className="orbit-btn-primary flex h-9 w-full items-center justify-center gap-2 rounded-lg px-4 text-[13px] font-medium"
-                >
-                  前往登录页面
-                  <ArrowRight className="h-3.5 w-3.5" />
-                </button>
-              ) : (
-                <button
-                  type="submit"
-                  disabled={loading}
-                  className="orbit-btn-primary flex h-9 w-full items-center justify-center gap-2 rounded-lg px-4 text-[13px] font-medium disabled:opacity-50"
-                >
-                  {loading ? "正在初始化工作台..." : "创建管理员并进入工作台"}
-                  <ArrowRight className="h-3.5 w-3.5" />
-                </button>
-              )}
-            </form>
-          </div>
-        </div>
+                    <span>前往登录页面</span>
+                    <ArrowRight className="h-3.5 w-3.5" />
+                  </Button>
+                ) : (
+                  <Button type="submit" variant="primary" size="md" fullWidth loading={loading}>
+                    <span>{loading ? "正在初始化工作台..." : "创建管理员并进入工作台"}</span>
+                    {!loading && <ArrowRight className="h-3.5 w-3.5" />}
+                  </Button>
+                )}
+              </form>
+            </div>
+          </Card>
+        </FadeIn>
       </main>
     </div>
   );

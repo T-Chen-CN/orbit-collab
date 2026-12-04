@@ -25,7 +25,7 @@ export default function OAuthAuthorizePage() {
   return (
     <Suspense
       fallback={
-        <div className="flex min-h-screen items-center justify-center text-xs text-[var(--text-muted)]">
+        <div className="flex min-h-screen items-center justify-center text-caption text-fg-muted">
           正在加载授权页...
         </div>
       }

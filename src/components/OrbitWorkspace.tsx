@@ -26,13 +26,23 @@ import { LoginView } from "@/components/auth/LoginView";
 import { SetupView } from "@/components/auth/SetupView";
 import { CommandPalette } from "@/components/CommandPalette";
 import { TaskDetailDrawer } from "@/components/drawer/TaskDetailDrawer";
+import { OrbitLogoMark } from "@/components/domain";
 import {
   Avatar,
+  Badge,
+  Button,
+  Field,
+  IconButton,
+  Input,
   Modal,
-  OrbitLogoMark,
   ProgressBar,
+  Select,
+  Spinner,
+  TabIndicator,
+  Text,
+  Textarea,
   ToastStack,
-} from "@/components/ui/primitives";
+} from "@/design-system";
 import { BlockersView } from "@/components/views/BlockersView";
 import { GanttNavTarget, GanttView } from "@/components/views/GanttView";
 import { GitIntegrationView } from "@/components/views/GitIntegrationView";
@@ -486,9 +496,10 @@ export function OrbitWorkspace() {
 
   if (!authChecked) {
     return (
-      <div className="flex h-screen items-center justify-center bg-[var(--bg-canvas)] text-xs text-[var(--text-muted)]">
+      <div className="flex h-screen items-center justify-center bg-canvas text-caption text-fg-muted">
         <div className="flex items-center gap-2.5">
           <OrbitLogoMark size="sm" />
+          <Spinner size="xs" />
           <span>正在初始化 Orbit 工作台...</span>
         </div>
       </div>
@@ -557,8 +568,7 @@ export function OrbitWorkspace() {
           label: "风险与阻塞",
           icon: <AlertOctagon className="h-[15px] w-[15px]" />,
           badge: riskBadgeCount > 0 ? riskBadgeCount : undefined,
-          badgeTone:
-            "bg-rose-500/12 text-rose-600 dark:bg-rose-500/15 dark:text-rose-400",
+          badgeTone: "bg-danger-soft text-danger",
         },
         { id: "reports", label: "工时复盘报表", icon: <BarChart3 className="h-[15px] w-[15px]" /> },
       ],
@@ -572,7 +582,7 @@ export function OrbitWorkspace() {
           label: "开放 MCP 中心",
           icon: <Bot className="h-[15px] w-[15px]" />,
           badge: "MCP",
-          badgeTone: "bg-[var(--bg-subtle)] text-[var(--text-muted)] border border-[var(--border-hairline)]",
+          badgeTone: "bg-subtle text-fg-muted border border-hairline",
         },
         { id: "settings", label: "团队与工作流", icon: <Settings className="h-[15px] w-[15px]" /> },
       ],
@@ -584,38 +594,39 @@ export function OrbitWorkspace() {
   const hasNoProjects = projectsLoaded && projects.length === 0;
 
   return (
-    <div className="flex h-screen overflow-hidden bg-[var(--bg-canvas)] text-[var(--text-primary)]">
+    <div className="flex h-screen overflow-hidden bg-canvas text-fg">
       {/* Left Navigation Sidebar */}
-      <aside className="flex w-[236px] shrink-0 flex-col border-r border-[var(--border-hairline)] bg-[var(--bg-sidebar)]">
+      <aside className="flex w-[236px] shrink-0 flex-col border-r border-hairline bg-sidebar">
         {/* Brand + Theme Toggle */}
         <div className="flex h-12 shrink-0 items-center justify-between px-3.5">
           <div className="flex items-center gap-2">
             <OrbitLogoMark size="sm" />
-            <span className="text-[13.5px] font-semibold tracking-tight text-[var(--text-primary)]">
+            <Text as="span" variant="body" className="font-semibold tracking-tight">
               Orbit
-            </span>
+            </Text>
             {appVersion && (
-              <span
+              <Badge
+                tone="neutral"
+                size="xs"
                 title={`Orbit v${appVersion.version} (${appVersion.commitSha})`}
-                className="font-mono-code rounded bg-[var(--bg-subtle)] px-1 py-0.5 text-[10px] text-[var(--text-muted)]"
+                className="font-mono-code"
               >
                 v{appVersion.version}
-              </span>
+              </Badge>
             )}
           </div>
 
-          <button
-            type="button"
+          <IconButton
+            size="sm"
             onClick={() => setTheme(theme === "dark" ? "light" : "dark")}
             title={mounted && theme === "dark" ? "切换为浅色外观" : "切换为深色外观"}
-            className="rounded-md p-1.5 text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
           >
             {mounted && theme === "dark" ? (
               <Sun className="h-3.5 w-3.5" />
             ) : (
               <Moon className="h-3.5 w-3.5" />
             )}
-          </button>
+          </IconButton>
         </div>
 
         {/* Compact Project Switcher Dropdown */}
@@ -623,7 +634,7 @@ export function OrbitWorkspace() {
           <button
             type="button"
             onClick={() => setProjectMenuOpen((v) => !v)}
-            className="flex w-full items-center justify-between gap-2 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2.5 py-2 text-left shadow-xs transition-colors hover:border-[var(--border-strong)]"
+            className="flex w-full items-center justify-between gap-2 rounded-control border border-hairline bg-surface px-2.5 py-2 text-left shadow-ds-xs transition-colors duration-[var(--duration-fast)] hover:border-strong"
           >
             {activeProject ? (
               <div className="flex min-w-0 items-center gap-2">
@@ -632,10 +643,10 @@ export function OrbitWorkspace() {
                   style={{ backgroundColor: activeProject.color }}
                 />
                 <div className="min-w-0">
-                  <div className="truncate text-xs font-medium text-[var(--text-primary)]">
+                  <Text variant="label" className="truncate">
                     {activeProject.name}
-                  </div>
-                  <div className="flex items-center gap-1.5 font-mono-code text-[10px] tabular-nums text-[var(--text-muted)]">
+                  </Text>
+                  <div className="flex items-center gap-1.5 font-mono-code text-micro tabular-nums text-fg-muted">
                     <span>{activeProject.key}</span>
                     <span>·</span>
                     <span>{activeProject.progress.percent}%</span>
@@ -643,16 +654,16 @@ export function OrbitWorkspace() {
                 </div>
               </div>
             ) : (
-              <span className="text-xs text-[var(--text-muted)]">
+              <Text as="span" variant="caption" tone="muted">
                 {hasNoProjects ? "暂无研发项目" : "加载项目中..."}
-              </span>
+              </Text>
             )}
-            <ChevronsUpDown className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
+            <ChevronsUpDown className="h-3.5 w-3.5 shrink-0 text-fg-muted" />
           </button>
 
           {projectMenuOpen && (
-            <div className="orbit-popover absolute left-2.5 right-2.5 top-[calc(100%-2px)] z-40 rounded-xl p-1.5">
-              <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+            <div className="absolute left-2.5 right-2.5 top-[calc(100%-2px)] z-dropdown rounded-card bg-elevated p-1.5 shadow-ds-popover">
+              <div className="px-2 py-1 text-micro font-semibold uppercase tracking-wider text-fg-muted">
                 研发项目 ({projects.length})
               </div>
               <div className="max-h-60 space-y-0.5 overflow-y-auto">
@@ -667,10 +678,8 @@ export function OrbitWorkspace() {
                         setProjectMenuOpen(false);
                       }}
                       className={cn(
-                        "w-full rounded-lg px-2 py-2 text-left transition-colors",
-                        active
-                          ? "bg-[var(--bg-hover)] text-[var(--text-primary)]"
-                          : "text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)]"
+                        "w-full rounded-control px-2 py-2 text-left transition-colors duration-[var(--duration-fast)]",
+                        active ? "bg-hover text-fg" : "text-fg-secondary hover:bg-subtle"
                       )}
                     >
                       <div className="flex items-center justify-between gap-2">
@@ -679,15 +688,15 @@ export function OrbitWorkspace() {
                             className="h-2 w-2 shrink-0 rounded-[2px]"
                             style={{ backgroundColor: p.color }}
                           />
-                          <span className="truncate text-xs font-medium text-[var(--text-primary)]">
+                          <Text as="span" variant="label" className="truncate">
                             {p.name}
-                          </span>
+                          </Text>
                         </span>
                         <span className="flex shrink-0 items-center gap-1.5">
-                          <span className="font-mono-code text-[10px] tabular-nums text-[var(--text-muted)]">
+                          <Text as="span" variant="micro" tone="muted" className="font-mono-code tabular-nums">
                             {p.progress.percent}%
-                          </span>
-                          {active && <Check className="h-3.5 w-3.5 text-[var(--accent)]" />}
+                          </Text>
+                          {active && <Check className="h-3.5 w-3.5 text-accent" />}
                         </span>
                       </div>
                       <ProgressBar
@@ -700,20 +709,20 @@ export function OrbitWorkspace() {
                   );
                 })}
                 {hasNoProjects && (
-                  <div className="px-2 py-3 text-center text-[11px] text-[var(--text-muted)]">
+                  <div className="px-2 py-3 text-center text-caption text-fg-muted">
                     尚未创建项目
                   </div>
                 )}
               </div>
               {isAdmin && (
-                <div className="mt-1 border-t border-[var(--border-hairline)] pt-1">
+                <div className="mt-1 border-t border-hairline pt-1">
                   <button
                     type="button"
                     onClick={() => {
                       setProjectMenuOpen(false);
                       setNewProjectOpen(true);
                     }}
-                    className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-xs font-medium text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                    className="flex w-full items-center gap-2 rounded-control px-2 py-1.5 text-caption font-medium text-fg-secondary transition-colors duration-[var(--duration-fast)] hover:bg-hover hover:text-fg"
                   >
                     <FolderPlus className="h-3.5 w-3.5" />
                     <span>新建研发项目</span>
@@ -728,7 +737,7 @@ export function OrbitWorkspace() {
         <nav className="flex-1 space-y-4 overflow-y-auto px-2.5 py-2">
           {navGroups.map((group) => (
             <div key={group.label}>
-              <div className="mb-1 px-2 text-[10px] font-semibold tracking-wider text-[var(--text-muted)]">
+              <div className="mb-1 px-2 text-micro font-semibold tracking-wider text-fg-muted">
                 {group.label}
               </div>
               <div className="space-y-0.5">
@@ -740,22 +749,23 @@ export function OrbitWorkspace() {
                       type="button"
                       onClick={() => setActiveTab(item.id)}
                       className={cn(
-                        "group relative flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-[12.5px] transition-colors",
+                        "group relative flex w-full items-center justify-between rounded-control px-2.5 py-1.5 text-label transition-colors duration-[var(--duration-fast)]",
                         active
-                          ? "bg-[var(--bg-hover)] font-medium text-[var(--text-primary)]"
-                          : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]/60 hover:text-[var(--text-primary)]"
+                          ? "bg-hover font-medium text-fg"
+                          : "text-fg-secondary hover:bg-hover/60 hover:text-fg"
                       )}
                     >
                       {active && (
-                        <span className="absolute left-0 top-1.5 bottom-1.5 w-[2.5px] rounded-full bg-[var(--accent)]" />
+                        <TabIndicator
+                          layoutId="orbit-sidebar-nav-indicator"
+                          className="absolute bottom-1.5 left-0 top-1.5 w-[2.5px] rounded-pill bg-accent"
+                        />
                       )}
                       <span className="flex items-center gap-2.5">
                         <span
                           className={cn(
-                            "transition-colors",
-                            active
-                              ? "text-[var(--text-primary)]"
-                              : "text-[var(--text-muted)] group-hover:text-[var(--text-secondary)]"
+                            "transition-colors duration-[var(--duration-fast)]",
+                            active ? "text-fg" : "text-fg-muted group-hover:text-fg-secondary"
                           )}
                         >
                           {item.icon}
@@ -765,7 +775,7 @@ export function OrbitWorkspace() {
                       {item.badge !== undefined && (
                         <span
                           className={cn(
-                            "rounded-md px-1.5 py-0.5 font-mono-code text-[10px] font-semibold leading-none tabular-nums",
+                            "rounded-md px-1.5 py-0.5 font-mono-code text-micro font-semibold leading-none tabular-nums",
                             item.badgeTone
                           )}
                         >
@@ -781,7 +791,7 @@ export function OrbitWorkspace() {
         </nav>
 
         {/* Compact User Footer with subtle SSE live dot */}
-        <div className="border-t border-[var(--border-hairline)] px-3 py-2.5">
+        <div className="border-t border-hairline px-3 py-2.5">
           <div className="flex items-center justify-between gap-2">
             <div className="flex min-w-0 items-center gap-2.5">
               <div className="relative shrink-0">
@@ -789,28 +799,27 @@ export function OrbitWorkspace() {
                 <span
                   title={sseConnected ? "SSE 实时协同已连接" : "正在重连实时推送..."}
                   className={cn(
-                    "absolute -bottom-0.5 -right-0.5 h-2 w-2 rounded-full ring-2 ring-[var(--bg-sidebar)]",
-                    sseConnected ? "bg-emerald-500" : "bg-amber-500"
+                    "absolute -bottom-0.5 -right-0.5 h-2 w-2 rounded-pill ring-2 ring-sidebar",
+                    sseConnected ? "bg-success-solid" : "bg-warning-solid"
                   )}
                 />
               </div>
               <div className="min-w-0">
-                <div className="truncate text-xs font-medium text-[var(--text-primary)]">
+                <Text variant="label" className="truncate">
                   {currentUser.name}
-                </div>
-                <div className="truncate text-[10.5px] text-[var(--text-muted)]">
+                </Text>
+                <Text variant="micro" tone="muted" className="truncate">
                   {currentUser.title}
-                </div>
+                </Text>
               </div>
             </div>
-            <button
-              type="button"
+            <IconButton
+              size="sm"
               onClick={handleLogout}
               title="切换账号 / 退出登录"
-              className="rounded-md p-1.5 text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
             >
               <LogOut className="h-3.5 w-3.5" />
-            </button>
+            </IconButton>
           </div>
         </div>
       </aside>
@@ -818,53 +827,54 @@ export function OrbitWorkspace() {
       {/* Main Content Area */}
       <div className="flex min-w-0 flex-1 flex-col">
         {/* Clean Slim Top Header */}
-        <header className="relative z-30 isolate flex h-12 shrink-0 items-center justify-between border-b border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-5">
-          <div className="flex min-w-0 items-center gap-2 text-xs">
+        <header className="relative z-dropdown isolate flex h-12 shrink-0 items-center justify-between border-b border-hairline bg-canvas px-5">
+          <div className="flex min-w-0 items-center gap-2 text-caption">
             {workspace ? (
               <>
                 <span
                   className="h-2 w-2 shrink-0 rounded-[2px]"
                   style={{ backgroundColor: workspace.project.color }}
                 />
-                <span className="font-mono-code font-medium text-[var(--text-muted)]">
+                <Text as="span" variant="mono" tone="muted" className="font-medium">
                   {workspace.project.key}
-                </span>
-                <span className="text-[var(--border-strong)]">/</span>
-                <span className="truncate font-semibold text-[var(--text-primary)]">
+                </Text>
+                <span className="text-strong">/</span>
+                <Text as="span" variant="label" className="truncate font-semibold">
                   {allNavItems.find((n) => n.id === activeTab)?.label}
-                </span>
+                </Text>
               </>
             ) : (
-              <span className="font-semibold text-[var(--text-primary)]">
+              <Text as="span" variant="label" className="font-semibold">
                 {allNavItems.find((n) => n.id === activeTab)?.label}
-              </span>
+              </Text>
             )}
           </div>
 
           <div className="flex items-center gap-2">
-            <button
-              type="button"
+            <Button
+              variant="secondary"
+              size="sm"
               onClick={() => setCommandPaletteOpen(true)}
               title="打开全局命令面板 (Ctrl+K)"
-              className="inline-flex h-8 items-center gap-2 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2.5 text-xs text-[var(--text-muted)] shadow-xs transition-colors hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+              className="gap-2 border-hairline px-2.5 text-fg-muted hover:border-strong hover:bg-surface hover:text-fg"
             >
               <Search className="h-3.5 w-3.5" />
               <span className="hidden md:inline">搜索任务或指令...</span>
-              <kbd className="rounded border border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-1.5 py-0.5 font-mono-code text-[10px] leading-none text-[var(--text-muted)]">
+              <kbd className="rounded border border-hairline bg-subtle px-1.5 py-0.5 font-mono-code text-micro leading-none text-fg-muted">
                 ⌘K
               </kbd>
-            </button>
+            </Button>
 
             {canWrite && workspace && (
-              <button
-                type="button"
+              <Button
+                variant="primary"
+                size="sm"
                 onClick={openNewTaskModal}
                 title="新建任务 (快捷键 C)"
-                className="orbit-btn-primary inline-flex h-8 items-center gap-1.5 rounded-lg px-3 text-xs font-medium"
               >
                 <Plus className="h-3.5 w-3.5" />
                 <span>新建任务</span>
-              </button>
+              </Button>
             )}
           </div>
         </header>
@@ -889,31 +899,28 @@ export function OrbitWorkspace() {
             />
           ) : hasNoProjects ? (
             <div className="flex h-full flex-col items-center justify-center gap-3 p-6 text-center">
-              <div className="flex h-12 w-12 items-center justify-center rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[var(--text-secondary)] shadow-xs">
+              <div className="flex h-12 w-12 items-center justify-center rounded-modal border border-hairline bg-surface text-fg-secondary shadow-ds-xs">
                 <FolderPlus className="h-5 w-5" />
               </div>
-              <div className="text-sm font-semibold text-[var(--text-primary)]">
+              <Text variant="body" className="font-semibold">
                 工作台还没有任何研发项目
-              </div>
-              <p className="max-w-md text-xs text-[var(--text-secondary)]">
+              </Text>
+              <Text variant="caption" tone="secondary" className="max-w-md">
                 {isAdmin
                   ? "点击下方按钮创建你的第一个研发项目，或前往「团队与工作流」添加团队成员、配置自定义工作流。"
                   : "请联系管理员先创建研发项目，再开始协作。"}
-              </p>
+              </Text>
               {isAdmin && (
-                <button
-                  type="button"
-                  onClick={() => setNewProjectOpen(true)}
-                  className="orbit-btn-primary mt-1 inline-flex items-center gap-1.5 rounded-lg px-4 py-2 text-xs font-medium"
-                >
+                <Button variant="primary" size="md" onClick={() => setNewProjectOpen(true)} className="mt-1">
                   <FolderPlus className="h-3.5 w-3.5" />
-                  创建第一个项目
-                </button>
+                  <span>创建第一个项目</span>
+                </Button>
               )}
             </div>
           ) : !workspace ? (
-            <div className="flex h-full items-center justify-center text-xs text-[var(--text-muted)]">
-              正在加载项目数据...
+            <div className="flex h-full items-center justify-center gap-2 text-caption text-fg-muted">
+              <Spinner size="sm" />
+              <span>正在加载项目数据...</span>
             </div>
           ) : activeTab === "overview" ? (
             <OverviewView
@@ -1007,78 +1014,59 @@ export function OrbitWorkspace() {
         onClose={() => setNewTaskOpen(false)}
         title={`新建任务 · ${workspace?.project.name ?? ""}`}
       >
-        <form onSubmit={handleCreateTask} className="space-y-3.5 text-xs">
-          <div>
-            <label className="mb-1.5 block font-medium text-[var(--text-primary)]">任务标题</label>
-            <input
+        <form onSubmit={handleCreateTask} className="space-y-3.5">
+          <Field label="任务标题" required>
+            <Input
               required
               autoFocus
               value={ntTitle}
               onChange={(e) => setNtTitle(e.target.value)}
               placeholder="例如：实现 Webhook 签名校验中间件"
-              className="orbit-input h-9 w-full rounded-lg px-3 text-[13px]"
             />
-          </div>
+          </Field>
           <div className="grid grid-cols-2 gap-3">
-            <div>
-              <label className="mb-1.5 block font-medium text-[var(--text-primary)]">所属功能模块</label>
-              <select
-                value={ntModuleId}
-                onChange={(e) => setNtModuleId(e.target.value)}
-                className="orbit-input h-9 w-full rounded-lg px-2.5 text-xs"
-              >
+            <Field label="所属功能模块">
+              <Select value={ntModuleId} onChange={(e) => setNtModuleId(e.target.value)}>
                 <option value="">暂不归属模块</option>
                 {workspace?.modules.map((m) => (
                   <option key={m.id} value={m.id}>
                     {m.name}
                   </option>
                 ))}
-              </select>
-            </div>
-            <div>
-              <label className="mb-1.5 block font-medium text-[var(--text-primary)]">负责人</label>
-              <select
-                value={ntAssigneeId}
-                onChange={(e) => setNtAssigneeId(e.target.value)}
-                className="orbit-input h-9 w-full rounded-lg px-2.5 text-xs"
-              >
+              </Select>
+            </Field>
+            <Field label="负责人">
+              <Select value={ntAssigneeId} onChange={(e) => setNtAssigneeId(e.target.value)}>
                 <option value="">未指派</option>
                 {activeUsers.map((u) => (
                   <option key={u.id} value={u.id}>
                     {u.name}（{u.title}）
                   </option>
                 ))}
-              </select>
-            </div>
+              </Select>
+            </Field>
           </div>
           <div className="grid grid-cols-3 gap-2.5">
-            <div>
-              <label className="mb-1.5 block font-medium text-[var(--text-primary)]">优先级</label>
-              <select
+            <Field label="优先级">
+              <Select
                 value={ntPriority}
                 onChange={(e) => setNtPriority(e.target.value as Priority)}
-                className="orbit-input h-9 w-full rounded-lg px-2.5 text-xs"
               >
                 <option value="URGENT">紧急</option>
                 <option value="HIGH">高</option>
                 <option value="MEDIUM">中</option>
                 <option value="LOW">低</option>
-              </select>
-            </div>
-            <div>
-              <label className="mb-1.5 block font-medium text-[var(--text-primary)]">角色标签</label>
-              <input
+              </Select>
+            </Field>
+            <Field label="角色标签">
+              <Input
                 value={ntRoleTag}
                 onChange={(e) => setNtRoleTag(e.target.value)}
                 placeholder="后端/前端/测试"
-                className="orbit-input h-9 w-full rounded-lg px-2.5 text-xs"
               />
-            </div>
-            <div>
-              <label className="mb-1.5 block font-medium text-[var(--text-primary)]">
-                预估工时 (h) <span className="text-rose-500">*</span>
-              </label>
-              <input
+            </Field>
+            <Field label="预估工时 (h)" required>
+              <Input
                 required
                 type="number"
                 min="0.5"
@@ -1086,44 +1074,35 @@ export function OrbitWorkspace() {
                 step="0.5"
                 value={ntHours}
                 onChange={(e) => setNtHours(e.target.value)}
-                className="orbit-input h-9 w-full rounded-lg px-2.5 font-mono-code text-xs"
+                className="font-mono-code"
               />
-            </div>
+            </Field>
           </div>
           <div className="grid grid-cols-2 gap-3">
-            <div>
-              <label className="mb-1.5 block font-medium text-[var(--text-primary)]">开始日期</label>
-              <input
+            <Field label="开始日期">
+              <Input
                 type="date"
                 value={ntStart}
                 onChange={(e) => setNtStart(e.target.value)}
-                className="orbit-input h-9 w-full rounded-lg px-2.5 font-mono-code text-xs"
+                className="font-mono-code"
               />
-            </div>
-            <div>
-              <label className="mb-1.5 block font-medium text-[var(--text-primary)]">截止日期</label>
-              <input
+            </Field>
+            <Field label="截止日期">
+              <Input
                 type="date"
                 value={ntDue}
                 onChange={(e) => setNtDue(e.target.value)}
-                className="orbit-input h-9 w-full rounded-lg px-2.5 font-mono-code text-xs"
+                className="font-mono-code"
               />
-            </div>
+            </Field>
           </div>
-          <div className="flex justify-end gap-2 border-t border-[var(--border-hairline)] pt-3.5">
-            <button
-              type="button"
-              onClick={() => setNewTaskOpen(false)}
-              className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3.5 py-1.5 font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-            >
+          <div className="flex justify-end gap-2 border-t border-hairline pt-3.5">
+            <Button variant="secondary" onClick={() => setNewTaskOpen(false)}>
               取消
-            </button>
-            <button
-              type="submit"
-              className="orbit-btn-primary rounded-lg px-4 py-1.5 font-medium"
-            >
+            </Button>
+            <Button type="submit" variant="primary">
               创建任务
-            </button>
+            </Button>
           </div>
         </form>
       </Modal>
@@ -1134,62 +1113,50 @@ export function OrbitWorkspace() {
         onClose={() => setNewProjectOpen(false)}
         title="创建新研发项目"
       >
-        <form onSubmit={handleCreateProject} className="space-y-3.5 text-xs">
+        <form onSubmit={handleCreateProject} className="space-y-3.5">
           <div className="grid grid-cols-3 gap-2.5">
-            <div>
-              <label className="mb-1.5 block font-medium text-[var(--text-primary)]">项目 Key</label>
-              <input
+            <Field label="项目 Key" required>
+              <Input
                 required
                 value={npKey}
                 onChange={(e) => setNpKey(e.target.value.toUpperCase())}
                 placeholder="如 PAY"
-                className="orbit-input h-9 w-full rounded-lg px-3 font-mono-code uppercase"
+                className="font-mono-code uppercase"
               />
-            </div>
-            <div className="col-span-2">
-              <label className="mb-1.5 block font-medium text-[var(--text-primary)]">项目名称</label>
-              <input
+            </Field>
+            <Field label="项目名称" required className="col-span-2">
+              <Input
                 required
                 value={npName}
                 onChange={(e) => setNpName(e.target.value)}
                 placeholder="例如：支付结算引擎重构"
-                className="orbit-input h-9 w-full rounded-lg px-3"
               />
-            </div>
+            </Field>
           </div>
-          <div>
-            <label className="mb-1.5 block font-medium text-[var(--text-primary)]">项目说明</label>
-            <textarea
+          <Field label="项目说明">
+            <Textarea
               rows={2}
               value={npDesc}
               onChange={(e) => setNpDesc(e.target.value)}
-              className="orbit-input w-full rounded-lg px-3 py-2"
             />
-          </div>
-          <div className="flex items-center justify-between border-t border-[var(--border-hairline)] pt-3.5">
-            <label className="flex items-center gap-2 text-[var(--text-secondary)]">
+          </Field>
+          <div className="flex items-center justify-between border-t border-hairline pt-3.5">
+            <label className="flex items-center gap-2 text-caption text-fg-secondary">
               <span>标识色</span>
               <input
                 type="color"
                 value={npColor}
                 onChange={(e) => setNpColor(e.target.value)}
-                className="h-7 w-9 cursor-pointer rounded-md border border-[var(--border-strong)] bg-[var(--bg-surface)] p-0.5"
+                className="h-7 w-9 cursor-pointer rounded-md border border-strong bg-surface p-0.5"
               />
             </label>
             <div className="flex gap-2">
-              <button
-                type="button"
-                onClick={() => setNewProjectOpen(false)}
-                className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3.5 py-1.5 font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-              >
+              <Button variant="secondary" onClick={() => setNewProjectOpen(false)}>
                 取消
-              </button>
-              <button
-                type="submit"
-                className="orbit-btn-primary rounded-lg px-4 py-1.5 font-medium"
-              >
+              </Button>
+              <Button type="submit" variant="primary">
                 创建项目
-              </button>
+              </Button>
             </div>
           </div>
         </form>
