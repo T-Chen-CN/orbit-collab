@@ -140,12 +140,15 @@ jobs:
           fi
 
       - name: Sync official plugin bundle to T-Chen-CN/orbit-plugins
-        if: ${{ secrets.ORBIT_PLUGINS_REPO_TOKEN != '' }}
         env:
           PLUGINS_TOKEN: ${{ secrets.ORBIT_PLUGINS_REPO_TOKEN }}
           VERSION: ${{ steps.meta.outputs.version }}
           TAG: ${{ steps.meta.outputs.tag }}
         run: |
+          if [ -z "${PLUGINS_TOKEN:-}" ]; then
+            echo "ORBIT_PLUGINS_REPO_TOKEN secret is not configured; skipping automatic plugin repo sync."
+            exit 0
+          fi
           git clone "https://x-access-token:${PLUGINS_TOKEN}@github.com/T-Chen-CN/orbit-plugins.git" /tmp/orbit-plugins-sync
           cd /tmp/orbit-plugins-sync
           git config user.name "github-actions[bot]"
