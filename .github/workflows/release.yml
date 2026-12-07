@@ -141,16 +141,33 @@ jobs:
 
       - name: Sync official plugin bundle to T-Chen-CN/orbit-plugins
         env:
+          PLUGINS_DEPLOY_KEY: ${{ secrets.ORBIT_PLUGINS_DEPLOY_KEY }}
           PLUGINS_TOKEN: ${{ secrets.ORBIT_PLUGINS_REPO_TOKEN }}
           VERSION: ${{ steps.meta.outputs.version }}
           TAG: ${{ steps.meta.outputs.tag }}
         run: |
-          if [ -z "${PLUGINS_TOKEN:-}" ]; then
-            echo "ORBIT_PLUGINS_REPO_TOKEN secret is not configured; skipping automatic plugin repo sync."
+          set -euo pipefail
+          WORK_DIR="$(mktemp -d)"
+          cleanup() { rm -rf "$WORK_DIR"; }
+          trap cleanup EXIT
+
+          if [ -n "${PLUGINS_DEPLOY_KEY:-}" ]; then
+            KEY_FILE="${WORK_DIR}/id_ed25519"
+            KNOWN_HOSTS="${WORK_DIR}/known_hosts"
+            printf '%s\n' "$PLUGINS_DEPLOY_KEY" | tr -d '\r' > "$KEY_FILE"
+            chmod 600 "$KEY_FILE"
+            printf 'github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl\n' > "$KNOWN_HOSTS"
+            export GIT_SSH_COMMAND="ssh -i ${KEY_FILE} -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${KNOWN_HOSTS}"
+            REPO_URL="git@github.com:T-Chen-CN/orbit-plugins.git"
+          elif [ -n "${PLUGINS_TOKEN:-}" ]; then
+            REPO_URL="https://x-access-token:${PLUGINS_TOKEN}@github.com/T-Chen-CN/orbit-plugins.git"
+          else
+            echo "Neither ORBIT_PLUGINS_DEPLOY_KEY nor ORBIT_PLUGINS_REPO_TOKEN is configured; skipping plugin repo sync."
             exit 0
           fi
-          git clone "https://x-access-token:${PLUGINS_TOKEN}@github.com/T-Chen-CN/orbit-plugins.git" /tmp/orbit-plugins-sync
-          cd /tmp/orbit-plugins-sync
+
+          git clone "$REPO_URL" "${WORK_DIR}/repo"
+          cd "${WORK_DIR}/repo"
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           find . -mindepth 1 -maxdepth 1 ! -name '.git' -exec rm -rf {} +
@@ -162,5 +179,7 @@ jobs:
             git push origin HEAD:main
             git push origin "refs/tags/${TAG}" --force
           else
-            echo "No plugin changes to sync."
+            echo "No plugin changes to sync; ensuring tag ${TAG} is pushed."
+            git tag -f "$TAG"
+            git push origin "refs/tags/${TAG}" --force
           fi
