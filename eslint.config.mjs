@@ -82,6 +82,8 @@ const eslintConfig = [
       "node_modules/**",
       "coverage/**",
       "next-env.d.ts",
+      "packages/*/dist/**",
+      "plugins/dist/**",
     ],
   },
   ...compat.extends("next/core-web-vitals", "next/typescript"),

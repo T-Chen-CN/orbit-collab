@@ -57,7 +57,7 @@ const VIEW_ENTRIES: {
   { id: "blockers", label: "风险与阻塞", keywords: "blockers risk 阻塞 风险 延期", icon: <AlertOctagon className="h-4 w-4" /> },
   { id: "reports", label: "工时复盘报表", keywords: "reports time csv 工时 复盘 报表 导出", icon: <BarChart3 className="h-4 w-4" /> },
   { id: "git", label: "GitHub 代码联动", keywords: "git github webhook pr commit repo 代码 仓库 绑定", icon: <GitPullRequest className="h-4 w-4" /> },
-  { id: "mcp", label: "开放 MCP 中心", keywords: "mcp agent oauth token api 接口", icon: <Bot className="h-4 w-4" /> },
+  { id: "mcp", label: "AI 插件与接入中心", keywords: "mcp plugin 插件 agent oauth token api 接口", icon: <Bot className="h-4 w-4" /> },
   { id: "settings", label: "团队与工作流", keywords: "settings 团队 成员 权限 状态列 设置", icon: <Settings className="h-4 w-4" /> },
 ];
 

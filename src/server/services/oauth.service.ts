@@ -10,13 +10,9 @@ const ACCESS_TOKEN_TTL_SECONDS = 60 * 60 * 8; // 8 hours
 const REFRESH_TOKEN_SLIDING_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 days sliding window
 const REFRESH_TOKEN_MAX_LIFETIME_MS = 90 * 24 * 60 * 60 * 1000; // 90 days absolute ceiling
 const AUTH_CODE_TTL_MS = 5 * 60 * 1000; // 5 minutes
-const DEVICE_CODE_TTL_MS = 10 * 60 * 1000; // 10 minutes
-const DEVICE_MIN_POLL_INTERVAL_MS = 2000; // RFC 8628 slow_down guard (advertised interval is 3s)
 const STALE_CLIENT_PRUNE_MS = 30 * 24 * 60 * 60 * 1000; // 30 days
 const MAX_OAUTH_CLIENTS = 2000;
 const S256_CHALLENGE_RE = /^[A-Za-z0-9_-]{43}$/;
-
-const USER_CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 
 const DEFAULT_DESKTOP_SCHEMES = [
   "cursor",
@@ -184,17 +180,29 @@ function generateOAuthTokens() {
 }
 
 /**
- * Generates an 8-character human-readable code (40 bits of entropy): ORBT-XXXX-XXXX
+ * RFC 8707 Resource Indicator validation for MCP OAuth 2.1 clients.
+ * Accepts either the public origin or the canonical `/api/mcp` resource URI.
  */
-function generateHumanUserCode(): string {
-  const bytes = crypto.randomBytes(8);
-  let part1 = "";
-  let part2 = "";
-  for (let i = 0; i < 4; i++) {
-    part1 += USER_CODE_ALPHABET[bytes[i] % USER_CODE_ALPHABET.length];
-    part2 += USER_CODE_ALPHABET[bytes[i + 4] % USER_CODE_ALPHABET.length];
+export function validateResourceIndicator(resource: string, origin: string): void {
+  const trimmed = resource.trim();
+  if (!trimmed) return;
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    throw new OAuthProtocolError("invalid_target", "无效的 OAuth resource 参数。");
   }
-  return `ORBT-${part1}-${part2}`;
+  const normalizedExpectedOrigin = new URL(origin).origin;
+  const normalizedPath = parsed.pathname.replace(/\/+$/, "");
+  if (
+    parsed.origin !== normalizedExpectedOrigin ||
+    (normalizedPath !== "" && normalizedPath !== "/api/mcp")
+  ) {
+    throw new OAuthProtocolError(
+      "invalid_target",
+      `OAuth resource 与当前 Orbit MCP 端点不匹配：${trimmed}`
+    );
+  }
 }
 
 export function parseScopeString(scope?: string | null): string[] {
@@ -235,11 +243,7 @@ export async function registerOAuthClient(input: {
     }
   }
 
-  const allowedGrants = new Set([
-    "authorization_code",
-    "refresh_token",
-    "urn:ietf:params:oauth:grant-type:device_code",
-  ]);
+  const allowedGrants = new Set(["authorization_code", "refresh_token"]);
   const rawGrants = Array.isArray(input.grant_types) ? input.grant_types : [];
   const grantTypes =
     rawGrants.length > 0
@@ -855,264 +859,6 @@ export async function refreshOAuthToken(refreshToken: string, clientId?: string)
     token_type: "Bearer",
     expires_in: ACCESS_TOKEN_TTL_SECONDS,
     refresh_token: next.refreshToken,
-    scope: scopes.join(" "),
-  };
-}
-
-/**
- * RFC 8628 Device Authorization Flow: lets ANY chat/CLI/remote Agent request a login link
- * to hand to the user, then poll for the token.
- */
-export async function createDeviceAuthorization(
-  origin: string,
-  input: { clientName?: string; scope?: string }
-) {
-  const clientName = (typeof input.clientName === "string" && input.clientName.trim() ? input.clientName.trim() : "AI Agent").slice(0, 80);
-  const requestedScopes = parseScopeString(typeof input.scope === "string" ? input.scope : undefined);
-
-  const rawDeviceCode = `orb_dev_${crypto.randomBytes(24).toString("hex")}`;
-  const deviceCodeHash = hashMcpToken(rawDeviceCode);
-
-  let userCode = generateHumanUserCode();
-  for (let i = 0; i < 5; i++) {
-    const dup = await prisma.oAuthDeviceCode.findUnique({ where: { userCode } });
-    if (!dup) break;
-    userCode = generateHumanUserCode();
-  }
-
-  // Prune expired device codes older than 24h
-  await prisma.oAuthDeviceCode.deleteMany({
-    where: { expiresAt: { lt: new Date(Date.now() - 24 * 60 * 60 * 1000) } },
-  });
-
-  await prisma.oAuthDeviceCode.create({
-    data: {
-      deviceCodeHash,
-      userCode,
-      clientName,
-      status: "PENDING",
-      scopesJson: JSON.stringify(requestedScopes),
-      expiresAt: new Date(Date.now() + DEVICE_CODE_TTL_MS),
-    },
-  });
-
-  const verificationUri = `${origin}/oauth/device`;
-  const verificationUriComplete = `${origin}/oauth/device?code=${encodeURIComponent(userCode)}`;
-
-  return {
-    device_code: rawDeviceCode,
-    user_code: userCode,
-    verification_uri: verificationUri,
-    verification_uri_complete: verificationUriComplete,
-    expires_in: Math.floor(DEVICE_CODE_TTL_MS / 1000),
-    interval: 3,
-  };
-}
-
-export async function lookupDeviceCode(userCode: string) {
-  const normalized = userCode.trim().toUpperCase();
-  const record = await prisma.oAuthDeviceCode.findUnique({ where: { userCode: normalized } });
-  if (!record) {
-    throw new AppError("未找到该授权码，请检查是否输入正确。", 404, "DEVICE_CODE_NOT_FOUND");
-  }
-  const expired = record.expiresAt.getTime() < Date.now();
-  return {
-    userCode: record.userCode,
-    clientName: record.clientName,
-    status: expired && record.status === "PENDING" ? "EXPIRED" : record.status,
-    requestedScopes: safeJsonParse<string[]>(record.scopesJson, ["read", "write"]),
-    expiresAt: record.expiresAt.toISOString(),
-  };
-}
-
-export async function decideDeviceAuthorization(
-  actor: ActorContext,
-  input: {
-    userCode: string;
-    approve: boolean;
-    scopes?: string[];
-    onlyAssignedToSelf?: boolean;
-    allowedProjectIds?: string[] | null;
-  }
-) {
-  if (actor.actorType !== "HUMAN") {
-    throw new PermissionError("设备码确认必须由人工在网页端完成。", 403);
-  }
-  const normalized = input.userCode.trim().toUpperCase();
-  const record = await prisma.oAuthDeviceCode.findUnique({ where: { userCode: normalized } });
-  if (!record) throw new AppError("授权码不存在。", 404);
-  const now = new Date();
-  if (record.expiresAt.getTime() < now.getTime()) {
-    throw new AppError("该授权码已过期，请让 Agent 重新发起授权。", 400);
-  }
-  if (record.status !== "PENDING") {
-    throw new AppError("该授权码已处理，不能重复确认。", 400);
-  }
-
-  if (!input.approve) {
-    const updated = await prisma.oAuthDeviceCode.updateMany({
-      where: { id: record.id, status: "PENDING", expiresAt: { gt: now } },
-      data: { status: "DENIED", userId: actor.userId },
-    });
-    if (updated.count === 0) {
-      throw new AppError("该授权码已被处理或已过期。", 400);
-    }
-    return { status: "DENIED" };
-  }
-
-  const effectiveScopes = normalizeTokenScopes(
-    actor.role,
-    input.scopes ?? safeJsonParse<string[]>(record.scopesJson, ["read", "write"])
-  );
-  const effectiveOnlyAssignedToSelf = actor.role !== "ADMIN";
-  const allowedIds =
-    input.allowedProjectIds && input.allowedProjectIds.length > 0
-      ? Array.from(new Set(input.allowedProjectIds)).slice(0, 100)
-      : null;
-
-  const updated = await prisma.oAuthDeviceCode.updateMany({
-    where: { id: record.id, status: "PENDING", expiresAt: { gt: now } },
-    data: {
-      status: "APPROVED",
-      userId: actor.userId,
-      scopesJson: JSON.stringify(effectiveScopes),
-      onlyAssignedToSelf: effectiveOnlyAssignedToSelf,
-      allowedProjectIdsJson: allowedIds ? JSON.stringify(allowedIds) : null,
-    },
-  });
-
-  if (updated.count === 0) {
-    throw new AppError("该授权码已被并发处理或已过期。", 400);
-  }
-
-  return { status: "APPROVED", scopes: effectiveScopes };
-}
-
-export async function pollDeviceToken(deviceCode: string) {
-  if (!deviceCode) {
-    throw new OAuthProtocolError("invalid_request", "缺少 device_code。");
-  }
-
-  const deviceCodeHash = hashMcpToken(deviceCode);
-  const record = await prisma.oAuthDeviceCode.findUnique({
-    where: { deviceCodeHash },
-    include: { user: true },
-  });
-
-  if (!record) {
-    throw new OAuthProtocolError("invalid_grant", "无效的 device_code。");
-  }
-  const now = Date.now();
-  if (record.expiresAt.getTime() < now) {
-    throw new OAuthProtocolError("expired_token", "授权已超时，请重新发起。");
-  }
-  if (record.status === "PENDING") {
-    const tooFast =
-      Boolean(record.lastPolledAt) && now - record.lastPolledAt!.getTime() < DEVICE_MIN_POLL_INTERVAL_MS;
-    await prisma.oAuthDeviceCode.update({
-      where: { id: record.id },
-      data: { lastPolledAt: new Date(now) },
-    });
-    if (tooFast) {
-      throw new OAuthProtocolError("slow_down", "轮询过于频繁，请至少间隔 3 秒后再试。");
-    }
-    throw new OAuthProtocolError("authorization_pending", "等待用户在浏览器完成登录与授权确认...");
-  }
-  if (record.status === "DENIED") {
-    throw new OAuthProtocolError("access_denied", "用户已拒绝本次 Agent 授权请求。");
-  }
-  if (record.status === "CONSUMED" || !record.user) {
-    throw new OAuthProtocolError("invalid_grant", "该设备授权码已被消费。");
-  }
-  if (record.user.disabledAt) {
-    // RFC 8628 §3.5: token endpoint errors return HTTP 400
-    throw new OAuthProtocolError("access_denied", "账号已被停用，拒绝签发令牌。", 400);
-  }
-
-  const userRole = (record.user.role as UserRole) || "VIEWER";
-  const scopes = normalizeTokenScopes(
-    userRole,
-    safeJsonParse<string[]>(record.scopesJson, ["read"])
-  );
-  const effectiveOnlyAssignedToSelf = userRole !== "ADMIN";
-  const tokens = generateOAuthTokens();
-  const expiresAt = new Date(now + ACCESS_TOKEN_TTL_SECONDS * 1000);
-  const refreshExpiresAt = new Date(now + REFRESH_TOKEN_SLIDING_TTL_MS);
-
-  await prisma.$transaction(async (tx) => {
-    const claimed = await tx.oAuthDeviceCode.updateMany({
-      where: { id: record.id, status: "APPROVED" },
-      data: { status: "CONSUMED" },
-    });
-    if (claimed.count === 0) {
-      throw new OAuthProtocolError("invalid_grant", "该设备授权码已被并发领取。");
-    }
-
-    await tx.mcpToken.create({
-      data: {
-        userId: record.user!.id,
-        name: `${record.clientName} (设备授权)`,
-        source: "DEVICE",
-        tokenPrefix: tokens.accessPrefix,
-        tokenHash: tokens.accessHash,
-        refreshTokenHash: tokens.refreshHash,
-        refreshExpiresAt,
-        scopesJson: JSON.stringify(scopes),
-        onlyAssignedToSelf: effectiveOnlyAssignedToSelf,
-        allowedProjectIdsJson: record.allowedProjectIdsJson,
-        expiresAt,
-      },
-    });
-
-    const actorForLog: ActorContext = {
-      userId: record.user!.id,
-      email: record.user!.email,
-      name: record.user!.name,
-      title: record.user!.title,
-      avatarColor: record.user!.avatarColor,
-      role: userRole,
-      dailyCapacityHours: record.user!.dailyCapacityHours,
-      actorType: "HUMAN",
-      scopes,
-      onlyAssignedToSelf: effectiveOnlyAssignedToSelf,
-      allowedProjectIds: safeJsonParse<string[] | null>(record.allowedProjectIdsJson, null),
-    };
-
-    await writeActivityLog(tx, actorForLog, {
-      action: "OAUTH_DEVICE_AUTHORIZED",
-      summary: `通过登录链接授权了 Agent「${record.clientName}」（权限：${scopes.join("/")}${
-        effectiveOnlyAssignedToSelf ? " · 仅限本人任务" : ""
-      }）`,
-    });
-  });
-
-  emitRealtime(
-    {
-      userId: record.user.id,
-      email: record.user.email,
-      name: record.user.name,
-      title: record.user.title,
-      avatarColor: record.user.avatarColor,
-      role: userRole,
-      dailyCapacityHours: record.user.dailyCapacityHours,
-      actorType: "HUMAN",
-      scopes,
-      onlyAssignedToSelf: effectiveOnlyAssignedToSelf,
-      allowedProjectIds: null,
-    },
-    {
-      targetUserId: record.user.id,
-      includeAdmins: true,
-      summary: `通过登录链接授权了 Agent「${record.clientName}」`,
-      realtimeType: "MCP_TOKEN_UPDATED",
-    }
-  );
-
-  return {
-    access_token: tokens.accessToken,
-    token_type: "Bearer",
-    expires_in: ACCESS_TOKEN_TTL_SECONDS,
-    refresh_token: tokens.refreshToken,
     scope: scopes.join(" "),
   };
 }

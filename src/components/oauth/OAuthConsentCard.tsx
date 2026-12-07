@@ -5,11 +5,13 @@ import Link from "next/link";
 import {
   ArrowRight,
   Bot,
-  CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   ExternalLink,
   LogOut,
   ShieldAlert,
   ShieldCheck,
+  SlidersHorizontal,
   XCircle,
 } from "lucide-react";
 import { authApi, oauthApi, projectsApi } from "@/client/api";
@@ -32,12 +34,9 @@ import type { DemoUserSummary, ProjectSummary, UserSummary } from "@/shared/type
 import { cn } from "@/shared/utils";
 
 export function OAuthConsentCard({
-  mode,
   pkceParams,
-  initialDeviceCode,
 }: {
-  mode: "pkce" | "device";
-  pkceParams?: {
+  pkceParams: {
     clientId: string;
     redirectUri: string;
     codeChallenge: string;
@@ -45,7 +44,6 @@ export function OAuthConsentCard({
     scope: string;
     state: string;
   };
-  initialDeviceCode?: string;
 }) {
   const [loading, setLoading] = useState(true);
   const [needsSetup, setNeedsSetup] = useState(false);
@@ -58,55 +56,42 @@ export function OAuthConsentCard({
   const [password, setPassword] = useState("");
   const [loginLoading, setLoginLoading] = useState(false);
   const [error, setError] = useState("");
-  const [deviceLookupError, setDeviceLookupError] = useState("");
-  const [lookupLoading, setLookupLoading] = useState(false);
 
   // Request metadata (strictly validated on server before enabling Approve/Deny redirect)
-  const [clientName, setClientName] = useState("MCP AI Agent");
-  const [pkceValidationChecked, setPkceValidationChecked] = useState(mode !== "pkce");
+  const [clientName, setClientName] = useState("Orbit MCP 插件");
+  const [pkceValidationChecked, setPkceValidationChecked] = useState(false);
   const [pkceBlockReason, setPkceBlockReason] = useState<string | null>(null);
   const [verifiedRedirectUri, setVerifiedRedirectUri] = useState<string | null>(null);
   const [isExternalHttpsRedirect, setIsExternalHttpsRedirect] = useState(false);
 
-  const [deviceCodeInput, setDeviceCodeInput] = useState(initialDeviceCode ?? "");
-  const [deviceInfo, setDeviceInfo] = useState<{
-    userCode: string;
-    clientName: string;
-    status: string;
-    requestedScopes: string[];
-  } | null>(null);
-
-  // Consent selections
+  // Consent selections (advanced controls collapsed by default for 1-click consent)
+  const [showAdvanced, setShowAdvanced] = useState(false);
   const [allowWrite, setAllowWrite] = useState(true);
   const [allowAdmin, setAllowAdmin] = useState(false);
   const [onlyAssignedToSelf, setOnlyAssignedToSelf] = useState(true);
   const [selectedProjectIds, setSelectedProjectIds] = useState<string[]>([]);
   const [submitting, setSubmitting] = useState(false);
-  const [doneState, setDoneState] = useState<"approved" | "denied" | null>(null);
+  const [doneState, setDoneState] = useState<"denied" | null>(null);
 
-  const requestedScopes = useMemo(() => {
-    if (mode === "pkce") {
-      return (pkceParams?.scope ?? "")
+  const requestedScopes = useMemo(
+    () =>
+      (pkceParams.scope ?? "")
         .trim()
         .split(/\s+/)
         .map((s) => s.toLowerCase())
-        .filter(Boolean);
-    }
-    return (deviceInfo?.requestedScopes ?? []).map((s) => s.toLowerCase()).filter(Boolean);
-  }, [mode, pkceParams?.scope, deviceInfo?.requestedScopes]);
-
-  const applyInitialConsentDefaults = useCallback(
-    (u: UserSummary, reqScopes: string[]) => {
-      const hasExplicitScopes = reqScopes.length > 0;
-      const wantsWrite = !hasExplicitScopes || reqScopes.includes("write") || reqScopes.includes("admin");
-      const wantsAdmin = reqScopes.includes("admin");
-      setAllowWrite(u.role !== "VIEWER" && wantsWrite);
-      setAllowAdmin(u.role === "ADMIN" && wantsAdmin);
-      // Policy 2A: Non-admins are globally locked to self-assigned tasks; ADMIN is exempt by default.
-      setOnlyAssignedToSelf(u.role !== "ADMIN");
-    },
-    []
+        .filter(Boolean),
+    [pkceParams.scope]
   );
+
+  const applyInitialConsentDefaults = useCallback((u: UserSummary, reqScopes: string[]) => {
+    const hasExplicitScopes = reqScopes.length > 0;
+    const wantsWrite = !hasExplicitScopes || reqScopes.includes("write") || reqScopes.includes("admin");
+    const wantsAdmin = reqScopes.includes("admin");
+    setAllowWrite(u.role !== "VIEWER" && wantsWrite);
+    setAllowAdmin(u.role === "ADMIN" && wantsAdmin);
+    // Policy 2A: Non-admins are globally locked to self-assigned tasks; ADMIN is exempt by default.
+    setOnlyAssignedToSelf(u.role !== "ADMIN");
+  }, []);
 
   const requestedScopesRef = React.useRef<string[]>([]);
   requestedScopesRef.current = requestedScopes;
@@ -138,22 +123,6 @@ export function OAuthConsentCard({
     [applyInitialConsentDefaults]
   );
 
-  const lookupDevice = useCallback(async (code: string) => {
-    if (!code.trim()) return;
-    setDeviceLookupError("");
-    setLookupLoading(true);
-    try {
-      const res = await oauthApi.lookupDevice(code);
-      setDeviceInfo(res.device);
-      setClientName(res.device.clientName);
-    } catch (err) {
-      setDeviceInfo(null);
-      setDeviceLookupError(err instanceof Error ? err.message : "授权码无效或已过期");
-    } finally {
-      setLookupLoading(false);
-    }
-  }, []);
-
   useEffect(() => {
     const controller = new AbortController();
     void loadSessionAndProjects(controller.signal);
@@ -161,16 +130,9 @@ export function OAuthConsentCard({
   }, [loadSessionAndProjects]);
 
   useEffect(() => {
-    if (user && mode === "device" && deviceInfo) {
-      applyInitialConsentDefaults(user, deviceInfo.requestedScopes.map((s) => s.toLowerCase()));
-    }
-  }, [user, mode, deviceInfo, applyInitialConsentDefaults]);
-
-  useEffect(() => {
-    if (mode !== "pkce") return;
-    if (!pkceParams?.clientId || !pkceParams?.redirectUri || !pkceParams?.codeChallenge) {
+    if (!pkceParams.clientId || !pkceParams.redirectUri || !pkceParams.codeChallenge) {
       setPkceBlockReason(
-        "OAuth 授权参数不完整（缺少 client_id、redirect_uri 或 PKCE code_challenge）。请由 MCP 客户端自动发起连接。"
+        "OAuth 授权参数不完整（缺少 client_id、redirect_uri 或 PKCE code_challenge）。请由 Orbit 官方插件或 MCP 客户端自动发起连接。"
       );
       setVerifiedRedirectUri(null);
       setIsExternalHttpsRedirect(false);
@@ -217,13 +179,7 @@ export function OAuthConsentCard({
       });
 
     return () => controller.abort();
-  }, [mode, pkceParams?.clientId, pkceParams?.redirectUri, pkceParams?.codeChallenge]);
-
-  useEffect(() => {
-    if (mode === "device" && initialDeviceCode) {
-      void lookupDevice(initialDeviceCode);
-    }
-  }, [mode, initialDeviceCode, lookupDevice]);
+  }, [pkceParams.clientId, pkceParams.redirectUri, pkceParams.codeChallenge]);
 
   async function handleLogin(targetEmail: string, targetPassword: string) {
     if (loginLoading) return;
@@ -267,7 +223,7 @@ export function OAuthConsentCard({
   }
 
   async function handleApprove() {
-    if (!user || submitting) return;
+    if (!user || !verifiedRedirectUri || submitting) return;
     setSubmitting(true);
     setError("");
 
@@ -278,35 +234,21 @@ export function OAuthConsentCard({
 
     let navigatingAway = false;
     try {
-      if (mode === "pkce" && pkceParams && verifiedRedirectUri) {
-        const res = await oauthApi.approveAuthorize({
-          clientId: pkceParams.clientId,
-          redirectUri: verifiedRedirectUri,
-          codeChallenge: pkceParams.codeChallenge,
-          codeChallengeMethod: pkceParams.codeChallengeMethod || "S256",
-          state: pkceParams.state || null,
-          scopes,
-          onlyAssignedToSelf: effectiveSelfOnly,
-          allowedProjectIds: selectedProjectIds.length > 0 ? selectedProjectIds : null,
-        });
-        if (!isSafeRedirectTarget(res.redirectUrl, verifiedRedirectUri)) {
-          throw new Error("回调地址协议异常，已中止重定向。");
-        }
-        navigatingAway = true;
-        window.location.href = res.redirectUrl;
-        return;
+      const res = await oauthApi.approveAuthorize({
+        clientId: pkceParams.clientId,
+        redirectUri: verifiedRedirectUri,
+        codeChallenge: pkceParams.codeChallenge,
+        codeChallengeMethod: pkceParams.codeChallengeMethod || "S256",
+        state: pkceParams.state || null,
+        scopes,
+        onlyAssignedToSelf: effectiveSelfOnly,
+        allowedProjectIds: selectedProjectIds.length > 0 ? selectedProjectIds : null,
+      });
+      if (!isSafeRedirectTarget(res.redirectUrl, verifiedRedirectUri)) {
+        throw new Error("回调地址协议异常，已中止重定向。");
       }
-
-      if (mode === "device" && deviceInfo) {
-        await oauthApi.decideDevice({
-          userCode: deviceInfo.userCode,
-          approve: true,
-          scopes,
-          onlyAssignedToSelf: effectiveSelfOnly,
-          allowedProjectIds: selectedProjectIds.length > 0 ? selectedProjectIds : null,
-        });
-        setDoneState("approved");
-      }
+      navigatingAway = true;
+      window.location.href = res.redirectUrl;
     } catch (err) {
       setError(err instanceof Error ? err.message : "授权失败");
     } finally {
@@ -322,28 +264,20 @@ export function OAuthConsentCard({
     setError("");
     let navigatingAway = false;
     try {
-      if (mode === "pkce") {
-        // ONLY redirect to a server-verified whitelisted redirect_uri (prevents XSS & open redirect)
-        if (verifiedRedirectUri) {
-          const u = new URL(verifiedRedirectUri);
-          const proto = u.protocol.toLowerCase();
-          if (proto === "javascript:" || proto === "data:" || proto === "vbscript:" || proto === "blob:") {
-            setDoneState("denied");
-            return;
-          }
-          u.searchParams.set("error", "access_denied");
-          if (pkceParams?.state) u.searchParams.set("state", pkceParams.state);
-          navigatingAway = true;
-          window.location.href = u.toString();
+      if (verifiedRedirectUri) {
+        const u = new URL(verifiedRedirectUri);
+        const proto = u.protocol.toLowerCase();
+        if (proto === "javascript:" || proto === "data:" || proto === "vbscript:" || proto === "blob:") {
+          setDoneState("denied");
           return;
         }
-        setDoneState("denied");
+        u.searchParams.set("error", "access_denied");
+        if (pkceParams.state) u.searchParams.set("state", pkceParams.state);
+        navigatingAway = true;
+        window.location.href = u.toString();
         return;
       }
-      if (mode === "device" && deviceInfo) {
-        await oauthApi.decideDevice({ userCode: deviceInfo.userCode, approve: false });
-        setDoneState("denied");
-      }
+      setDoneState("denied");
     } catch (err) {
       setError(err instanceof Error ? err.message : "操作失败");
     } finally {
@@ -363,11 +297,19 @@ export function OAuthConsentCard({
     }
   }, [verifiedRedirectUri]);
 
-  const pkceInvalid = mode === "pkce" && pkceValidationChecked && Boolean(pkceBlockReason);
+  const effectiveScopeSummary = useMemo(() => {
+    if (!user) return [];
+    const list = ["只读查询"];
+    if (allowWrite && user.role !== "VIEWER") list.push("任务读写");
+    if (allowAdmin && user.role === "ADMIN") list.push("管理员配置");
+    return list;
+  }, [user, allowWrite, allowAdmin]);
+
+  const pkceInvalid = pkceValidationChecked && Boolean(pkceBlockReason);
 
   return (
     <div className="orbit-dot-grid flex min-h-screen items-center justify-center bg-canvas px-4 py-10">
-      <FadeIn y={10} className="w-full max-w-lg">
+      <FadeIn y={10} className="w-full max-w-md">
         <Card elevation="elevated" className="overflow-hidden rounded-modal shadow-ds-modal">
           {/* Top Brand Bar */}
           <div className="flex items-center justify-between border-b border-hairline bg-sidebar px-6 py-4">
@@ -375,10 +317,10 @@ export function OAuthConsentCard({
               <OrbitLogoMark size="md" />
               <div>
                 <Heading level="section" as="h1" className="text-body">
-                  Orbit · MCP 身份授权
+                  Orbit · 插件授权登录
                 </Heading>
                 <Text variant="caption" tone="muted">
-                  {mode === "pkce" ? "OAuth 2.1 + PKCE 自动回调授权" : "设备码一键授权连接"}
+                  OAuth 2.1 + PKCE 安全连接
                 </Text>
               </div>
             </div>
@@ -392,7 +334,7 @@ export function OAuthConsentCard({
             {loading || !pkceValidationChecked ? (
               <div className="flex items-center justify-center gap-2 py-10 text-caption text-fg-muted">
                 <Spinner size="sm" />
-                <span>正在检查登录状态与客户端授权参数...</span>
+                <span>正在校验登录状态与客户端授权请求...</span>
               </div>
             ) : needsSetup ? (
               <div className="space-y-4 py-4 text-center">
@@ -402,7 +344,7 @@ export function OAuthConsentCard({
                     Orbit 工作台尚未完成首次初始化
                   </Heading>
                   <Text variant="caption" tone="secondary" className="leading-relaxed">
-                    请先前往首页创建首位系统管理员账号，再返回完成 MCP 客户端授权。
+                    请先前往首页创建首位系统管理员账号，再返回完成授权。
                   </Text>
                 </div>
                 <Link href="/" className={buttonVariants({ variant: "primary", size: "md" })}>
@@ -412,18 +354,6 @@ export function OAuthConsentCard({
               </div>
             ) : pkceInvalid ? (
               <Alert tone="danger">{pkceBlockReason}</Alert>
-            ) : doneState === "approved" ? (
-              <div className="space-y-3 py-6 text-center">
-                <CheckCircle2 className="mx-auto h-11 w-11 text-success" />
-                <Heading level="section" as="h2">
-                  授权成功，Agent 已获取专属 Token
-                </Heading>
-                <Text variant="caption" tone="secondary" className="leading-relaxed">
-                  <strong className="text-fg">{clientName}</strong> 现在已以{" "}
-                  <strong className="text-fg">{user?.name}</strong> 的权限边界接入 Orbit
-                  MCP。你可以关闭此页面并返回 Agent 对话窗口继续协作，随时可在「开放 MCP 中心」一键吊销。
-                </Text>
-              </div>
             ) : doneState === "denied" ? (
               <div className="space-y-3 py-6 text-center">
                 <XCircle className="mx-auto h-11 w-11 text-danger" />
@@ -431,14 +361,13 @@ export function OAuthConsentCard({
                   已拒绝本次授权
                 </Heading>
                 <Text variant="caption" tone="secondary">
-                  不会签发任何 Token，你可以安全关闭此页面。
+                  不会签发任何访问凭证，你可以安全关闭此页面。
                 </Text>
               </div>
             ) : !user ? (
               <div className="space-y-4">
                 <div className="rounded-card border border-hairline bg-sidebar p-3.5 text-caption text-fg-secondary">
-                  <strong className="text-fg">{clientName}</strong> 请求连接 Orbit MCP。请先使用你的
-                  Orbit 账号密码登录以确认身份：
+                  <strong className="text-fg">{clientName}</strong> 请求连接 Orbit，请先登录你的账号：
                 </div>
 
                 <form
@@ -478,7 +407,7 @@ export function OAuthConsentCard({
                 {demoUsers.length > 0 && (
                   <div className="border-t border-hairline pt-3.5">
                     <Text variant="caption" tone="muted" className="mb-2">
-                      本机演示快捷切换角色登录（密码 orbit123）：
+                      本地演示快捷登录（密码 orbit123）：
                     </Text>
                     <div className="grid grid-cols-2 gap-1.5">
                       {demoUsers.map((u) => (
@@ -500,61 +429,9 @@ export function OAuthConsentCard({
                   </div>
                 )}
               </div>
-            ) : mode === "device" && !deviceInfo ? (
-              <div className="space-y-4">
-                <div className="flex items-center justify-between rounded-card border border-hairline bg-sidebar px-3 py-2.5">
-                  <div className="flex items-center gap-2">
-                    <Avatar name={user.name} color={user.avatarColor} size="sm" />
-                    <div>
-                      <Text variant="label">{user.name}</Text>
-                      <Text variant="micro" tone="muted">
-                        {user.role} · {user.email}
-                      </Text>
-                    </div>
-                  </div>
-                  <Button variant="ghost" size="xs" onClick={handleSwitchAccount}>
-                    <LogOut className="h-3 w-3" />
-                    <span>切换账号</span>
-                  </Button>
-                </div>
-
-                <form
-                  onSubmit={(e) => {
-                    e.preventDefault();
-                    void lookupDevice(deviceCodeInput);
-                  }}
-                  className="space-y-3"
-                >
-                  <Field
-                    label={
-                      <>
-                        输入 Agent 对话框给出的授权确认码（例如{" "}
-                        <code className="font-mono-code text-accent">ORBT-4K9M-7P2Q</code>）
-                      </>
-                    }
-                  >
-                    <Input
-                      size="lg"
-                      required
-                      value={deviceCodeInput}
-                      onChange={(e) => setDeviceCodeInput(e.target.value.toUpperCase())}
-                      placeholder="ORBT-XXXX-XXXX"
-                      className="h-11 text-center font-mono-code text-section-title tracking-widest uppercase"
-                    />
-                  </Field>
-                  {deviceLookupError && <Alert tone="danger">{deviceLookupError}</Alert>}
-                  <Button type="submit" variant="primary" size="md" fullWidth loading={lookupLoading}>
-                    {lookupLoading ? "校验中..." : "验证授权码"}
-                  </Button>
-                </form>
-              </div>
-            ) : mode === "device" && deviceInfo && deviceInfo.status !== "PENDING" ? (
-              <Alert tone="warning" className="justify-center text-center">
-                授权码 <strong className="font-mono-code">{deviceInfo.userCode}</strong> 当前状态为{" "}
-                <strong>{deviceInfo.status}</strong>，无法重复确认，请让 Agent 重新生成新的登录链接。
-              </Alert>
             ) : (
               <div className="space-y-4 text-caption">
+                {/* Compact Account Bar */}
                 <div className="flex items-center justify-between rounded-card border border-hairline bg-sidebar p-3">
                   <div className="flex items-center gap-2.5">
                     <Avatar name={user.name} color={user.avatarColor} size="md" />
@@ -572,151 +449,172 @@ export function OAuthConsentCard({
                   </div>
                   <Button variant="secondary" size="xs" onClick={handleSwitchAccount}>
                     <LogOut className="h-3 w-3" />
-                    <span>换号登录</span>
+                    <span>换号</span>
                   </Button>
                 </div>
 
-                <div className="rounded-card border border-accent-border bg-accent-soft p-3.5">
-                  <div className="flex items-center justify-between gap-2">
-                    <Text as="span" variant="label" className="font-semibold">
-                      「{clientName}」请求访问你的 Orbit 工作台
-                    </Text>
-                    {deviceInfo && (
-                      <Badge tone="primary" size="sm" className="bg-surface font-mono-code font-bold">
-                        {deviceInfo.userCode}
+                {/* Main Consent Summary */}
+                <div className="rounded-card border border-accent-border bg-accent-soft p-4">
+                  <Text as="div" variant="label" className="font-semibold text-fg">
+                    「{clientName}」请求访问你的 Orbit 工作台
+                  </Text>
+                  <Text variant="caption" tone="secondary" className="mt-1 leading-relaxed">
+                    仅签发短期可续期令牌，不暴露登录密码，随时可在「AI 插件中心」一键吊销。
+                  </Text>
+                  <div className="mt-3 flex flex-wrap items-center gap-1.5">
+                    {effectiveScopeSummary.map((label) => (
+                      <Badge key={label} tone="accent" size="xs" className="bg-surface">
+                        {label}
+                      </Badge>
+                    ))}
+                    {(user.role !== "ADMIN" || onlyAssignedToSelf) && (
+                      <Badge tone="warning" size="xs">
+                        仅限本人任务
+                      </Badge>
+                    )}
+                    {selectedProjectIds.length > 0 && (
+                      <Badge tone="neutral" size="xs" className="bg-surface">
+                        限定 {selectedProjectIds.length} 个项目
                       </Badge>
                     )}
                   </div>
-                  <Text variant="caption" tone="secondary" className="mt-1">
-                    Agent 不会获得你的登录密码，仅会获得一个带权限边界的短期 Token，并可在 MCP 中心随时吊销。
-                  </Text>
-                  {mode === "pkce" && verifiedRedirectUri && (
-                    <div className="mt-2.5 flex items-start gap-1.5 rounded-control border border-hairline bg-surface px-2.5 py-2 text-micro">
-                      <ExternalLink className="mt-0.5 h-3 w-3 shrink-0 text-fg-muted" />
-                      <div className="min-w-0">
-                        <span className="text-fg-muted">授权后回调至：</span>
-                        <code className="break-all font-mono-code text-fg">
-                          {verifiedRedirectUri}
-                        </code>
-                      </div>
+                  {verifiedRedirectUri && (
+                    <div className="mt-3 flex items-center gap-1.5 text-micro text-fg-muted">
+                      <ExternalLink className="h-3 w-3 shrink-0" />
+                      <span className="truncate font-mono-code" title={verifiedRedirectUri}>
+                        回调：{verifiedRedirectOrigin ?? verifiedRedirectUri}
+                      </span>
                     </div>
                   )}
                 </div>
 
-                {mode === "pkce" && isExternalHttpsRedirect && verifiedRedirectOrigin && (
+                {isExternalHttpsRedirect && verifiedRedirectOrigin && (
                   <Alert tone="warning">
-                    该客户端将通过外部 HTTPS 域名{" "}
-                    <strong className="font-mono-code">{verifiedRedirectOrigin}</strong>{" "}
-                    接收授权回调（适用于云端 Web AI 客户端）。请确认你信任该应用及其域名后再同意授权。
+                    该客户端将回调至外部 HTTPS 域名{" "}
+                    <strong className="font-mono-code">{verifiedRedirectOrigin}</strong>
+                    ，请确认信任该应用后再同意授权。
                   </Alert>
                 )}
 
-                {/* Scope Picker */}
-                <div className="space-y-2 rounded-card border border-hairline bg-sidebar p-3.5">
-                  <Text variant="caption" tone="secondary" className="font-semibold">
-                    授予该 Agent 的权限范围（上限：{user.role}）
-                  </Text>
-                  <label className="flex items-center gap-2 text-fg">
-                    <input type="checkbox" checked readOnly className="accent-accent" />
-                    <span>
-                      只读查询（<code className="font-mono-code text-accent">read</code>）—
-                      查项目、看板、甘特、负载与阻塞
-                    </span>
-                  </label>
-                  <label
-                    className={cn(
-                      "flex items-center gap-2",
-                      user.role === "VIEWER"
-                        ? "cursor-not-allowed text-fg-muted opacity-50"
-                        : "cursor-pointer text-fg"
-                    )}
+                {/* Collapsible Advanced Permissions */}
+                <div className="rounded-card border border-hairline bg-sidebar">
+                  <button
+                    type="button"
+                    onClick={() => setShowAdvanced((prev) => !prev)}
+                    className="flex w-full items-center justify-between px-3.5 py-2.5 text-left text-caption font-medium text-fg-secondary transition-colors hover:text-fg"
                   >
-                    <input
-                      type="checkbox"
-                      disabled={user.role === "VIEWER"}
-                      checked={allowWrite && user.role !== "VIEWER"}
-                      onChange={(e) => setAllowWrite(e.target.checked)}
-                      className="accent-accent"
-                    />
-                    <span>
-                      研发写操作（<code className="font-mono-code text-accent">write</code>）—
-                      建任务、拆子任务、推状态、标阻塞、记工时
+                    <span className="inline-flex items-center gap-1.5">
+                      <SlidersHorizontal className="h-3.5 w-3.5 text-fg-muted" />
+                      自定义权限范围与项目白名单
                     </span>
-                  </label>
-                  {user.role === "ADMIN" && (
-                    <label className="flex cursor-pointer items-center gap-2 text-fg">
-                      <input
-                        type="checkbox"
-                        checked={allowAdmin}
-                        onChange={(e) => setAllowAdmin(e.target.checked)}
-                        className="accent-accent"
-                      />
-                      <span>
-                        管理员权限（<code className="font-mono-code text-accent">admin</code>）—
-                        项目/里程碑/模块、成员与角色、自定义工作流与 Git 规则管理
-                      </span>
-                    </label>
-                  )}
-                </div>
-
-                {/* Narrowing Constraints */}
-                <div className="space-y-2.5 rounded-card border border-hairline bg-sidebar p-3.5">
-                  <div className="flex items-center gap-1.5 text-caption font-semibold text-fg">
-                    <ShieldAlert className="h-3.5 w-3.5 text-warning" />
-                    安全边界控制
-                  </div>
-                  <label
-                    className={cn(
-                      "flex items-start gap-2",
-                      user.role !== "ADMIN"
-                        ? "cursor-not-allowed text-fg-secondary"
-                        : "cursor-pointer text-fg"
+                    {showAdvanced ? (
+                      <ChevronUp className="h-3.5 w-3.5 text-fg-muted" />
+                    ) : (
+                      <ChevronDown className="h-3.5 w-3.5 text-fg-muted" />
                     )}
-                  >
-                    <input
-                      type="checkbox"
-                      disabled={user.role !== "ADMIN"}
-                      checked={user.role !== "ADMIN" ? true : onlyAssignedToSelf}
-                      onChange={(e) => setOnlyAssignedToSelf(e.target.checked)}
-                      className="mt-0.5 accent-accent"
-                    />
-                    <span>
-                      <strong>仅限操作指派给本人的任务</strong>
-                      {user.role !== "ADMIN"
-                        ? "（非管理员账号全局强制生效，禁止修改或改派他人任务）"
-                        : "（管理员默认可操作全部任务，勾选此项可将该 Agent 令牌收窄为仅改本人任务）"}
-                    </span>
-                  </label>
+                  </button>
 
-                  {projects.length > 0 && (
-                    <div>
-                      <Text variant="caption" tone="secondary" className="mb-1.5">
-                        限定授权项目（不选则授权当前账号可见的全部项目）：
-                      </Text>
-                      <div className="flex flex-wrap gap-1.5">
-                        {projects.map((p) => {
-                          const checked = selectedProjectIds.includes(p.id);
-                          return (
-                            <button
-                              type="button"
-                              key={p.id}
-                              onClick={() =>
-                                setSelectedProjectIds((prev) =>
-                                  checked ? prev.filter((id) => id !== p.id) : [...prev, p.id]
-                                )
-                              }
-                              className={cn(
-                                "rounded-md border px-2 py-1 text-caption font-medium transition-colors duration-[var(--duration-fast)]",
-                                checked
-                                  ? "border-accent bg-accent-soft text-accent"
-                                  : "border-hairline bg-surface text-fg-secondary hover:border-strong"
-                              )}
-                            >
-                              {p.key} · {p.name}
-                            </button>
-                          );
-                        })}
+                  {showAdvanced && (
+                    <div className="space-y-3 border-t border-hairline px-3.5 py-3">
+                      <div className="space-y-2">
+                        <label className="flex items-center gap-2 text-fg">
+                          <input type="checkbox" checked readOnly className="accent-accent" />
+                          <span>
+                            只读查询（<code className="font-mono-code text-accent">read</code>）
+                          </span>
+                        </label>
+                        <label
+                          className={cn(
+                            "flex items-center gap-2",
+                            user.role === "VIEWER"
+                              ? "cursor-not-allowed text-fg-muted opacity-50"
+                              : "cursor-pointer text-fg"
+                          )}
+                        >
+                          <input
+                            type="checkbox"
+                            disabled={user.role === "VIEWER"}
+                            checked={allowWrite && user.role !== "VIEWER"}
+                            onChange={(e) => setAllowWrite(e.target.checked)}
+                            className="accent-accent"
+                          />
+                          <span>
+                            研发写操作（<code className="font-mono-code text-accent">write</code>）—
+                            任务、排期、工时与 Git 归因
+                          </span>
+                        </label>
+                        {user.role === "ADMIN" && (
+                          <label className="flex cursor-pointer items-center gap-2 text-fg">
+                            <input
+                              type="checkbox"
+                              checked={allowAdmin}
+                              onChange={(e) => setAllowAdmin(e.target.checked)}
+                              className="accent-accent"
+                            />
+                            <span>
+                              管理员权限（<code className="font-mono-code text-accent">admin</code>）—
+                              项目、成员与工作流管理
+                            </span>
+                          </label>
+                        )}
                       </div>
+
+                      <div className="border-t border-hairline pt-2.5">
+                        <label
+                          className={cn(
+                            "flex items-start gap-2",
+                            user.role !== "ADMIN"
+                              ? "cursor-not-allowed text-fg-secondary"
+                              : "cursor-pointer text-fg"
+                          )}
+                        >
+                          <input
+                            type="checkbox"
+                            disabled={user.role !== "ADMIN"}
+                            checked={user.role !== "ADMIN" ? true : onlyAssignedToSelf}
+                            onChange={(e) => setOnlyAssignedToSelf(e.target.checked)}
+                            className="mt-0.5 accent-accent"
+                          />
+                          <span>
+                            <strong>仅限操作本人任务</strong>
+                            {user.role !== "ADMIN" && (
+                              <span className="ml-1 text-fg-muted">（普通成员全局强制）</span>
+                            )}
+                          </span>
+                        </label>
+                      </div>
+
+                      {projects.length > 0 && (
+                        <div className="border-t border-hairline pt-2.5">
+                          <Text variant="caption" tone="secondary" className="mb-1.5">
+                            限定项目（不选则授权全部可见项目）：
+                          </Text>
+                          <div className="flex flex-wrap gap-1.5">
+                            {projects.map((p) => {
+                              const checked = selectedProjectIds.includes(p.id);
+                              return (
+                                <button
+                                  type="button"
+                                  key={p.id}
+                                  onClick={() =>
+                                    setSelectedProjectIds((prev) =>
+                                      checked ? prev.filter((id) => id !== p.id) : [...prev, p.id]
+                                    )
+                                  }
+                                  className={cn(
+                                    "rounded-md border px-2 py-1 text-caption font-medium transition-colors duration-[var(--duration-fast)]",
+                                    checked
+                                      ? "border-accent bg-accent-soft text-accent"
+                                      : "border-hairline bg-surface text-fg-secondary hover:border-strong"
+                                  )}
+                                >
+                                  {p.key} · {p.name}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      )}
                     </div>
                   )}
                 </div>
@@ -727,12 +625,7 @@ export function OAuthConsentCard({
                   <Button variant="secondary" size="md" disabled={submitting} onClick={handleDeny}>
                     拒绝
                   </Button>
-                  <Button
-                    variant="primary"
-                    size="md"
-                    loading={submitting}
-                    onClick={handleApprove}
-                  >
+                  <Button variant="primary" size="md" loading={submitting} onClick={handleApprove}>
                     {!submitting && <ShieldCheck className="h-3.5 w-3.5" />}
                     <span>{submitting ? "授权中..." : "同意授权并连接"}</span>
                   </Button>

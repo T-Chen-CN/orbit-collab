@@ -63,7 +63,7 @@ describe("CSRF Guard (assertSameOriginCsrf)", () => {
         new Request("https://orbit.example.com/api/tasks", {
           method: "POST",
           headers: {
-            authorization: "Bearer orb_pat_123",
+            authorization: "Bearer orb_oat_123",
             "content-type": "application/json",
           },
           body: JSON.stringify({ title: "ok" }),
@@ -270,7 +270,9 @@ describe("MCP Streamable HTTP Endpoint (/api/mcp) Method & Origin Hardening", ()
       })
     );
     expect(cliPost.status).toBe(401);
-    expect(cliPost.headers.get("www-authenticate")).toContain("resource_metadata=");
+    expect(cliPost.headers.get("www-authenticate")).toContain(
+      'resource_metadata="https://orbit.example.com/.well-known/oauth-protected-resource/api/mcp"'
+    );
   });
 });
 

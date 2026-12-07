@@ -103,20 +103,61 @@ jobs:
           cache-from: type=gha,scope=updater
           cache-to: type=gha,mode=max,scope=updater
 
-      - name: Create GitHub Release
+      - name: Setup pnpm & Node.js for official plugin bundles
+        uses: pnpm/action-setup@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22.15"
+          cache: pnpm
+
+      - name: Build official multi-harness plugins & Claude Desktop .mcpb bundle
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm plugin:build
+
+      - name: Create GitHub Release & upload .mcpb bundle
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           TAG="${{ steps.meta.outputs.tag }}"
+          VERSION="${{ steps.meta.outputs.version }}"
+          MCPB_FILE="plugins/dist/orbit-desktop-v${VERSION}.mcpb"
           if gh release view "$TAG" >/dev/null 2>&1; then
-            echo "Release ${TAG} already exists."
+            echo "Release ${TAG} already exists; uploading plugin bundle."
+            gh release upload "$TAG" "$MCPB_FILE" --clobber
           else
             EXTRA_ARGS=()
             if [[ "$TAG" == *-* ]]; then
               EXTRA_ARGS+=(--prerelease)
             fi
             gh release create "$TAG" \
+              "$MCPB_FILE" \
               --title "Orbit ${TAG}" \
               --generate-notes \
               "${EXTRA_ARGS[@]}"
+          fi
+
+      - name: Sync official plugin bundle to T-Chen-CN/orbit-plugins
+        if: ${{ secrets.ORBIT_PLUGINS_REPO_TOKEN != '' }}
+        env:
+          PLUGINS_TOKEN: ${{ secrets.ORBIT_PLUGINS_REPO_TOKEN }}
+          VERSION: ${{ steps.meta.outputs.version }}
+          TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          git clone "https://x-access-token:${PLUGINS_TOKEN}@github.com/T-Chen-CN/orbit-plugins.git" /tmp/orbit-plugins-sync
+          cd /tmp/orbit-plugins-sync
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          find . -mindepth 1 -maxdepth 1 ! -name '.git' -exec rm -rf {} +
+          cp -R "${GITHUB_WORKSPACE}/plugins/dist/orbit-plugins/." .
+          git add -A
+          if ! git diff --cached --quiet; then
+            git commit -m "chore(release): sync Orbit official plugins ${TAG}"
+            git tag -f "$TAG"
+            git push origin HEAD:main
+            git push origin "refs/tags/${TAG}" --force
+          else
+            echo "No plugin changes to sync."
           fi

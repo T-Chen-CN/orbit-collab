@@ -168,7 +168,7 @@ export async function apiFetchBlob(path: string, options?: ApiRequestOptions): P
 export async function apiFetchRaw(
   path: string,
   options?: ApiRequestOptions
-): Promise<{ ok: boolean; status: number; text: string }> {
+): Promise<{ ok: boolean; status: number; text: string; headers: Headers }> {
   const { timeoutMs = DEFAULT_TIMEOUT_MS, signal: callerSignal, ...rest } = options ?? {};
   const { signal, cleanup } = withTimeoutSignal(callerSignal, timeoutMs);
   let res: Response;
@@ -183,5 +183,5 @@ export async function apiFetchRaw(
     cleanup();
   }
   const text = await res.text();
-  return { ok: res.ok, status: res.status, text };
+  return { ok: res.ok, status: res.status, text, headers: res.headers };
 }

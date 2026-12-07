@@ -1,44 +1,43 @@
 "use client";
 
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  AlertTriangle,
+  Bot,
   Check,
+  CheckCircle2,
   Copy,
+  Download,
   ExternalLink,
-  Eye,
-  EyeOff,
-  KeyRound,
-  MessageSquareCode,
-  Play,
-  ShieldAlert,
+  PlugZap,
+  RefreshCw,
   ShieldCheck,
   Sparkles,
   Terminal,
   Trash2,
   Users,
+  XCircle,
 } from "lucide-react";
 import { AgentBadge } from "@/components/domain";
 import {
+  Alert,
   Avatar,
   Badge,
   Button,
+  buttonVariants,
   Card,
   ConfirmDialog,
   EmptyState,
   FadeIn,
-  Field,
   IconButton,
-  Input,
   PageHeader,
   SegmentedControl,
-  Select,
   Spinner,
   Text,
-  Textarea,
 } from "@/design-system";
-import { mcpApi, oauthApi } from "@/client/api";
+import { mcpApi, type McpDiagnosticCheck } from "@/client/api/mcp";
 import { cn } from "@/shared/utils";
-import {
+import type {
   ActivityItem,
   McpTokenItem,
   ProjectSummary,
@@ -46,21 +45,84 @@ import {
   UserSummary,
 } from "@/shared/types/orbit";
 
-const SOURCE_BADGE: Record<string, { label: string; tone: "accent" | "primary" | "neutral" }> = {
-  OAUTH: { label: "OAuth 2.1", tone: "accent" },
-  DEVICE: { label: "设备码授权", tone: "primary" },
-  PAT: { label: "手动 PAT", tone: "neutral" },
-};
+const PLUGINS_REPO_SLUG = "T-Chen-CN/orbit-plugins";
+const PLUGINS_REPO_URL = `https://github.com/${PLUGINS_REPO_SLUG}`;
+const RELEASES_URL = "https://github.com/T-Chen-CN/orbit-collab/releases/latest";
 
-function isSafeHttpUrl(url: string): boolean {
-  return /^https?:\/\//i.test(url);
+type HarnessId =
+  | "claude-code"
+  | "antigravity"
+  | "cursor"
+  | "vscode"
+  | "claude-desktop"
+  | "gemini-cli"
+  | "codex";
+
+type CenterTab = "plugins" | "devices" | "diagnostics";
+
+const HARNESS_OPTIONS: Array<{
+  id: HarnessId;
+  name: string;
+  tag: string;
+  tagline: string;
+}> = [
+  {
+    id: "claude-code",
+    name: "Claude Code",
+    tag: "官方插件",
+    tagline: "两条原生命令安装并自动更新，内置 33 工具 SOP 与斜杠指令",
+  },
+  {
+    id: "antigravity",
+    name: "Antigravity",
+    tag: "官方插件",
+    tagline: "完整打包 Skills、Rules、Logo 与零配置 OAuth 2.1 连接器",
+  },
+  {
+    id: "cursor",
+    name: "Cursor",
+    tag: "一键深链 + 插件",
+    tagline: "支持一键唤起安装远程 MCP，或安装官方插件同步 .mdc 规则",
+  },
+  {
+    id: "vscode",
+    name: "VS Code",
+    tag: "一键深链",
+    tagline: "原生 vscode:mcp/install 深链直装，或复制 .vscode/mcp.json 团队共享",
+  },
+  {
+    id: "claude-desktop",
+    name: "Claude Desktop",
+    tag: ".mcpb 安装包",
+    tagline: "下载官方 .mcpb 双击安装，支持安装弹窗直接填入服务器地址",
+  },
+  {
+    id: "gemini-cli",
+    name: "Gemini CLI",
+    tag: "官方扩展",
+    tagline: "一行 gemini extensions install 命令安装官方扩展并自动同步上下文",
+  },
+  {
+    id: "codex",
+    name: "Codex / 其他桌面端",
+    tag: "通用插件",
+    tagline: "适用于 Codex、Windsurf、Trae、Zed 等支持标准 MCP 插件的客户端",
+  },
+];
+
+function encodeBase64Utf8(input: string): string {
+  if (typeof window === "undefined") return "";
+  const bytes = new TextEncoder().encode(input);
+  let binary = "";
+  for (const b of bytes) {
+    binary += String.fromCharCode(b);
+  }
+  return window.btoa(binary);
 }
 
 export function McpCenterView({
   currentUser,
-  projects,
   refreshSignal = 0,
-  onRefreshProject,
   onToast,
 }: {
   currentUser: UserSummary;
@@ -70,6 +132,9 @@ export function McpCenterView({
   onToast: (t: Omit<ToastItem, "id">) => void;
 }) {
   const isAdmin = currentUser.role === "ADMIN";
+  const [activeTab, setActiveTab] = useState<CenterTab>("plugins");
+  const [selectedHarness, setSelectedHarness] = useState<HarnessId>("claude-code");
+
   const [tokens, setTokens] = useState<McpTokenItem[]>([]);
   const [teamTokens, setTeamTokens] = useState<McpTokenItem[]>([]);
   const [tokenViewMode, setTokenViewMode] = useState<"mine" | "team">("mine");
@@ -78,41 +143,11 @@ export function McpCenterView({
   const [revokeTarget, setRevokeTarget] = useState<McpTokenItem | null>(null);
   const [revoking, setRevoking] = useState(false);
 
-  // Manual PAT form
-  const [tokenName, setTokenName] = useState(`${currentUser.name}-AI研发助手`);
-  const [allowWrite, setAllowWrite] = useState(currentUser.role !== "VIEWER");
-  const [allowAdmin, setAllowAdmin] = useState(false);
-  const effectiveOnlyAssignedToSelf = currentUser.role !== "ADMIN";
-  const [selectedProjects, setSelectedProjects] = useState<string[]>([]);
-  const [expiresInDays, setExpiresInDays] = useState<string>("90");
-  const [creating, setCreating] = useState(false);
+  const [checks, setChecks] = useState<McpDiagnosticCheck[]>([]);
+  const [checking, setChecking] = useState(false);
 
-  // Newly minted one-time secret
-  const [mintedSecret, setMintedSecret] = useState<{
-    id: string;
-    name: string;
-    rawToken: string;
-    scopes: string[];
-  } | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-
-  // Live Device-Flow demo trigger
-  const [demoDevice, setDemoDevice] = useState<{
-    device_code: string;
-    user_code: string;
-    verification_uri_complete: string;
-  } | null>(null);
-  const [startingDemoDevice, setStartingDemoDevice] = useState(false);
-  const [claimingDemoDevice, setClaimingDemoDevice] = useState(false);
-
-  // Built-in live MCP JSON-RPC Sandbox tester
-  const [testToken, setTestToken] = useState("");
-  const [showTestToken, setShowTestToken] = useState(false);
-  const [testTool, setTestTool] = useState("whoami");
-  const [testArgsJson, setTestArgsJson] = useState("{}");
-  const [testRunning, setTestRunning] = useState(false);
-  const [testOutput, setTestOutput] = useState<string>("");
 
   const [origin, setOrigin] = useState("http://localhost:3000");
   useEffect(() => {
@@ -127,9 +162,7 @@ export function McpCenterView({
 
   useEffect(() => {
     return () => {
-      if (copyTimerRef.current) {
-        clearTimeout(copyTimerRef.current);
-      }
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
     };
   }, []);
 
@@ -160,7 +193,7 @@ export function McpCenterView({
       }
       if (!silent) {
         onToastRef.current({
-          title: err instanceof Error ? err.message : "加载 MCP 中心失败",
+          title: err instanceof Error ? err.message : "加载 AI 插件中心失败",
           variant: "error",
         });
       }
@@ -178,7 +211,6 @@ export function McpCenterView({
     };
   }, [loadData]);
 
-  // Auto-refresh token list & agent audit log ONLY when refreshSignal increments
   useEffect(() => {
     if (refreshSignal !== prevRefreshSignalRef.current) {
       prevRefreshSignalRef.current = refreshSignal;
@@ -191,9 +223,7 @@ export function McpCenterView({
   async function copyText(id: string, text: string) {
     try {
       await navigator.clipboard.writeText(text);
-      if (copyTimerRef.current) {
-        clearTimeout(copyTimerRef.current);
-      }
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
       setCopiedKey(id);
       copyTimerRef.current = setTimeout(() => {
         setCopiedKey((prev) => (prev === id ? null : prev));
@@ -204,100 +234,14 @@ export function McpCenterView({
     }
   }
 
-  async function handleStartDemoDeviceFlow() {
-    if (startingDemoDevice) return;
-    setStartingDemoDevice(true);
-    try {
-      const res = await oauthApi.startDeviceFlow("演示 AI Agent");
-      setDemoDevice(res);
-      onToast({
-        title: `已生成登录授权链接（确认码 ${res.user_code}）`,
-        description: "点击打开链接同意授权，再点「领取 Token」即可自动填入下方调试器",
-        variant: "success",
-      });
-    } catch (err) {
-      onToast({ title: err instanceof Error ? err.message : "发起失败", variant: "error" });
-    } finally {
-      setStartingDemoDevice(false);
-    }
-  }
-
-  async function handleClaimDemoDeviceToken() {
-    if (!demoDevice || claimingDemoDevice) return;
-    setClaimingDemoDevice(true);
-    try {
-      const data = await oauthApi.pollDeviceToken(demoDevice.device_code);
-      if (!data.ok || !data.access_token) {
-        onToast({
-          title: data.error_description || "尚未完成网页确认，请先打开链接点「同意授权」",
-          variant: "warning",
-        });
-        return;
-      }
-      setTestToken(data.access_token);
-      setDemoDevice(null);
-      onToast({
-        title: "Agent 已自动领取专属 OAuth Token！",
-        description: "已自动填入下方 MCP 调试器，点击「发起 MCP 调用」即可实测",
-        variant: "success",
-      });
-      await loadData(true);
-    } catch (err) {
-      onToast({
-        title: err instanceof Error ? err.message : "领取 Token 失败，请稍后重试",
-        variant: "error",
-      });
-    } finally {
-      setClaimingDemoDevice(false);
-    }
-  }
-
-  async function handleMintToken(e: React.FormEvent) {
-    e.preventDefault();
-    if (creating) return;
-    setCreating(true);
-    try {
-      const scopes: string[] = ["read"];
-      if (allowWrite && currentUser.role !== "VIEWER") scopes.push("write");
-      if (allowAdmin && currentUser.role === "ADMIN") scopes.push("admin");
-
-      const res = await mcpApi.mintToken({
-        name: tokenName,
-        scopes,
-        onlyAssignedToSelf: effectiveOnlyAssignedToSelf,
-        allowedProjectIds: selectedProjects.length > 0 ? selectedProjects : null,
-        expiresInDays: expiresInDays ? Number(expiresInDays) : null,
-      });
-
-      setMintedSecret(res.token);
-      setTestToken(res.token.rawToken);
-      onToast({
-        title: `已签发个人 PAT Token「${res.token.name}」`,
-        description: "明文密钥仅展示一次，已自动填入下方调试器方便即刻验证",
-        variant: "success",
-      });
-      await loadData(true);
-    } catch (err) {
-      onToast({ title: err instanceof Error ? err.message : "签发失败", variant: "error" });
-    } finally {
-      setCreating(false);
-    }
-  }
-
   async function confirmRevoke() {
     if (!revokeTarget || revoking) return;
     const target = revokeTarget;
     setRevoking(true);
     try {
       await mcpApi.revokeToken(target.id);
-      if (mintedSecret?.id === target.id) {
-        setMintedSecret(null);
-      }
-      if (testToken.trim().startsWith(target.tokenPrefix)) {
-        setTestToken("");
-      }
       setRevokeTarget(null);
-      onToast({ title: `已吊销 ${target.name}`, variant: "success" });
+      onToast({ title: `已吊销客户端授权「${target.name}」`, variant: "success" });
       await loadData(true);
     } catch (err) {
       onToast({ title: err instanceof Error ? err.message : "吊销失败", variant: "error" });
@@ -306,117 +250,101 @@ export function McpCenterView({
     }
   }
 
-  async function runSandboxCall() {
-    if (!testToken.trim()) {
-      onToast({ title: "请先通过上方授权或签发一个 MCP Bearer Token", variant: "error" });
-      return;
-    }
-    let parsedArgs: Record<string, unknown> = {};
-    if (testTool !== "tools/list") {
-      try {
-        const parsed: unknown = testArgsJson.trim() ? JSON.parse(testArgsJson) : {};
-        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-          onToast({
-            title: "工具参数必须是 JSON 对象（例如 {\"project\": \"CORE\"}）",
-            variant: "error",
-          });
-          return;
-        }
-        parsedArgs = parsed as Record<string, unknown>;
-      } catch {
-        onToast({ title: "工具参数不是合法的 JSON 格式", variant: "error" });
-        return;
-      }
-    }
-
-    setTestRunning(true);
-    setTestOutput("");
+  const runSelfCheck = useCallback(async () => {
+    setChecking(true);
     try {
-      const payload =
-        testTool === "tools/list"
-          ? { jsonrpc: "2.0", id: 1, method: "tools/list", params: {} }
-          : {
-              jsonrpc: "2.0",
-              id: 1,
-              method: "tools/call",
-              params: { name: testTool, arguments: parsedArgs },
-            };
-
-      const res = await mcpApi.invokeRpc(testToken.trim(), payload);
-      const text = res.text;
-      try {
-        setTestOutput(JSON.stringify(JSON.parse(text), null, 2));
-      } catch {
-        setTestOutput(text);
-      }
-      await Promise.all([loadData(true), onRefreshProject()]);
-    } catch (err) {
-      setTestOutput(String(err));
+      const results = await mcpApi.runConnectivityCheck(origin);
+      setChecks(results);
     } finally {
-      setTestRunning(false);
+      setChecking(false);
     }
-  }
+  }, [origin]);
 
-  const singleUrlOAuthConfig = JSON.stringify(
-    {
-      mcpServers: {
-        "orbit-collab": {
-          url: mcpEndpoint,
-        },
-      },
-    },
-    null,
-    2
-  );
+  useEffect(() => {
+    if (activeTab === "diagnostics" && checks.length === 0 && !checking) {
+      void runSelfCheck();
+    }
+  }, [activeTab, checks.length, checking, runSelfCheck]);
 
-  const agentPromptText = `请接入我们的 Orbit 研发协作平台 MCP 服务（端点：${mcpEndpoint}）：
-1. 如果你支持标准远程 MCP OAuth 2.1，直接连接 ${mcpEndpoint}，会自动拉起浏览器让我用 Orbit 账号登录并勾选授权，完成即可直接调用工具。
-2. 如果你是通用聊天/脚本 Agent，请先向 POST ${origin}/api/oauth/device 发送 {"client_name":"我的AI助手"} 获取登录链接（verification_uri_complete）发给我点击登录，然后用返回的 device_code 轮询 POST ${origin}/api/oauth/token（grant_type=urn:ietf:params:oauth:grant-type:device_code）自动领取 access_token，后续用 Authorization: Bearer <access_token> 调用 ${mcpEndpoint}。`;
+  // Derived deep links & snippets
+  const cursorDeeplink = useMemo(() => {
+    const cfg = JSON.stringify({ type: "http", url: mcpEndpoint });
+    return `cursor://anysphere.cursor-deeplink/mcp/install?name=orbit&config=${encodeURIComponent(
+      encodeBase64Utf8(cfg)
+    )}`;
+  }, [mcpEndpoint]);
 
-  const patClientConfigSnippet = JSON.stringify(
-    {
-      mcpServers: {
-        "orbit-collab": {
-          url: mcpEndpoint,
-          headers: {
-            Authorization: `Bearer ${mintedSecret?.rawToken ?? "<替换为你的个人 MCP Token>"}`,
+  const vscodeDeeplink = useMemo(() => {
+    const cfg = JSON.stringify({ name: "orbit", type: "http", url: mcpEndpoint });
+    return `vscode:mcp/install?${encodeURIComponent(cfg)}`;
+  }, [mcpEndpoint]);
+
+  const vscodeMcpJson = useMemo(
+    () =>
+      JSON.stringify(
+        {
+          servers: {
+            orbit: {
+              type: "http",
+              url: mcpEndpoint,
+            },
           },
         },
-      },
-    },
-    null,
-    2
+        null,
+        2
+      ),
+    [mcpEndpoint]
   );
 
+  const sharedRepoMcpJson = useMemo(
+    () =>
+      JSON.stringify(
+        {
+          mcpServers: {
+            orbit: {
+              type: "http",
+              url: mcpEndpoint,
+            },
+          },
+        },
+        null,
+        2
+      ),
+    [mcpEndpoint]
+  );
+
+  const connectPrompt = `请调用 orbit_connect 连接到我们的 Orbit 服务器：${origin}`;
+  const claudeCodeInstallCmd = `claude plugin marketplace add ${PLUGINS_REPO_SLUG}\nclaude plugin install orbit@orbit-plugins`;
+  const antigravityInstallCmd = `git clone ${PLUGINS_REPO_URL}.git ~/.gemini/config/plugins/orbit`;
+  const geminiCliInstallCmd = `gemini extensions install ${PLUGINS_REPO_URL}`;
+  const codexInstallCmd = `git clone ${PLUGINS_REPO_URL}.git ~/.codex/plugins/orbit`;
+
+  const activeMyTokenCount = tokens.filter((t) => t.isActive).length;
   const visibleTokens = isAdmin && tokenViewMode === "team" ? teamTokens : tokens;
+  const activeHarnessMeta =
+    HARNESS_OPTIONS.find((h) => h.id === selectedHarness) ?? HARNESS_OPTIONS[0];
+
+  const isDirectOAuthHarness = selectedHarness === "vscode";
 
   return (
-    <FadeIn className="mx-auto max-w-[1200px] space-y-6 px-6 py-6">
-      {/* Header + Endpoint Pill */}
+    <FadeIn className="mx-auto max-w-[1160px] space-y-6 px-6 py-6">
+      {/* Header + Current Orbit Server URL Pill */}
       <PageHeader
-        title="开放 MCP 接入中心"
-        description={
-          <>
-            内置标准远程 MCP 发现端点（
-            <code className="font-mono-code text-fg">/.well-known/oauth-protected-resource</code>
-            ）与 OAuth 2.1 + PKCE / 设备码登录流，浏览器账密授权即可安全接入。
-          </>
-        }
+        title="AI 插件与接入中心"
+        description="安装 Orbit 官方跨端插件并绑定当前服务器地址，通过标准 OAuth 2.1 浏览器一键登录授权，零静态密钥安全协作。"
         actions={
           <Card padding="sm" className="shrink-0 py-2.5">
             <div className="text-micro font-semibold uppercase tracking-wider text-fg-muted">
-              Streamable HTTP Endpoint
+              当前 Orbit 服务器地址
             </div>
             <div className="mt-1 flex items-center gap-2">
-              <code className="font-mono-code text-caption font-medium text-accent">
-                {mcpEndpoint}
-              </code>
+              <code className="font-mono-code text-caption font-medium text-accent">{origin}</code>
               <IconButton
                 size="xs"
-                onClick={() => void copyText("endpoint", mcpEndpoint)}
-                title="复制 MCP 端点"
+                onClick={() => void copyText("server-origin", origin)}
+                title="复制当前服务器地址"
               >
-                {copiedKey === "endpoint" ? (
+                {copiedKey === "server-origin" ? (
                   <Check className="h-3.5 w-3.5 text-success" />
                 ) : (
                   <Copy className="h-3.5 w-3.5" />
@@ -427,556 +355,401 @@ export function McpCenterView({
         }
       />
 
-      {/* Primary Zero-Manual-Token Onboarding Cards */}
-      <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
-        {/* Card 1: Standard MCP OAuth 2.1 Single-URL Setup */}
-        <Card padding="md" className="flex flex-col justify-between lg:col-span-5">
-          <div>
-            <div className="flex items-center justify-between gap-2">
-              <h2 className="flex items-center gap-2 text-label font-semibold text-fg">
-                <Sparkles className="h-4 w-4 text-accent" />
-                方式 1：单行 URL 自动弹框登录
-              </h2>
-              <Badge tone="neutral" size="xs" className="font-mono-code">
-                OAuth 2.1
-              </Badge>
-            </div>
-            <Text variant="caption" tone="secondary" className="mt-1.5 leading-relaxed">
-              适用于 Antigravity / Cursor / Claude / VS Code。首次连接自动拉起浏览器登录并勾选权限，零明文密钥：
-            </Text>
-            <div className="mt-3">
-              <div className="mb-1.5 flex items-center justify-between text-caption text-fg-muted">
-                <span>极简配置</span>
-                <button
-                  type="button"
-                  onClick={() => void copyText("oauth-json", singleUrlOAuthConfig)}
-                  className="inline-flex items-center gap-1 font-medium text-accent hover:underline"
-                >
-                  {copiedKey === "oauth-json" ? (
-                    <>
-                      <Check className="h-3 w-3" /> 已复制
-                    </>
-                  ) : (
-                    <>
-                      <Copy className="h-3 w-3" /> 复制配置
-                    </>
-                  )}
-                </button>
-              </div>
-              <pre className="overflow-x-auto rounded-control border border-hairline bg-sidebar p-3 font-mono-code text-caption text-fg">
-                {singleUrlOAuthConfig}
-              </pre>
-            </div>
-          </div>
+      {/* Primary Section Tabs */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <SegmentedControl
+          size="sm"
+          value={activeTab}
+          onChange={setActiveTab}
+          options={[
+            {
+              value: "plugins",
+              label: "官方插件接入",
+              icon: <PlugZap className="h-3.5 w-3.5" />,
+            },
+            {
+              value: "devices",
+              label: `已授权设备 (${activeMyTokenCount})`,
+              icon: <ShieldCheck className="h-3.5 w-3.5" />,
+            },
+            {
+              value: "diagnostics",
+              label: "远程直连与自检",
+              icon: <Terminal className="h-3.5 w-3.5" />,
+            },
+          ]}
+        />
 
-          <div className="mt-4 flex flex-wrap gap-2 border-t border-hairline pt-3 text-caption text-fg-muted">
-            <span>① 填 URL</span>
-            <span>→</span>
-            <span>② 自动弹登录页</span>
-            <span>→</span>
-            <span>③ 换发短期 Token + 原子续期</span>
-          </div>
-        </Card>
-
-        {/* Card 2: Device Flow Prompt + Live Test */}
-        <Card padding="md" className="flex flex-col justify-between lg:col-span-7">
-          <div>
-            <div className="flex items-center justify-between gap-2">
-              <h2 className="flex items-center gap-2 text-label font-semibold text-fg">
-                <MessageSquareCode className="h-4 w-4 text-fg-muted" />
-                方式 2：发给 Agent 一段话 → 设备码链接授权
-              </h2>
-              <Button
-                variant="subtle"
-                size="xs"
-                onClick={() => void copyText("agent-prompt", agentPromptText)}
-              >
-                {copiedKey === "agent-prompt" ? (
-                  <>
-                    <Check className="h-3 w-3 text-success" />
-                    <span>已复制</span>
-                  </>
-                ) : (
-                  <>
-                    <Copy className="h-3 w-3" />
-                    <span>复制提示词</span>
-                  </>
-                )}
-              </Button>
-            </div>
-
-            <pre className="mt-3 whitespace-pre-wrap break-words rounded-control border border-hairline bg-sidebar p-3 font-mono-code text-caption leading-relaxed text-fg-secondary">
-              {agentPromptText}
-            </pre>
-          </div>
-
-          <div className="mt-3.5 rounded-control border border-hairline bg-sidebar p-3">
-            {!demoDevice ? (
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <Text as="span" variant="caption" tone="secondary">
-                  立即验证「设备码生成 → 网页登录授权 → 自动换领 Token」完整链路
-                </Text>
-                <Button
-                  variant="primary"
-                  size="sm"
-                  loading={startingDemoDevice}
-                  onClick={() => void handleStartDemoDeviceFlow()}
-                >
-                  {!startingDemoDevice && <Sparkles className="h-3.5 w-3.5" />}
-                  <span>{startingDemoDevice ? "生成中..." : "发起设备码授权测试"}</span>
-                </Button>
-              </div>
-            ) : (
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <Text as="span" variant="caption">
-                  第 1 步：打开授权页（确认码{" "}
-                  <strong className="font-mono-code text-accent">{demoDevice.user_code}</strong>）
-                </Text>
-                <div className="flex items-center gap-2">
-                  {isSafeHttpUrl(demoDevice.verification_uri_complete) && (
-                    <a
-                      href={demoDevice.verification_uri_complete}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="inline-flex h-7 items-center gap-1 rounded-control border border-hairline bg-surface px-2.5 text-caption font-medium text-fg transition-colors hover:border-strong"
-                    >
-                      打开授权页
-                      <ExternalLink className="h-3 w-3" />
-                    </a>
-                  )}
-                  <Button
-                    variant="primary"
-                    size="xs"
-                    loading={claimingDemoDevice}
-                    onClick={() => void handleClaimDemoDeviceToken()}
-                  >
-                    {claimingDemoDevice ? "领取中..." : "第 2 步：领取 Token"}
-                  </Button>
-                </div>
-              </div>
-            )}
-          </div>
-        </Card>
+        <a
+          href={PLUGINS_REPO_URL}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="inline-flex items-center gap-1.5 text-caption font-medium text-fg-secondary transition-colors hover:text-accent"
+        >
+          <Bot className="h-3.5 w-3.5" />
+          <span>官方插件仓库 ({PLUGINS_REPO_SLUG})</span>
+          <ExternalLink className="h-3 w-3" />
+        </a>
       </div>
 
-      {/* Newly Minted One-Time PAT Secret Banner */}
-      {mintedSecret && (
-        <Card className="relative space-y-3 overflow-hidden border-success-border p-4 pl-5">
-          <span className="absolute inset-y-0 left-0 w-[3px] bg-success-solid" />
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="flex items-center gap-2 text-label font-semibold text-success">
-              <ShieldCheck className="h-4 w-4 shrink-0" />
-              PAT「{mintedSecret.name}」已签发（明文仅展示这一次，请立即保存）
-            </span>
-            <div className="flex items-center gap-1.5">
-              <Button
-                variant="subtle"
-                size="xs"
-                onClick={() => void copyText("raw", mintedSecret.rawToken)}
-              >
-                {copiedKey === "raw" ? (
-                  <Check className="h-3.5 w-3.5 text-success" />
-                ) : (
-                  <Copy className="h-3.5 w-3.5" />
+      {/* TAB 1: Official Multi-Harness Plugin Onboarding */}
+      {activeTab === "plugins" && (
+        <div className="space-y-5">
+          {/* Client Picker Grid */}
+          <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-4">
+            {HARNESS_OPTIONS.map((item) => {
+              const selected = item.id === selectedHarness;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => setSelectedHarness(item.id)}
+                  className={cn(
+                    "flex flex-col items-start rounded-card border p-3.5 text-left transition-colors duration-[var(--duration-fast)]",
+                    selected
+                      ? "border-accent bg-accent-soft"
+                      : "border-hairline bg-surface hover:border-strong"
+                  )}
+                >
+                  <div className="flex w-full items-center justify-between gap-2">
+                    <span className="text-label font-semibold text-fg">{item.name}</span>
+                    <Badge tone={selected ? "accent" : "neutral"} size="xs">
+                      {item.tag}
+                    </Badge>
+                  </div>
+                  <Text variant="micro" tone="secondary" className="mt-1.5 line-clamp-2 leading-relaxed">
+                    {item.tagline}
+                  </Text>
+                </button>
+              );
+            })}
+          </div>
+
+          {/* 2-Step Guided Setup Card */}
+          <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
+            {/* Step 1: Install Official Plugin */}
+            <Card padding="md" className="flex flex-col justify-between space-y-4 lg:col-span-7">
+              <div className="space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <Badge tone="accent" size="xs" className="font-mono-code">
+                      STEP 1
+                    </Badge>
+                    <h2 className="text-label font-semibold text-fg">
+                      安装 {activeHarnessMeta.name} 官方插件
+                    </h2>
+                  </div>
+                  <Text as="span" variant="micro" tone="muted">
+                    免 npm · 零硬编码域名
+                  </Text>
+                </div>
+
+                {selectedHarness === "claude-code" && (
+                  <div className="space-y-2.5">
+                    <Text variant="caption" tone="secondary">
+                      在终端执行以下两条官方插件命令，后续可通过 <code className="font-mono-code text-fg">/plugin</code> 自动同步更新：
+                    </Text>
+                    <div className="relative rounded-control border border-hairline bg-sidebar p-3.5">
+                      <pre className="overflow-x-auto pr-16 font-mono-code text-caption leading-relaxed text-fg">
+                        {claudeCodeInstallCmd}
+                      </pre>
+                      <Button
+                        variant="subtle"
+                        size="xs"
+                        onClick={() => void copyText("cmd-cc", claudeCodeInstallCmd)}
+                        className="absolute right-2.5 top-2.5"
+                      >
+                        {copiedKey === "cmd-cc" ? <Check className="h-3 w-3 text-success" /> : <Copy className="h-3 w-3" />}
+                        <span>{copiedKey === "cmd-cc" ? "已复制" : "复制"}</span>
+                      </Button>
+                    </div>
+                  </div>
                 )}
-                <span>复制 Token</span>
-              </Button>
-              <Button
-                variant="secondary"
-                size="xs"
-                onClick={() => setMintedSecret(null)}
-              >
-                <EyeOff className="h-3.5 w-3.5" />
-                <span>我已妥善保存，隐藏密钥</span>
-              </Button>
-            </div>
+
+                {selectedHarness === "antigravity" && (
+                  <div className="space-y-2.5">
+                    <Text variant="caption" tone="secondary">
+                      将官方插件仓克隆至 Antigravity 插件目录，无需重启即可生效，并在 Customizations 页面统一启停：
+                    </Text>
+                    <div className="relative rounded-control border border-hairline bg-sidebar p-3.5">
+                      <pre className="overflow-x-auto pr-16 font-mono-code text-caption leading-relaxed text-fg">
+                        {antigravityInstallCmd}
+                      </pre>
+                      <Button
+                        variant="subtle"
+                        size="xs"
+                        onClick={() => void copyText("cmd-agy", antigravityInstallCmd)}
+                        className="absolute right-2.5 top-2.5"
+                      >
+                        {copiedKey === "cmd-agy" ? <Check className="h-3 w-3 text-success" /> : <Copy className="h-3 w-3" />}
+                        <span>{copiedKey === "cmd-agy" ? "已复制" : "复制"}</span>
+                      </Button>
+                    </div>
+                    <Text variant="micro" tone="muted">
+                      内置单文件零依赖连接器、完整 33 工具 SOP、协作 Rules 与 3 条开箱即用推荐指令。
+                    </Text>
+                  </div>
+                )}
+
+                {selectedHarness === "cursor" && (
+                  <div className="space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-control border border-accent-border bg-accent-soft p-3.5">
+                      <div>
+                        <Text as="div" variant="caption" className="font-semibold text-fg">
+                          方式 A：一键唤起 Cursor 直接挂载远程 MCP
+                        </Text>
+                        <Text as="div" variant="micro" tone="secondary" className="mt-0.5">
+                          点击后直接打开 Cursor 写入当前 Orbit 端点并走 OAuth 2.1 自动授权
+                        </Text>
+                      </div>
+                      <a
+                        href={cursorDeeplink}
+                        className={buttonVariants({ variant: "primary", size: "sm" })}
+                      >
+                        <Sparkles className="h-3.5 w-3.5" />
+                        <span>一键安装到 Cursor</span>
+                      </a>
+                    </div>
+                    <div className="space-y-1.5">
+                      <Text variant="caption" tone="secondary">
+                        方式 B：安装完整官方插件（含 <code className="font-mono-code text-fg">.mdc</code> 协作规则与 Skills）：
+                      </Text>
+                      <div className="flex items-center justify-between gap-2 rounded-control border border-hairline bg-sidebar px-3 py-2">
+                        <code className="truncate font-mono-code text-caption text-fg">
+                          {PLUGINS_REPO_URL}
+                        </code>
+                        <Button
+                          variant="subtle"
+                          size="xs"
+                          onClick={() => void copyText("cursor-repo", PLUGINS_REPO_URL)}
+                        >
+                          {copiedKey === "cursor-repo" ? "已复制" : "复制地址"}
+                        </Button>
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {selectedHarness === "vscode" && (
+                  <div className="space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-control border border-accent-border bg-accent-soft p-3.5">
+                      <div>
+                        <Text as="div" variant="caption" className="font-semibold text-fg">
+                          一键唤起 VS Code / GitHub Copilot 安装
+                        </Text>
+                        <Text as="div" variant="micro" tone="secondary" className="mt-0.5">
+                          使用标准 Streamable HTTP + OAuth 2.1，安装后首次调用自动弹浏览器登录
+                        </Text>
+                      </div>
+                      <a
+                        href={vscodeDeeplink}
+                        className={buttonVariants({ variant: "primary", size: "sm" })}
+                      >
+                        <Sparkles className="h-3.5 w-3.5" />
+                        <span>一键安装到 VS Code</span>
+                      </a>
+                    </div>
+                    <div>
+                      <div className="mb-1.5 flex items-center justify-between text-caption text-fg-muted">
+                        <span>或提交至仓库 `.vscode/mcp.json` 与全团队共享</span>
+                        <button
+                          type="button"
+                          onClick={() => void copyText("vscode-json", vscodeMcpJson)}
+                          className="inline-flex items-center gap-1 font-medium text-accent hover:underline"
+                        >
+                          {copiedKey === "vscode-json" ? "已复制" : "复制配置"}
+                        </button>
+                      </div>
+                      <pre className="overflow-x-auto rounded-control border border-hairline bg-sidebar p-3 font-mono-code text-caption text-fg">
+                        {vscodeMcpJson}
+                      </pre>
+                    </div>
+                  </div>
+                )}
+
+                {selectedHarness === "claude-desktop" && (
+                  <div className="space-y-3">
+                    <Text variant="caption" tone="secondary">
+                      下载官方零配置 <code className="font-mono-code text-fg">.mcpb</code> 桌面安装包，双击即可完成安装（安装弹窗可直接填入当前地址 <code className="font-mono-code text-accent">{origin}</code>）：
+                    </Text>
+                    <div className="flex flex-wrap items-center gap-2.5">
+                      <a
+                        href={RELEASES_URL}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className={buttonVariants({ variant: "primary", size: "sm" })}
+                      >
+                        <Download className="h-3.5 w-3.5" />
+                        <span>前往 Releases 下载 orbit-desktop.mcpb</span>
+                        <ExternalLink className="h-3 w-3" />
+                      </a>
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        onClick={() => void copyText("cd-origin", origin)}
+                      >
+                        {copiedKey === "cd-origin" ? <Check className="h-3.5 w-3.5 text-success" /> : <Copy className="h-3.5 w-3.5" />}
+                        <span>{copiedKey === "cd-origin" ? "已复制服务器地址" : "复制当前服务器地址"}</span>
+                      </Button>
+                    </div>
+                  </div>
+                )}
+
+                {selectedHarness === "gemini-cli" && (
+                  <div className="space-y-2.5">
+                    <Text variant="caption" tone="secondary">
+                      在终端执行一行官方扩展安装命令（自动载入 `GEMINI.md` 上下文与单文件连接器）：
+                    </Text>
+                    <div className="relative rounded-control border border-hairline bg-sidebar p-3.5">
+                      <pre className="overflow-x-auto pr-16 font-mono-code text-caption leading-relaxed text-fg">
+                        {geminiCliInstallCmd}
+                      </pre>
+                      <Button
+                        variant="subtle"
+                        size="xs"
+                        onClick={() => void copyText("cmd-gemini", geminiCliInstallCmd)}
+                        className="absolute right-2.5 top-2.5"
+                      >
+                        {copiedKey === "cmd-gemini" ? <Check className="h-3 w-3 text-success" /> : <Copy className="h-3 w-3" />}
+                        <span>{copiedKey === "cmd-gemini" ? "已复制" : "复制"}</span>
+                      </Button>
+                    </div>
+                  </div>
+                )}
+
+                {selectedHarness === "codex" && (
+                  <div className="space-y-2.5">
+                    <Text variant="caption" tone="secondary">
+                      克隆官方插件仓库至对应桌面端插件目录（或配置 MCP 运行 `node &lt;插件目录&gt;/dist/orbit-mcp.mjs`）：
+                    </Text>
+                    <div className="relative rounded-control border border-hairline bg-sidebar p-3.5">
+                      <pre className="overflow-x-auto pr-16 font-mono-code text-caption leading-relaxed text-fg">
+                        {codexInstallCmd}
+                      </pre>
+                      <Button
+                        variant="subtle"
+                        size="xs"
+                        onClick={() => void copyText("cmd-codex", codexInstallCmd)}
+                        className="absolute right-2.5 top-2.5"
+                      >
+                        {copiedKey === "cmd-codex" ? <Check className="h-3 w-3 text-success" /> : <Copy className="h-3 w-3" />}
+                        <span>{copiedKey === "cmd-codex" ? "已复制" : "复制"}</span>
+                      </Button>
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2 border-t border-hairline pt-3 text-micro text-fg-muted">
+                <Badge tone="neutral" size="xs">33 个分级工具</Badge>
+                <Badge tone="neutral" size="xs">只读免审批注解</Badge>
+                <Badge tone="neutral" size="xs">3 个内置工作流 Prompt</Badge>
+                <Badge tone="neutral" size="xs">多实例随时切换</Badge>
+              </div>
+            </Card>
+
+            {/* Step 2: Bind Server URL & Authorize */}
+            <Card padding="md" className="flex flex-col justify-between space-y-4 lg:col-span-5">
+              <div className="space-y-3">
+                <div className="flex items-center gap-2">
+                  <Badge tone="primary" size="xs" className="font-mono-code">
+                    STEP 2
+                  </Badge>
+                  <h2 className="text-label font-semibold text-fg">
+                    {isDirectOAuthHarness ? "浏览器点击一次「同意授权」" : "对话里发送服务器地址并授权"}
+                  </h2>
+                </div>
+
+                {isDirectOAuthHarness ? (
+                  <Text variant="caption" tone="secondary" className="leading-relaxed">
+                    点击左侧「一键安装到 VS Code」后，在聊天窗口直接向 Copilot 提问（例如「看看 Orbit 里指派给我的任务」），VS Code 会自动弹出浏览器进入 Orbit OAuth 2.1 授权页，点一次「同意授权并连接」即可永久生效。
+                  </Text>
+                ) : (
+                  <>
+                    <Text variant="caption" tone="secondary" className="leading-relaxed">
+                      插件装好后无需改任何 JSON 文件，直接把下面这句话发给你的 AI 助手，它会自动拉起浏览器完成 OAuth 2.1 登录并记住当前实例：
+                    </Text>
+                    <div className="rounded-control border border-hairline bg-sidebar p-3">
+                      <div className="flex items-start justify-between gap-2">
+                        <code className="break-all font-mono-code text-caption leading-relaxed text-fg">
+                          {connectPrompt}
+                        </code>
+                        <IconButton
+                          size="xs"
+                          onClick={() => void copyText("connect-prompt", connectPrompt)}
+                          title="复制绑定指令"
+                        >
+                          {copiedKey === "connect-prompt" ? (
+                            <Check className="h-3.5 w-3.5 text-success" />
+                          ) : (
+                            <Copy className="h-3.5 w-3.5" />
+                          )}
+                        </IconButton>
+                      </div>
+                    </div>
+                  </>
+                )}
+
+                <Alert tone="info">
+                  首次绑定完成后，若当前客户端（如部分版本 Cursor）未自动刷新工具列表，手动刷新/重载一次 Orbit MCP 服务即可；之后每次启动都会自动加载完整权限工具并静默续期。
+                </Alert>
+              </div>
+
+              <div className="border-t border-hairline pt-3 text-caption text-fg-muted">
+                当前身份：<strong className="text-fg">{currentUser.name}</strong>（{currentUser.role}）·
+                {currentUser.role === "ADMIN"
+                  ? " 管理员授权时可按需开启 admin 管理工具"
+                  : currentUser.role === "VIEWER"
+                  ? " 访客账号自动仅暴露 13 个只读工具"
+                  : " 成员账号全局仅限修改本人任务，安全可控"}
+              </div>
+            </Card>
           </div>
-          <div className="rounded-control border border-hairline bg-sidebar px-3 py-2 font-mono-code text-caption break-all text-fg">
-            {mintedSecret.rawToken}
-          </div>
-          <div>
-            <div className="mb-1 flex items-center justify-between text-caption text-fg-secondary">
-              <span>静态 Header 配置 JSON（适用于 CI / 无浏览器脚本）</span>
-              <button
-                type="button"
-                onClick={() => void copyText("json", patClientConfigSnippet)}
-                className="inline-flex items-center gap-1 font-medium text-accent hover:underline"
-              >
-                {copiedKey === "json" ? "已复制" : "复制 JSON"}
-              </button>
-            </div>
-            <pre className="overflow-x-auto rounded-control border border-hairline bg-sidebar p-3 font-mono-code text-caption text-fg-secondary">
-              {patClientConfigSnippet}
-            </pre>
-          </div>
-        </Card>
+        </div>
       )}
 
-      {/* Middle Split: Manual PAT Minting + Real JSON-RPC Sandbox */}
-      <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
-        {/* Left: Manual PAT Form */}
-        <Card padding="md" className="lg:col-span-5">
-          <h2 className="flex items-center gap-2 text-label font-semibold text-fg">
-            <KeyRound className="h-4 w-4 text-fg-muted" />
-            备用方式：手动签发个人 PAT
-          </h2>
-          <Text variant="caption" tone="muted" className="mt-1">
-            当前身份：<strong className="text-fg-secondary">{currentUser.name}</strong>（
-            {currentUser.role}），权限上限自动受角色约束。
-          </Text>
-
-          <form onSubmit={handleMintToken} className="mt-4 space-y-3.5 text-caption">
-            <Field label="Token 标识名称" required>
-              <Input
-                required
-                value={tokenName}
-                onChange={(e) => setTokenName(e.target.value)}
-                placeholder="例如：GitHub Actions 巡检机器人"
-              />
-            </Field>
-
-            <div className="space-y-2 rounded-card border border-hairline bg-sidebar p-3">
-              <Text variant="caption" tone="secondary" className="font-semibold">
-                权限范围（上限：{currentUser.role}）
+      {/* TAB 2: Authorized Devices & Agent Audit Log */}
+      {activeTab === "devices" && (
+        <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
+          <Card padding="md" className="lg:col-span-7">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <Text variant="label" className="font-semibold">
+                {isAdmin && tokenViewMode === "team"
+                  ? `团队已授权 AI 客户端审计 (${teamTokens.length})`
+                  : `我已授权的 AI 客户端 (${tokens.length})`}
               </Text>
-              <label className="flex items-center gap-2 text-fg">
-                <input type="checkbox" checked readOnly className="accent-accent" />
-                <span>
-                  只读查询（<code className="font-mono-code text-accent">read</code>）—
-                  查项目/看板/甘特/负载/阻塞
-                </span>
-              </label>
-              <label
-                className={cn(
-                  "flex items-center gap-2",
-                  currentUser.role === "VIEWER"
-                    ? "cursor-not-allowed text-fg-muted opacity-50"
-                    : "cursor-pointer text-fg"
-                )}
-              >
-                <input
-                  type="checkbox"
-                  disabled={currentUser.role === "VIEWER"}
-                  checked={allowWrite && currentUser.role !== "VIEWER"}
-                  onChange={(e) => setAllowWrite(e.target.checked)}
-                  className="accent-accent"
+              {isAdmin && (
+                <SegmentedControl
+                  size="xs"
+                  value={tokenViewMode}
+                  onChange={setTokenViewMode}
+                  options={[
+                    { value: "mine", label: `我的 (${tokens.length})` },
+                    {
+                      value: "team",
+                      label: `团队审计 (${teamTokens.filter((t) => t.isActive).length} 活跃)`,
+                      icon: <Users className="h-3 w-3" />,
+                    },
+                  ]}
                 />
-                <span>
-                  研发写操作（<code className="font-mono-code text-accent">write</code>）—
-                  建任务/拆子任务/改状态/记工时
-                </span>
-              </label>
-              <label
-                className={cn(
-                  "flex items-center gap-2",
-                  currentUser.role !== "ADMIN"
-                    ? "cursor-not-allowed text-fg-muted opacity-50"
-                    : "cursor-pointer text-fg"
-                )}
-              >
-                <input
-                  type="checkbox"
-                  disabled={currentUser.role !== "ADMIN"}
-                  checked={allowAdmin && currentUser.role === "ADMIN"}
-                  onChange={(e) => setAllowAdmin(e.target.checked)}
-                  className="accent-accent"
-                />
-                <span>
-                  项目管理（<code className="font-mono-code text-accent">admin</code>）—
-                  项目 / 成员 / 工作流配置
-                </span>
-              </label>
-            </div>
-
-            <div className="space-y-2.5 rounded-card border border-hairline bg-sidebar p-3">
-              <div className="flex items-center gap-1.5 text-caption font-semibold text-fg">
-                <ShieldAlert className="h-3.5 w-3.5 text-warning" />
-                细粒度安全约束
-              </div>
-              {currentUser.role === "MEMBER" ? (
-                <label className="flex cursor-not-allowed items-start gap-2 text-fg">
-                  <input
-                    type="checkbox"
-                    checked={true}
-                    disabled
-                    readOnly
-                    className="mt-0.5 accent-accent"
-                  />
-                  <span>
-                    <strong>仅限操作本人任务（全局强制）</strong>
-                    <span className="mt-0.5 block text-fg-muted">
-                      普通成员全局仅限操作指派给本人的任务（管理员豁免）
-                    </span>
-                  </span>
-                </label>
-              ) : currentUser.role === "ADMIN" ? (
-                <div className="flex items-start gap-2 rounded-control border border-hairline bg-surface px-2.5 py-2 text-fg-secondary">
-                  <ShieldCheck className="mt-0.5 h-3.5 w-3.5 shrink-0 text-accent" />
-                  <span>
-                    <strong className="text-fg">管理员豁免「仅限本人任务」限制</strong>
-                    <span className="mt-0.5 block text-fg-muted">
-                      ADMIN 令牌免受指派归属限制，可按授权范围与项目白名单操作团队任务。
-                    </span>
-                  </span>
-                </div>
-              ) : (
-                <div className="flex items-start gap-2 rounded-control border border-hairline bg-surface px-2.5 py-2 text-fg-secondary">
-                  <ShieldAlert className="mt-0.5 h-3.5 w-3.5 shrink-0 text-fg-muted" />
-                  <span>
-                    <strong className="text-fg">只读访客角色</strong>
-                    <span className="mt-0.5 block text-fg-muted">
-                      当前账号仅支持只读查询（read），不可执行任务写操作。
-                    </span>
-                  </span>
-                </div>
               )}
+            </div>
 
-              <div>
-                <Text variant="caption" tone="secondary" className="mb-1.5">
-                  限定项目白名单（不选则允许当前可见的全部项目）：
-                </Text>
-                <div className="flex flex-wrap gap-1.5">
-                  {projects.map((p) => {
-                    const checked = selectedProjects.includes(p.id);
-                    return (
-                      <button
-                        type="button"
-                        key={p.id}
-                        onClick={() =>
-                          setSelectedProjects((prev) =>
-                            checked ? prev.filter((id) => id !== p.id) : [...prev, p.id]
-                          )
-                        }
-                        className={cn(
-                          "rounded-md border px-2 py-1 text-caption font-medium transition-colors duration-[var(--duration-fast)]",
-                          checked
-                            ? "border-accent bg-accent-soft text-accent"
-                            : "border-hairline bg-surface text-fg-secondary hover:border-strong"
-                        )}
-                      >
-                        {p.key} · {p.name}
-                      </button>
-                    );
-                  })}
+            <div className="mt-3.5">
+              {loading ? (
+                <div className="flex items-center gap-2 text-caption text-fg-muted">
+                  <Spinner size="xs" />
+                  <span>加载中...</span>
                 </div>
-              </div>
-            </div>
-
-            <div className="flex items-center justify-between gap-3 pt-1">
-              <div className="flex items-center gap-2">
-                <Text as="span" variant="caption" tone="secondary">
-                  有效期
-                </Text>
-                <Select
-                  size="sm"
-                  value={expiresInDays}
-                  onChange={(e) => setExpiresInDays(e.target.value)}
-                  className="w-auto"
-                >
-                  <option value="7">7 天</option>
-                  <option value="30">30 天</option>
-                  <option value="90">90 天</option>
-                  <option value="">永不过期</option>
-                </Select>
-              </div>
-              <Button type="submit" variant="primary" size="sm" loading={creating}>
-                {creating ? "签发中..." : "生成个人 PAT"}
-              </Button>
-            </div>
-          </form>
-        </Card>
-
-        {/* Right: Built-in Real MCP JSON-RPC Sandbox */}
-        <Card padding="md" className="flex flex-col lg:col-span-7">
-          <div className="flex items-center justify-between">
-            <h2 className="flex items-center gap-2 text-label font-semibold text-fg">
-              <Terminal className="h-4 w-4 text-fg-muted" />
-              <span className="flex items-center gap-1.5">
-                在线 MCP 协议调试器
-                <Badge tone="neutral" size="xs" className="font-mono-code">
-                  /api/mcp
-                </Badge>
-              </span>
-            </h2>
-            <Text as="span" variant="mono" tone="muted">
-              JSON-RPC 2.0
-            </Text>
-          </div>
-
-          <div className="mt-3.5 space-y-2.5">
-            <div className="flex items-center gap-2">
-              <Input
-                type={showTestToken ? "text" : "password"}
-                autoComplete="off"
-                value={testToken}
-                onChange={(e) => setTestToken(e.target.value)}
-                placeholder="粘贴 OAuth / PAT Bearer Token（orb_oat_... 或 orb_pat_...）"
-                className="flex-1 font-mono-code text-caption"
-              />
-              <IconButton
-                variant="secondary"
-                size="md"
-                onClick={() => setShowTestToken((prev) => !prev)}
-                title={showTestToken ? "隐藏 Token 明文" : "显示 Token 明文"}
-                aria-label={showTestToken ? "隐藏 Token 明文" : "显示 Token 明文"}
-              >
-                {showTestToken ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
-              </IconButton>
-            </div>
-
-            <div className="flex flex-wrap gap-2">
-              <Select
-                value={testTool}
-                onChange={(e) => {
-                  const v = e.target.value;
-                  setTestTool(v);
-                  if (
-                    v === "whoami" ||
-                    v === "list_projects" ||
-                    v === "list_team_members" ||
-                    v === "tools/list" ||
-                    v === "get_my_tasks" ||
-                    v === "list_blockers"
-                  ) {
-                    setTestArgsJson("{}");
-                  } else if (
-                    v === "get_project_overview" ||
-                    v === "get_gantt_schedule" ||
-                    v === "get_git_integration"
-                  ) {
-                    setTestArgsJson(
-                      JSON.stringify({ project: projects[0]?.key ?? "CORE" }, null, 2)
-                    );
-                  } else if (v === "get_time_report") {
-                    setTestArgsJson(
-                      JSON.stringify({ project: projects[0]?.key ?? "CORE" }, null, 2)
-                    );
-                  } else if (v === "transition_task_status") {
-                    setTestArgsJson(
-                      JSON.stringify({ task: "CORE-5", statusName: "已完成" }, null, 2)
-                    );
-                  } else if (v === "log_time") {
-                    setTestArgsJson(
-                      JSON.stringify({ task: "CORE-8", hours: 2, note: "Agent 协助排查日志" }, null, 2)
-                    );
-                  } else if (v === "create_team_member") {
-                    setTestArgsJson(
-                      JSON.stringify(
-                        {
-                          email: "dev@company.com",
-                          name: "新研发成员",
-                          title: "后端工程师",
-                          role: "MEMBER",
-                          password: "ChangeMe!2026",
-                          dailyCapacityHours: 8,
-                        },
-                        null,
-                        2
-                      )
-                    );
-                  } else if (v === "create_workflow_status") {
-                    setTestArgsJson(
-                      JSON.stringify(
-                        {
-                          project: projects[0]?.key ?? "CORE",
-                          name: "灰度验证",
-                          category: "REVIEW",
-                          color: "#2563eb",
-                        },
-                        null,
-                        2
-                      )
-                    );
-                  }
-                }}
-                className="flex-1 font-mono-code text-caption"
-              >
-                <option value="tools/list">tools/list（查看该 Token 实际可见工具列表）</option>
-                <option value="whoami">whoami（查看身份与权限约束）</option>
-                <option value="list_projects">list_projects（查可见项目与进度）</option>
-                <option value="list_team_members">list_team_members（查团队成员与产能）</option>
-                <option value="get_project_overview">get_project_overview（查项目大盘）</option>
-                <option value="get_my_tasks">get_my_tasks（查指派给我的任务）</option>
-                <option value="list_blockers">list_blockers（查全部阻塞与超期）</option>
-                <option value="get_gantt_schedule">get_gantt_schedule（查甘特排期与依赖）</option>
-                <option value="get_time_report">get_time_report（查工时复盘分析）</option>
-                <option value="get_git_integration">get_git_integration（查 Git 联动规则与记录）</option>
-                <option value="transition_task_status">transition_task_status（写测试：推进状态）</option>
-                <option value="log_time">log_time（写测试：记录耗时）</option>
-                <option value="create_team_member">create_team_member（管理员：创建团队成员）</option>
-                <option value="create_workflow_status">create_workflow_status（管理员：新增工作流状态列）</option>
-              </Select>
-
-              <Button
-                variant="primary"
-                size="md"
-                loading={testRunning}
-                onClick={runSandboxCall}
-              >
-                {!testRunning && <Play className="h-3.5 w-3.5" />}
-                <span>{testRunning ? "执行中..." : "发起调用"}</span>
-              </Button>
-            </div>
-
-            {testTool !== "tools/list" && (
-              <Textarea
-                rows={3}
-                value={testArgsJson}
-                onChange={(e) => setTestArgsJson(e.target.value)}
-                className="font-mono-code text-caption"
-              />
-            )}
-
-            <pre className="min-h-56 max-h-96 overflow-y-auto whitespace-pre-wrap break-words rounded-control border border-hairline bg-sidebar p-3 font-mono-code text-caption leading-relaxed text-fg-secondary">
-              {testOutput || "// 点击「发起调用」可实时验证 Token 权限边界与返回结构"}
-            </pre>
-          </div>
-        </Card>
-      </div>
-
-      {/* Bottom Split: My Tokens / Admin Team Audit + Recent Agent Audit Log */}
-      <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
-        <Card padding="md" className="lg:col-span-7">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <Text variant="label" className="font-semibold">
-              {isAdmin && tokenViewMode === "team"
-                ? `团队全员 MCP 令牌审计 (${teamTokens.length})`
-                : `已授权的 MCP 令牌 (${tokens.length})`}
-            </Text>
-            {isAdmin && (
-              <SegmentedControl
-                size="xs"
-                value={tokenViewMode}
-                onChange={setTokenViewMode}
-                options={[
-                  { value: "mine", label: `我的 (${tokens.length})` },
-                  {
-                    value: "team",
-                    label: `团队审计 (${teamTokens.filter((t) => t.isActive).length} 活跃)`,
-                    icon: <Users className="h-3 w-3" />,
-                  },
-                ]}
-              />
-            )}
-          </div>
-
-          <div className="mt-3.5">
-            {loading ? (
-              <div className="flex items-center gap-2 text-caption text-fg-muted">
-                <Spinner size="xs" />
-                <span>加载中...</span>
-              </div>
-            ) : visibleTokens.length === 0 ? (
-              <EmptyState
-                title="暂无已授权的 Agent 或令牌"
-                description="通过 OAuth 弹窗登录、设备码授权或手动签发后都会展示在此并支持随时吊销。"
-                className="border-dashed border-strong"
-              />
-            ) : (
-              <Card elevation="flat" className="divide-y divide-hairline overflow-hidden bg-sidebar">
-                {visibleTokens.map((t) => {
-                  const src = SOURCE_BADGE[t.source ?? "PAT"] ?? SOURCE_BADGE.PAT;
-                  return (
+              ) : visibleTokens.length === 0 ? (
+                <EmptyState
+                  title="暂无已授权的 AI 客户端"
+                  description="安装官方插件并完成 OAuth 2.1 浏览器登录后，所有活跃会话都会集中显示在此，支持随时一键吊销。"
+                  className="border-dashed border-strong"
+                />
+              ) : (
+                <Card elevation="flat" className="divide-y divide-hairline overflow-hidden bg-sidebar">
+                  {visibleTokens.map((t) => (
                     <div
                       key={t.id}
                       className={cn(
@@ -998,10 +771,10 @@ export function McpCenterView({
                           <Text as="span" variant="label" className="font-semibold">
                             {t.name}
                           </Text>
-                          <Badge tone={src.tone} size="xs">
-                            {src.label}
+                          <Badge tone="accent" size="xs">
+                            OAuth 2.1
                           </Badge>
-                          <code className="font-mono-code rounded bg-surface px-1.5 py-0.5 text-caption text-fg-secondary">
+                          <code className="rounded bg-surface px-1.5 py-0.5 font-mono-code text-caption text-fg-secondary">
                             {t.tokenPrefix}••••
                           </code>
                           {!t.isActive && (
@@ -1046,42 +819,122 @@ export function McpCenterView({
                         </Button>
                       )}
                     </div>
-                  );
-                })}
-              </Card>
-            )}
-          </div>
-        </Card>
+                  ))}
+                </Card>
+              )}
+            </div>
+          </Card>
 
-        <Card padding="md" className="lg:col-span-5">
-          <Text variant="label" className="font-semibold">
-            近期 Agent 操作审计
-          </Text>
-          <Card elevation="flat" className="mt-3.5 divide-y divide-hairline overflow-hidden bg-sidebar">
-            {agentLogs.map((l) => (
-              <div key={l.id} className="p-3 text-caption">
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <Avatar
-                    name={l.actorUser?.name ?? "Agent"}
-                    color={l.actorUser?.avatarColor ?? "#52525b"}
-                    size="xs"
-                  />
-                  <Text as="span" variant="caption" className="font-medium">
-                    {l.actorUser?.name}
+          <Card padding="md" className="lg:col-span-5">
+            <Text variant="label" className="font-semibold">
+              近期 Agent 操作审计
+            </Text>
+            <Card elevation="flat" className="mt-3.5 divide-y divide-hairline overflow-hidden bg-sidebar">
+              {agentLogs.map((l) => (
+                <div key={l.id} className="p-3 text-caption">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <Avatar
+                      name={l.actorUser?.name ?? "Agent"}
+                      color={l.actorUser?.avatarColor ?? "#52525b"}
+                      size="xs"
+                    />
+                    <Text as="span" variant="caption" className="font-medium">
+                      {l.actorUser?.name}
+                    </Text>
+                    <AgentBadge tokenName={l.mcpTokenName} />
+                  </div>
+                  <Text variant="caption" tone="secondary" className="mt-1 leading-relaxed">
+                    {l.summary}
                   </Text>
-                  <AgentBadge tokenName={l.mcpTokenName} />
                 </div>
-                <Text variant="caption" tone="secondary" className="mt-1 leading-relaxed">
-                  {l.summary}
+              ))}
+              {agentLogs.length === 0 && (
+                <div className="p-6 text-center text-caption text-fg-muted">暂无 Agent 写入日志</div>
+              )}
+            </Card>
+          </Card>
+        </div>
+      )}
+
+      {/* TAB 3: Direct Remote OAuth & 1-Click Connectivity Self-Check */}
+      {activeTab === "diagnostics" && (
+        <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
+          {/* Left: 1-Click Self Check */}
+          <Card padding="md" className="space-y-4 lg:col-span-7">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h2 className="text-label font-semibold text-fg">OAuth 2.1 与 MCP 连通性自检</h2>
+                <Text variant="caption" tone="muted" className="mt-0.5">
+                  一键验证远程发现端点、HTTPS 配置与 401 授权质询头是否就绪
                 </Text>
               </div>
-            ))}
-            {agentLogs.length === 0 && (
-              <div className="p-6 text-center text-caption text-fg-muted">暂无 Agent 写入日志</div>
-            )}
+              <Button variant="secondary" size="sm" loading={checking} onClick={() => void runSelfCheck()}>
+                {!checking && <RefreshCw className="h-3.5 w-3.5" />}
+                <span>{checking ? "检测中..." : "重新检测"}</span>
+              </Button>
+            </div>
+
+            <div className="divide-y divide-hairline overflow-hidden rounded-card border border-hairline bg-sidebar">
+              {checks.length === 0 && checking ? (
+                <div className="flex items-center gap-2 p-4 text-caption text-fg-muted">
+                  <Spinner size="xs" />
+                  <span>正在探测当前实例的 MCP 与 OAuth 发现端点...</span>
+                </div>
+              ) : (
+                checks.map((c) => (
+                  <div key={c.id} className="flex items-start gap-2.5 px-3.5 py-3">
+                    {c.status === "pass" ? (
+                      <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-success" />
+                    ) : c.status === "warn" ? (
+                      <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-warning" />
+                    ) : (
+                      <XCircle className="mt-0.5 h-4 w-4 shrink-0 text-danger" />
+                    )}
+                    <div className="min-w-0">
+                      <div className="text-caption font-semibold text-fg">{c.label}</div>
+                      <Text variant="micro" tone="secondary" className="mt-0.5 leading-relaxed">
+                        {c.detail}
+                      </Text>
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
           </Card>
-        </Card>
-      </div>
+
+          {/* Right: Project-Level .mcp.json Direct OAuth 2.1 Snippet */}
+          <Card padding="md" className="flex flex-col justify-between space-y-4 lg:col-span-5">
+            <div className="space-y-3">
+              <div>
+                <h2 className="text-label font-semibold text-fg">团队仓库共享 `.mcp.json`（原生直连）</h2>
+                <Text variant="caption" tone="secondary" className="mt-1 leading-relaxed">
+                  如果不使用官方插件，也可以直接将以下极简配置提交到业务代码仓根目录，支持远程 Streamable HTTP OAuth 2.1 的客户端会自动拉起浏览器授权：
+                </Text>
+              </div>
+
+              <div>
+                <div className="mb-1.5 flex items-center justify-between text-caption text-fg-muted">
+                  <code className="font-mono-code text-accent">{mcpEndpoint}</code>
+                  <button
+                    type="button"
+                    onClick={() => void copyText("repo-mcp-json", sharedRepoMcpJson)}
+                    className="inline-flex items-center gap-1 font-medium text-accent hover:underline"
+                  >
+                    {copiedKey === "repo-mcp-json" ? "已复制" : "复制 JSON"}
+                  </button>
+                </div>
+                <pre className="overflow-x-auto rounded-control border border-hairline bg-sidebar p-3 font-mono-code text-caption text-fg">
+                  {sharedRepoMcpJson}
+                </pre>
+              </div>
+            </div>
+
+            <div className="border-t border-hairline pt-3 text-micro text-fg-muted">
+              发现端点：<code className="font-mono-code text-fg">/.well-known/oauth-protected-resource/api/mcp</code>
+            </div>
+          </Card>
+        </div>
+      )}
 
       {/* Revoke Token Confirmation Dialog */}
       <ConfirmDialog
@@ -1089,8 +942,8 @@ export function McpCenterView({
         onClose={() => setRevokeTarget(null)}
         onConfirm={confirmRevoke}
         loading={revoking}
-        title={`确认吊销令牌「${revokeTarget?.name ?? ""}」`}
-        description="吊销后对应 Agent 的访问令牌、刷新令牌及已建立的 SSE 推送连接都将立即失效。"
+        title={`确认吊销客户端授权「${revokeTarget?.name ?? ""}」`}
+        description="吊销后对应客户端的访问令牌、刷新令牌及已建立的 SSE 推送连接都将立即失效。"
         confirmLabel="确认立即吊销"
         variant="danger"
       />

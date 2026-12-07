@@ -85,7 +85,7 @@ function buildUnauthorizedResponse(
   allowOrigin: string | null
 ): Response {
   const origin = getPublicOrigin(request);
-  const resourceMetadataUrl = `${origin}/.well-known/oauth-protected-resource`;
+  const resourceMetadataUrl = `${origin}/.well-known/oauth-protected-resource/api/mcp`;
   return NextResponse.json(
     {
       jsonrpc: "2.0",
@@ -151,7 +151,7 @@ export async function POST(request: Request) {
   if (!authHeader.toLowerCase().startsWith("bearer ")) {
     return buildUnauthorizedResponse(
       request,
-      "Authorization required. 请通过 OAuth 2.1 弹窗登录授权、设备码授权，或在 Orbit「开放 MCP 中心」签发个人 Token。",
+      "Authorization required. 请通过 Orbit 官方插件或标准 OAuth 2.1 浏览器登录授权接入。",
       allowOrigin
     );
   }

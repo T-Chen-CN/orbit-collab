@@ -26,7 +26,6 @@ model User {
   timeLogs       TimeLog[]
   mcpTokens      McpToken[]
   oauthAuthCodes    OAuthAuthCode[]
-  oauthDevices      OAuthDeviceCode[]
   activities        ActivityLog[]
   githubConnections GitHubConnection[] @relation("GitHubConnectedBy")
   taskGitLinks      TaskGitLink[]      @relation("TaskGitLinkedBy")
@@ -36,7 +35,7 @@ model McpToken {
   id                    String    @id @default(cuid())
   userId                String
   name                  String
-  source                String    @default("PAT") // PAT | OAUTH | DEVICE
+  source                String    @default("OAUTH") // OAUTH
   oauthClientId         String?
   tokenPrefix           String
   tokenHash             String    @unique
@@ -95,26 +94,6 @@ model OAuthAuthCode {
   createdAt             DateTime  @default(now())
 
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
-
-  @@index([userId])
-  @@index([expiresAt])
-}
-
-model OAuthDeviceCode {
-  id                    String    @id @default(cuid())
-  deviceCodeHash        String    @unique
-  userCode              String    @unique
-  clientName            String    @default("AI Agent")
-  status                String    @default("PENDING") // PENDING | APPROVED | DENIED | CONSUMED
-  userId                String?
-  scopesJson            String    @default("[\"read\",\"write\"]")
-  onlyAssignedToSelf    Boolean   @default(false)
-  allowedProjectIdsJson String?
-  lastPolledAt          DateTime?
-  expiresAt             DateTime
-  createdAt             DateTime  @default(now())
-
-  user User? @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@index([userId])
   @@index([expiresAt])

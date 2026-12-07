@@ -92,6 +92,12 @@ jobs:
       - name: Production Next.js build
         run: pnpm build
 
+      - name: Build & verify multi-harness official plugins
+        run: |
+          pnpm plugin:build
+          node --check packages/orbit-mcp/dist/orbit-mcp.mjs
+          node packages/orbit-mcp/dist/orbit-mcp.mjs --version
+
       - name: Validate deployment scripts & Docker Compose config
         env:
           ORBIT_DOMAIN: orbit.example.com

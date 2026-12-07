@@ -8,7 +8,6 @@ function AuthorizeContent() {
   const sp = useSearchParams();
   return (
     <OAuthConsentCard
-      mode="pkce"
       pkceParams={{
         clientId: sp.get("client_id") ?? "",
         redirectUri: sp.get("redirect_uri") ?? "",

@@ -1,14 +1,14 @@
 # Orbit（星轨协作）
 
-面向中小研发团队的 **AI 原生研发项目协作平台**，集成 WBS 层级规划、看板、支持 FS 依赖级联顺延与撤销的甘特图、成员×日期工时负载热力图、工时复盘报表、Git Webhook 代码联动，以及原生 **MCP（Model Context Protocol）OAuth 2.1 / Device Flow / PAT 远程服务**。
+面向中小研发团队的 **AI 原生研发项目协作平台**，集成 WBS 层级规划、看板、支持 FS 依赖级联顺延与撤销的甘特图、成员×日期工时负载热力图、工时复盘报表、Git Webhook 代码联动，以及 **跨桌面端官方 Agent 插件（OAuth 2.1 + PKCE）**。
 
 ## 核心能力
 
 - **多视图项目协同**：项目概览、WBS 里程碑/模块/子任务层级树、拖拽排序看板（规范分数索引）、双模式可折叠甘特排期图（支持「按模块/WBS」与「按人员」自由切换、模块/父任务/人员折叠、子任务父级双引导、跨人员拖拽改派、$O(V+E)$ Kahn 拓扑排序自动级联顺延 + 一键撤销）、阻塞风险雷达与全局命令面板（`Cmd/Ctrl + K`）。
 - **工时产能与复盘报表**：成员×日期工时负载热力图（支持拖拽调配负责人与排期、自动高亮超载日，并与「按人员甘特排期」双向定位打通）；支持按日期区间筛选与防公式注入的安全 CSV 导出。
-- **远程 MCP Server（AI Agent 原生协作，33 个分层工具）**：
-  - 内置 Streamable HTTP MCP 服务端（`/api/mcp`），支持 **OAuth 2.1 + PKCE（S256）+ 原子轮换 Refresh Token**、**RFC 8628 Device Flow** 与 **个人访问令牌（PAT）**。
-  - 按 `read`（13 工具：大盘、甘特、负载、阻塞、工时复盘、项目全量/未归属 Git 动作查询等）/ `write`（+11 工具：任务增删改拆、排期撤销、依赖建边、录工时、任务与 Git 动作显式关联/解绑等）/ `admin`（+9 工具：项目/里程碑/模块、成员账号与角色管理、自定义工作流状态列、Webhook 采集开关等）动态暴露工具；同时保留密码重置、Token 签发与明文密钥读取仅限网页端人工操作的安全红线。
+- **跨桌面端官方 AI 插件与远程 MCP Server（33 个带标准 Annotations 的分层工具 + 3 个工作流 Prompts）**：
+  - 提供独立公开官方插件仓库（`T-Chen-CN/orbit-plugins`）与 Claude Desktop `.mcpb` 安装包，内置免 npm 单文件零依赖 OAuth 2.1 连接器（`packages/orbit-mcp`），原生覆盖 **Claude Code、Antigravity、Cursor、VS Code、Claude Desktop、Gemini CLI 与 Codex**；安装后在对话里发送服务器地址、浏览器点击一次「同意授权」即永久生效并自动静默续期。
+  - 服务端内置 Streamable HTTP MCP（`/api/mcp`）与标准 **OAuth 2.1 + PKCE（S256）+ 原子轮换 Refresh Token**；按 `read`（13 只读工具，全部标注 `readOnlyHint: true` 免审批打扰）/ `write`（+11 工具）/ `admin`（+9 工具）动态暴露，同时保留高危账号/令牌吊销仅限网页端人工操作的安全红线。
 - **GitHub 一键代码仓与全量 Git 动作追踪**：支持 GitHub OAuth Device Flow 一键设备码授权（无需回调域名与 Client Secret，Access Token AES-256-GCM 加密存库）、项目多仓库勾选绑定、Webhook 全量实时采集与主动同步（覆盖 Commit / PR / Branch / Tag / Release / Merge / Revert 等所有 Git 动作，绝不截断、不依赖正则猜测且不自动修改任务状态）；未归属任何任务的 Git 动作显性高亮标出，支持在网页端与 MCP 中单任务多次累加关联、多对多归属与一键解绑。
 - **实时同步与生产级安全**：基于 SSE 的多标签页实时推送（按角色/项目/用户隔离并支持吊销即时断流）、`tokenVersion` 强制会话失效、账号软停用、有界滑动窗口限流与单机 Docker Compose 自动 HTTPS 部署。
 

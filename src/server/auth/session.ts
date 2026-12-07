@@ -40,14 +40,6 @@ export function hashMcpToken(rawToken: string): string {
   return crypto.createHash("sha256").update(rawToken).digest("hex");
 }
 
-export function generateRawMcpToken(): { rawToken: string; prefix: string; hash: string } {
-  const random = crypto.randomBytes(24).toString("hex");
-  const rawToken = `orb_pat_${random}`;
-  const prefix = rawToken.slice(0, 16);
-  const hash = hashMcpToken(rawToken);
-  return { rawToken, prefix, hash };
-}
-
 export async function createSessionToken(
   userId: string,
   tokenVersion: number,

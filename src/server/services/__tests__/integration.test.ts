@@ -58,21 +58,18 @@ import {
   updateProjectGitConfig,
 } from "@/server/services/git-webhook.service";
 import {
-  createMcpToken,
   listTeamMcpTokens,
   revokeMcpToken,
 } from "@/server/services/mcp-token.service";
 import {
   approveAuthorizationCode,
   computePkceS256Challenge,
-  createDeviceAuthorization,
-  decideDeviceAuthorization,
   exchangeAuthorizationCode,
   OAuthProtocolError,
-  pollDeviceToken,
   refreshOAuthToken,
   registerOAuthClient,
   validateAuthorizationRequest,
+  validateResourceIndicator,
 } from "@/server/services/oauth.service";
 import {
   createModule,
@@ -153,13 +150,53 @@ async function resetTestDatabase() {
       "WorkflowStatus",
       "Project",
       "OAuthAuthCode",
-      "OAuthDeviceCode",
       "OAuthClient",
       "OAuthRefreshTokenHistory",
       "McpToken",
       "User"
     RESTART IDENTITY CASCADE;
   `);
+}
+
+async function issueTestOAuthToken(
+  actor: ActorContext,
+  opts: {
+    name: string;
+    scopes: string[];
+    onlyAssignedToSelf?: boolean;
+    allowedProjectIds?: string[] | null;
+  }
+) {
+  const redirectUri = "http://127.0.0.1:45679/callback";
+  const client = await registerOAuthClient({
+    client_name: opts.name,
+    redirect_uris: [redirectUri],
+  });
+  const verifier = `orbit_test_pkce_verifier_${Math.random().toString(36).slice(2)}_${"a".repeat(24)}`;
+  const challenge = computePkceS256Challenge(verifier);
+  const { redirectUrl } = await approveAuthorizationCode(actor, {
+    clientId: client.client_id,
+    redirectUri,
+    codeChallenge: challenge,
+    codeChallengeMethod: "S256",
+    scopes: opts.scopes,
+    onlyAssignedToSelf: opts.onlyAssignedToSelf,
+    allowedProjectIds: opts.allowedProjectIds ?? null,
+  });
+  const code = new URL(redirectUrl).searchParams.get("code")!;
+  const issued = await exchangeAuthorizationCode({
+    code,
+    codeVerifier: verifier,
+    clientId: client.client_id,
+    redirectUri,
+  });
+  const resolved = await resolveActorFromBearerToken(issued.access_token);
+  return {
+    id: resolved.tokenId!,
+    rawToken: issued.access_token,
+    refreshToken: issued.refresh_token,
+    clientId: client.client_id,
+  };
 }
 
 async function seedBaseUsers() {
@@ -269,17 +306,17 @@ describe("PostgreSQL Integration: Auth, Password Lifecycle & Soft-Disable", () =
     const reset = await adminResetUserPassword(adminActor, memberA.id, "ResetStrong!2026");
     expect(reset.tokenVersion).toBe(2);
 
-    // Issue an MCP token for memberA and confirm it resolves
-    const pat = await createMcpToken(memberAActor, {
+    // Issue an OAuth 2.1 MCP token for memberA and confirm it resolves
+    const oauthTok = await issueTestOAuthToken(memberAActor, {
       name: "Alice Cursor",
       scopes: ["read", "write"],
     });
-    const resolvedAgent = await resolveActorFromBearerToken(pat.rawToken);
+    const resolvedAgent = await resolveActorFromBearerToken(oauthTok.rawToken);
     expect(resolvedAgent.userId).toBe(memberA.id);
 
     // Admin team token audit sees memberA's token; MEMBER cannot audit team tokens
     const teamTokens = await listTeamMcpTokens(adminActor);
-    expect(teamTokens.some((t) => t.id === pat.id && t.owner.email === memberA.email)).toBe(true);
+    expect(teamTokens.some((t) => t.id === oauthTok.id && t.owner.email === memberA.email)).toBe(true);
     await expect(listTeamMcpTokens(memberAActor)).rejects.toThrow(PermissionError);
 
     // Create a project & task assigned to memberA so memberA has history
@@ -303,7 +340,7 @@ describe("PostgreSQL Integration: Auth, Password Lifecycle & Soft-Disable", () =
     // Soft-disable revokes all MCP tokens, increments tokenVersion, and blocks task assignment
     const disabledUser = await updateTeamUser(adminActor, memberA.id, { disabled: true });
     expect(disabledUser.isDisabled).toBe(true);
-    await expect(resolveActorFromBearerToken(pat.rawToken)).rejects.toThrow(PermissionError);
+    await expect(resolveActorFromBearerToken(oauthTok.rawToken)).rejects.toThrow(PermissionError);
     await expect(
       createTask(adminActor, {
         projectIdOrKey: proj.id,
@@ -398,14 +435,14 @@ describe("PostgreSQL Integration: Tasks, Mandatory estimatedHours, DAG & RBAC", 
     const reloadedSubs = await prisma.task.findMany({ where: { parentId: parent.id } });
     expect(reloadedSubs.every((s) => s.moduleId === mod2.id)).toBe(true);
 
-    // Restricted onlyAssignedToSelf + allowedProjectIds MCP token
-    const restrictedPat = await createMcpToken(memberAActor, {
+    // Restricted onlyAssignedToSelf + allowedProjectIds OAuth MCP token
+    const restrictedOAuth = await issueTestOAuthToken(memberAActor, {
       name: "Alice Restricted",
       scopes: ["read", "write"],
       onlyAssignedToSelf: true,
       allowedProjectIds: [projA.id],
     });
-    const restrictedAgent = await resolveActorFromBearerToken(restrictedPat.rawToken);
+    const restrictedAgent = await resolveActorFromBearerToken(restrictedOAuth.rawToken);
 
     // Policy 2A: Even as HUMAN MEMBER, cannot edit/delete tasks assigned to another member or unassigned
     const bobTask = await createTask(adminActor, {
@@ -498,7 +535,7 @@ describe("PostgreSQL Integration: Tasks, Mandatory estimatedHours, DAG & RBAC", 
   });
 });
 
-describe("PostgreSQL Integration: OAuth 2.1, Atomic Refresh Rotation & Device Flow", () => {
+describe("PostgreSQL Integration: OAuth 2.1, Atomic Refresh Rotation & Resource Indicators", () => {
   it("enforces strict redirect_uri/client_id binding, PKCE, code replay revocation & refresh rotation", async () => {
     const { memberAActor } = await seedBaseUsers();
 
@@ -584,38 +621,36 @@ describe("PostgreSQL Integration: OAuth 2.1, Atomic Refresh Rotation & Device Fl
     await expect(resolveActorFromBearerToken(rotated.access_token)).rejects.toThrow(PermissionError);
   });
 
-  it("supports Device Flow with 8-char code, slow_down throttling, approval & revocation", async () => {
+  it("validates RFC 8707 resource indicators and immediately invalidates revoked OAuth tokens", async () => {
     const { memberAActor } = await seedBaseUsers();
 
-    const dev = await createDeviceAuthorization("https://orbit.example.com", {
-      clientName: "CLI Agent",
-      scope: "read write",
-    });
-    expect(dev.user_code).toMatch(/^ORBT-[A-Z0-9]{4}-[A-Z0-9]{4}$/);
+    // Valid resource indicators (origin or /api/mcp) pass; mismatched hosts/paths reject
+    expect(() =>
+      validateResourceIndicator("https://orbit.example.com/api/mcp", "https://orbit.example.com")
+    ).not.toThrow();
+    expect(() =>
+      validateResourceIndicator("https://orbit.example.com/", "https://orbit.example.com")
+    ).not.toThrow();
+    expect(() =>
+      validateResourceIndicator("https://evil.example.net/api/mcp", "https://orbit.example.com")
+    ).toThrow(OAuthProtocolError);
+    expect(() =>
+      validateResourceIndicator("https://orbit.example.com/other", "https://orbit.example.com")
+    ).toThrow(OAuthProtocolError);
 
-    // First poll returns authorization_pending; immediate second poll triggers slow_down
-    await expect(pollDeviceToken(dev.device_code)).rejects.toMatchObject({
-      oauthError: "authorization_pending",
-    });
-    await expect(pollDeviceToken(dev.device_code)).rejects.toMatchObject({
-      oauthError: "slow_down",
-    });
-
-    // Human approves device code
-    const decision = await decideDeviceAuthorization(memberAActor, {
-      userCode: dev.user_code,
-      approve: true,
+    const issued = await issueTestOAuthToken(memberAActor, {
+      name: "Revoke Test Agent",
       scopes: ["read", "write"],
     });
-    expect(decision.status).toBe("APPROVED");
-
-    const issued = await pollDeviceToken(dev.device_code);
-    const agent = await resolveActorFromBearerToken(issued.access_token);
+    const agent = await resolveActorFromBearerToken(issued.rawToken);
     expect(agent.userId).toBe(memberAActor.userId);
 
-    // Revoking token immediately invalidates Bearer auth
+    // Revoking token immediately invalidates Bearer auth & refresh token
     await revokeMcpToken(memberAActor, agent.tokenId!);
-    await expect(resolveActorFromBearerToken(issued.access_token)).rejects.toThrow(PermissionError);
+    await expect(resolveActorFromBearerToken(issued.rawToken)).rejects.toThrow(PermissionError);
+    await expect(refreshOAuthToken(issued.refreshToken, issued.clientId)).rejects.toThrow(
+      OAuthProtocolError
+    );
   });
 });
 
@@ -858,11 +893,11 @@ describe("PostgreSQL Integration: MCP Server Protocol & Role-Scoped Tools", () =
     const proj = await createProject(adminActor, { key: "MCP", name: "MCP 协议测试" });
 
     // 1. VIEWER MCP session only exposes read tools
-    const viewerPat = await createMcpToken(viewerActor, {
+    const viewerOAuth = await issueTestOAuthToken(viewerActor, {
       name: "Viewer MCP",
       scopes: ["read", "write"],
     });
-    const viewerAgent = await resolveActorFromBearerToken(viewerPat.rawToken);
+    const viewerAgent = await resolveActorFromBearerToken(viewerOAuth.rawToken);
     const [viewerClientTransport, viewerServerTransport] = InMemoryTransport.createLinkedPair();
     const viewerServer = createOrbitMcpServer(viewerAgent);
     const viewerClient = new Client({ name: "test-viewer-client", version: "1.0.0" });
@@ -873,6 +908,14 @@ describe("PostgreSQL Integration: MCP Server Protocol & Role-Scoped Tools", () =
     const viewerTools = await viewerClient.listTools();
     const viewerToolNames = viewerTools.tools.map((t) => t.name);
     expect(viewerToolNames).toHaveLength(13);
+    expect(viewerTools.tools.every((t) => t.annotations?.readOnlyHint === true)).toBe(true);
+    expect(viewerTools.tools.every((t) => t.annotations?.destructiveHint === false)).toBe(true);
+    const viewerPrompts = await viewerClient.listPrompts();
+    expect(viewerPrompts.prompts.map((p) => p.name)).toEqual([
+      "daily_standup",
+      "attribute_git_events",
+      "sprint_health_check",
+    ]);
     expect(viewerToolNames).toContain("list_projects");
     expect(viewerToolNames).toContain("get_time_report");
     expect(viewerToolNames).toContain("get_git_integration");
@@ -886,11 +929,11 @@ describe("PostgreSQL Integration: MCP Server Protocol & Role-Scoped Tools", () =
 
     // 2. MEMBER MCP session exposes 24 tools (read + write), including explicit Git event link/unlink tools
     const mod1 = await createModule(adminActor, proj.id, { name: "MCP 模块" });
-    const memberPat = await createMcpToken(memberAActor, {
+    const memberOAuth = await issueTestOAuthToken(memberAActor, {
       name: "Member MCP",
       scopes: ["read", "write", "admin"], // clamped to MEMBER ceiling ["read", "write"]
     });
-    const memberAgent = await resolveActorFromBearerToken(memberPat.rawToken);
+    const memberAgent = await resolveActorFromBearerToken(memberOAuth.rawToken);
     const [memberClientTransport, memberServerTransport] = InMemoryTransport.createLinkedPair();
     const memberServer = createOrbitMcpServer(memberAgent, { origin: "https://orbit.test" });
     const memberClient = new Client({ name: "test-member-client", version: "1.0.0" });
@@ -1021,11 +1064,11 @@ describe("PostgreSQL Integration: MCP Server Protocol & Role-Scoped Tools", () =
     await memberServer.close();
 
     // 3. ADMIN MCP session exposes all 33 tools: member management, workflow CRUD, masked Git config
-    const adminPat = await createMcpToken(adminActor, {
+    const adminOAuth = await issueTestOAuthToken(adminActor, {
       name: "Admin MCP",
       scopes: ["read", "write", "admin"],
     });
-    const adminAgent = await resolveActorFromBearerToken(adminPat.rawToken);
+    const adminAgent = await resolveActorFromBearerToken(adminOAuth.rawToken);
     const [adminClientTransport, adminServerTransport] = InMemoryTransport.createLinkedPair();
     const adminServer = createOrbitMcpServer(adminAgent, { origin: "https://orbit.test" });
     const adminClient = new Client({ name: "test-admin-client", version: "1.0.0" });
@@ -1036,6 +1079,11 @@ describe("PostgreSQL Integration: MCP Server Protocol & Role-Scoped Tools", () =
 
     const adminTools = await adminClient.listTools();
     expect(adminTools.tools).toHaveLength(33);
+    const destructiveNames = adminTools.tools
+      .filter((t) => t.annotations?.destructiveHint === true)
+      .map((t) => t.name)
+      .sort();
+    expect(destructiveNames).toEqual(["delete_task", "delete_workflow_status", "update_team_member"]);
 
     // Create & soft-disable a team member via MCP
     const createUserCall = await adminClient.callTool({

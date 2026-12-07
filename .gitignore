@@ -19,3 +19,5 @@ backups/
 tsconfig.tsbuildinfo
 .eslintcache
 *.log
+packages/*/dist/
+plugins/dist/

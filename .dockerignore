@@ -18,3 +18,5 @@ backups/
 *.sql.gz
 *.log
 coverage
+packages/
+plugins/

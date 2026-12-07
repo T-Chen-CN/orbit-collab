@@ -1,5 +1,4 @@
 import { assertScope, normalizeTokenScopes } from "@/server/auth/permissions";
-import { generateRawMcpToken } from "@/server/auth/session";
 import { ActorContext, AppError, PermissionError, UserRole } from "@/server/auth/types";
 import { prisma } from "@/server/prisma";
 import { safeJsonParse } from "@/shared/utils";
@@ -92,81 +91,6 @@ export async function listTeamMcpTokens(actor: ActorContext) {
       isDisabled: Boolean(t.user.disabledAt),
     },
   }));
-}
-
-export async function createMcpToken(
-  actor: ActorContext,
-  input: {
-    name: string;
-    scopes: string[];
-    onlyAssignedToSelf?: boolean;
-    allowedProjectIds?: string[] | null;
-    expiresInDays?: number | null;
-  }
-) {
-  if (actor.actorType === "AGENT") {
-    throw new PermissionError("禁止由 Agent 自行签发新的 MCP Token。", 403);
-  }
-
-  const name = input.name.trim();
-  if (!name) throw new AppError("Token 名称不能为空。", 400);
-
-  const activeCount = await prisma.mcpToken.count({
-    where: { userId: actor.userId, revokedAt: null },
-  });
-  if (activeCount >= 50) {
-    throw new AppError("每个账号最多同时持有 50 个活跃 MCP Token，请先吊销不再使用的旧令牌。", 400, "TOKEN_LIMIT_REACHED");
-  }
-
-  // Strictly clamp scopes to the user's role ceiling
-  const scopes = normalizeTokenScopes(actor.role, input.scopes);
-  const allowedIds =
-    input.allowedProjectIds && input.allowedProjectIds.length > 0
-      ? Array.from(new Set(input.allowedProjectIds)).slice(0, 100)
-      : null;
-
-  const expiresAt =
-    input.expiresInDays && input.expiresInDays > 0
-      ? new Date(Date.now() + input.expiresInDays * 24 * 60 * 60 * 1000)
-      : null;
-
-  const effectiveOnlyAssignedToSelf = actor.role !== "ADMIN";
-  const { rawToken, prefix, hash } = generateRawMcpToken();
-
-  const record = await prisma.mcpToken.create({
-    data: {
-      userId: actor.userId,
-      name,
-      tokenPrefix: prefix,
-      tokenHash: hash,
-      scopesJson: JSON.stringify(scopes),
-      onlyAssignedToSelf: effectiveOnlyAssignedToSelf,
-      allowedProjectIdsJson: allowedIds ? JSON.stringify(allowedIds) : null,
-      expiresAt,
-    },
-  });
-
-  await recordActivity(prisma, actor, {
-    targetUserId: actor.userId,
-    includeAdmins: true,
-    action: "MCP_TOKEN_CREATED",
-    summary: `签发个人 MCP Token「${record.name}」（权限：${scopes.join("/")}${
-      record.onlyAssignedToSelf ? " · 仅限本人任务" : ""
-    }）`,
-    realtimeType: "MCP_TOKEN_UPDATED",
-  });
-
-  return {
-    id: record.id,
-    name: record.name,
-    rawToken, // Shown ONCE only!
-    tokenPrefix: record.tokenPrefix,
-    scopes,
-    onlyAssignedToSelf: record.onlyAssignedToSelf,
-    allowedProjectIds: allowedIds,
-    expiresAt: record.expiresAt?.toISOString() ?? null,
-    createdAt: record.createdAt.toISOString(),
-  };
 }
 
 export async function revokeMcpToken(actor: ActorContext, tokenId: string) {

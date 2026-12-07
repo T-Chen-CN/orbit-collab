@@ -818,7 +818,7 @@ export function OrbitWorkspace() {
         { id: "git", label: "GitHub 代码联动", icon: <GitPullRequest className="h-[15px] w-[15px]" /> },
         {
           id: "mcp",
-          label: "开放 MCP 中心",
+          label: "AI 插件中心",
           icon: <Bot className="h-[15px] w-[15px]" />,
           badge: "MCP",
           badgeTone: "bg-subtle text-fg-muted border border-hairline",

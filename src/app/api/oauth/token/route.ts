@@ -4,9 +4,10 @@ import { readBoundedText } from "@/server/http";
 import { enforceRateLimit } from "@/server/security/rate-limit";
 import {
   exchangeAuthorizationCode,
+  getPublicOrigin,
   OAuthProtocolError,
-  pollDeviceToken,
   refreshOAuthToken,
+  validateResourceIndicator,
 } from "@/server/services/oauth.service";
 
 export const dynamic = "force-dynamic";
@@ -50,6 +51,10 @@ export async function POST(request: Request) {
     const params = await parseTokenBody(request);
     const grantType = params.grant_type;
 
+    if (params.resource) {
+      validateResourceIndicator(params.resource, getPublicOrigin(request));
+    }
+
     if (grantType === "authorization_code") {
       const result = await exchangeAuthorizationCode({
         code: params.code ?? "",
@@ -65,11 +70,6 @@ export async function POST(request: Request) {
         params.refresh_token ?? "",
         params.client_id || undefined
       );
-      return NextResponse.json(result, { headers: CORS });
-    }
-
-    if (grantType === "urn:ietf:params:oauth:grant-type:device_code") {
-      const result = await pollDeviceToken(params.device_code ?? "");
       return NextResponse.json(result, { headers: CORS });
     }
 

@@ -1,6 +1,6 @@
 # Orbit（星轨协作）部署与开发指南
 
-本指南覆盖 **生产环境单机 Docker Compose 部署（PostgreSQL 16 + Next.js Standalone + Caddy 自动 HTTPS）** 与 **本地 PostgreSQL 16 开发环境**，确保 Web 协同、SSE 实时推送、远程 **MCP OAuth 2.1 / Device Flow 授权** 与 **GitHub / GitLab / Gitee Webhook** 全部开箱即用。
+本指南覆盖 **生产环境单机 Docker Compose 部署（PostgreSQL 16 + Next.js Standalone + Caddy 自动 HTTPS）** 与 **本地 PostgreSQL 16 开发环境**，确保 Web 协同、SSE 实时推送、**跨桌面端官方 AI 插件与远程 MCP OAuth 2.1 授权** 与 **GitHub / GitLab / Gitee Webhook** 全部开箱即用。
 
 > **部署形态说明**：Orbit 面向中小研发团队的 **单机单实例部署**，实时事件总线（SSE）与接口限流器运行在进程内存中，无需额外运维 Redis。请勿将同一数据库挂载给多个并行 `orbit` 容器副本；如需横向扩容，需先将 `src/server/realtime/bus.ts` 与 `src/server/security/rate-limit.ts` 接入共享后端。
 
@@ -56,7 +56,7 @@ docker compose -f docker-compose.prod.yml logs -f orbit
 curl -fsS https://orbit.your-company.com/api/health
 
 # 2. 验证 MCP OAuth 2.1 发现文档（需返回 https:// 域名）
-curl -fsS https://orbit.your-company.com/.well-known/oauth-protected-resource
+curl -fsS https://orbit.your-company.com/.well-known/oauth-protected-resource/api/mcp
 curl -fsS https://orbit.your-company.com/.well-known/oauth-authorization-server
 ```
 
@@ -66,7 +66,7 @@ curl -fsS https://orbit.your-company.com/.well-known/oauth-authorization-server
 https://orbit.your-company.com/api/mcp
 ```
 
-Agent 即可通过 OAuth 2.1（PKCE）或 Device Flow 完成登录授权。常见安全扩展环境变量（可在 `.env` 中按需配置）：
+安装官方插件（`T-Chen-CN/orbit-plugins`）后向 Agent 发送服务器地址，或直接配置上述远程端点，即可通过标准 OAuth 2.1（PKCE）完成浏览器登录授权。常见安全扩展环境变量（可在 `.env` 中按需配置）：
 
 - `ORBIT_OAUTH_EXTRA_SCHEMES`：扩展允许的桌面 IDE 自定义回调协议（逗号分隔，如 `custom-ide`）。
 - `ORBIT_OAUTH_ALLOWED_REDIRECT_HOSTS`（Policy 3A 可选白名单）：限制外部 HTTPS OAuth 回调域名白名单（逗号分隔，支持精确域名或 `.your-company.com` 后缀；留空时允许标准 HTTPS 客户端回调，配置后除本机回环地址与已允许桌面 IDE 协议外，仅放行白名单内的 HTTPS 域名）。
