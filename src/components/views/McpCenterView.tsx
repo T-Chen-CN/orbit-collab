@@ -6,9 +6,12 @@ import {
   Bot,
   Check,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Copy,
   Download,
   ExternalLink,
+  MessageSquareText,
   PlugZap,
   RefreshCw,
   ShieldCheck,
@@ -50,8 +53,8 @@ const PLUGINS_REPO_URL = `https://github.com/${PLUGINS_REPO_SLUG}`;
 const RELEASES_URL = "https://github.com/T-Chen-CN/orbit-collab/releases/latest";
 
 type HarnessId =
-  | "claude-code"
   | "antigravity"
+  | "claude-code"
   | "cursor"
   | "vscode"
   | "claude-desktop"
@@ -67,22 +70,22 @@ const HARNESS_OPTIONS: Array<{
   tagline: string;
 }> = [
   {
-    id: "claude-code",
-    name: "Claude Code",
-    tag: "官方插件",
-    tagline: "两条原生命令安装并自动更新，内置 33 工具 SOP 与斜杠指令",
-  },
-  {
     id: "antigravity",
     name: "Antigravity",
-    tag: "官方插件",
-    tagline: "完整打包 Skills、Rules、Logo 与零配置 OAuth 2.1 连接器",
+    tag: "发提示词自动装",
+    tagline: "复制一句话发给 Antigravity，自动装好官方插件并拉起 OAuth 登录",
+  },
+  {
+    id: "claude-code",
+    name: "Claude Code",
+    tag: "发提示词 / CLI",
+    tagline: "发给 Claude Code 自动添加插件市场并接入，内置 33 工具 SOP 与斜杠指令",
   },
   {
     id: "cursor",
     name: "Cursor",
-    tag: "一键深链 + 插件",
-    tagline: "支持一键唤起安装远程 MCP，或安装官方插件同步 .mdc 规则",
+    tag: "一键深链 + 提示词",
+    tagline: "点按钮一键唤起 Cursor 安装，或发提示词安装含 .mdc 规则的完整插件",
   },
   {
     id: "vscode",
@@ -99,14 +102,14 @@ const HARNESS_OPTIONS: Array<{
   {
     id: "gemini-cli",
     name: "Gemini CLI",
-    tag: "官方扩展",
-    tagline: "一行 gemini extensions install 命令安装官方扩展并自动同步上下文",
+    tag: "发提示词 / 扩展",
+    tagline: "发提示词或一行扩展命令自动安装官方扩展与 GEMINI.md 上下文",
   },
   {
     id: "codex",
     name: "Codex / 其他桌面端",
-    tag: "通用插件",
-    tagline: "适用于 Codex、Windsurf、Trae、Zed 等支持标准 MCP 插件的客户端",
+    tag: "发提示词自动装",
+    tagline: "适用于 Codex、Windsurf、Trae、Zed 等桌面端 Agent，按各自规范自动安装",
   },
 ];
 
@@ -118,6 +121,76 @@ function encodeBase64Utf8(input: string): string {
     binary += String.fromCharCode(b);
   }
   return window.btoa(binary);
+}
+
+function buildInstallPrompt(harness: HarnessId, origin: string): string {
+  if (harness === "antigravity") {
+    return `请帮我安装并接入 Orbit 官方插件（仓库：${PLUGINS_REPO_URL}，服务器地址：${origin}）：
+1. 按你的插件规范，将 ${PLUGINS_REPO_URL} 安装为名为 orbit 的插件（若已安装则拉取更新；无需手改全局 config.json），完成后给我插件管理链接。
+2. 插件生效后，调用 orbit_connect 连接到 ${origin}，自动拉起浏览器让我完成 OAuth 2.1 授权登录并验证连接状态。`;
+  }
+
+  if (harness === "claude-code") {
+    return `请帮我安装并接入 Orbit 官方插件（仓库：${PLUGINS_REPO_SLUG}，服务器地址：${origin}）：
+1. 为 Claude Code 添加官方插件市场 ${PLUGINS_REPO_SLUG} 并安装 orbit@orbit-plugins（如果当前会话需我手动执行 /plugin，请直接给出命令）。
+2. 插件加载后，调用 orbit_connect 连接到 ${origin} 拉起浏览器让我完成 OAuth 2.1 授权，并用 whoami 验证接入成功。`;
+  }
+
+  if (harness === "cursor") {
+    return `请帮我安装并接入 Orbit 官方插件（仓库：${PLUGINS_REPO_URL}，服务器地址：${origin}）：
+1. 请按 Cursor 插件规范引入 ${PLUGINS_REPO_URL}（包含 rules/orbit.mdc、skills/orbit 与内置 MCP 连接器）。
+2. 加载后调用 orbit_connect 连接到 ${origin} 拉起浏览器让我完成 OAuth 2.1 授权；如果 Cursor 首次绑定后需要重载一次 MCP 刷新工具列表，请提醒我操作。`;
+  }
+
+  if (harness === "gemini-cli") {
+    return `请帮我安装并接入 Orbit 官方扩展（仓库：${PLUGINS_REPO_URL}，服务器地址：${origin}）：
+1. 执行 gemini extensions install ${PLUGINS_REPO_URL} 安装 Orbit 官方扩展（若已安装则更新）。
+2. 加载后调用 orbit_connect 连接到 ${origin} 拉起浏览器让我完成 OAuth 2.1 授权，并用 whoami 确认身份与权限。`;
+  }
+
+  if (harness === "claude-desktop") {
+    return `请调用 orbit_connect 连接到我们的 Orbit 服务器：${origin}，拉起浏览器让我完成 OAuth 2.1 授权，然后帮我查一下今天指派给我的任务。`;
+  }
+
+  if (harness === "vscode") {
+    return `请使用已挂载的 Orbit MCP（${origin}/api/mcp），帮我调用 whoami 确认我的账号身份与权限，并列出指派给我的待办任务。`;
+  }
+
+  return `请帮我安装并接入 Orbit 官方插件（仓库：${PLUGINS_REPO_URL}，服务器地址：${origin}）：
+1. 请根据当前客户端与操作系统的插件目录规范，安装官方仓库 ${PLUGINS_REPO_URL}（内置免 npm 单文件连接器 dist/orbit-mcp.mjs、SKILL.md 与协作规则；若已安装则更新）。
+2. 插件生效后，调用 orbit_connect 连接到 ${origin} 拉起浏览器让我完成 OAuth 2.1 授权；若首次绑定后需要刷新一次 MCP 展开全部工具，请提醒我。`;
+}
+
+function getManualCliCommand(harness: HarnessId): { label: string; command: string } | null {
+  switch (harness) {
+    case "claude-code":
+      return {
+        label: "终端手动安装命令（Claude Code CLI）",
+        command: `claude plugin marketplace add ${PLUGINS_REPO_SLUG}\nclaude plugin install orbit@orbit-plugins`,
+      };
+    case "gemini-cli":
+      return {
+        label: "终端手动安装命令（Gemini CLI）",
+        command: `gemini extensions install ${PLUGINS_REPO_URL}`,
+      };
+    case "antigravity":
+      return {
+        label: "开发者手动安装参考（如不想通过对话安装）",
+        command: `git clone ${PLUGINS_REPO_URL}.git ~/.gemini/config/plugins/orbit`,
+      };
+    case "codex":
+      return {
+        label: "开发者手动安装参考（通用插件目录）",
+        command: `git clone ${PLUGINS_REPO_URL}.git ~/.codex/plugins/orbit`,
+      };
+    case "cursor":
+      return {
+        label: "官方插件仓库地址（Cursor Plugins / 手动克隆）",
+        command: PLUGINS_REPO_URL,
+      };
+    default:
+      return null;
+  }
 }
 
 export function McpCenterView({
@@ -133,7 +206,8 @@ export function McpCenterView({
 }) {
   const isAdmin = currentUser.role === "ADMIN";
   const [activeTab, setActiveTab] = useState<CenterTab>("plugins");
-  const [selectedHarness, setSelectedHarness] = useState<HarnessId>("claude-code");
+  const [selectedHarness, setSelectedHarness] = useState<HarnessId>("antigravity");
+  const [showManualCli, setShowManualCli] = useState(false);
 
   const [tokens, setTokens] = useState<McpTokenItem[]>([]);
   const [teamTokens, setTeamTokens] = useState<McpTokenItem[]>([]);
@@ -266,7 +340,6 @@ export function McpCenterView({
     }
   }, [activeTab, checks.length, checking, runSelfCheck]);
 
-  // Derived deep links & snippets
   const cursorDeeplink = useMemo(() => {
     const cfg = JSON.stringify({ type: "http", url: mcpEndpoint });
     return `cursor://anysphere.cursor-deeplink/mcp/install?name=orbit&config=${encodeURIComponent(
@@ -313,25 +386,23 @@ export function McpCenterView({
     [mcpEndpoint]
   );
 
-  const connectPrompt = `请调用 orbit_connect 连接到我们的 Orbit 服务器：${origin}`;
-  const claudeCodeInstallCmd = `claude plugin marketplace add ${PLUGINS_REPO_SLUG}\nclaude plugin install orbit@orbit-plugins`;
-  const antigravityInstallCmd = `git clone ${PLUGINS_REPO_URL}.git ~/.gemini/config/plugins/orbit`;
-  const geminiCliInstallCmd = `gemini extensions install ${PLUGINS_REPO_URL}`;
-  const codexInstallCmd = `git clone ${PLUGINS_REPO_URL}.git ~/.codex/plugins/orbit`;
+  const activeHarnessMeta =
+    HARNESS_OPTIONS.find((h) => h.id === selectedHarness) ?? HARNESS_OPTIONS[0];
+  const installPrompt = useMemo(
+    () => buildInstallPrompt(selectedHarness, origin),
+    [selectedHarness, origin]
+  );
+  const manualCli = useMemo(() => getManualCliCommand(selectedHarness), [selectedHarness]);
 
   const activeMyTokenCount = tokens.filter((t) => t.isActive).length;
   const visibleTokens = isAdmin && tokenViewMode === "team" ? teamTokens : tokens;
-  const activeHarnessMeta =
-    HARNESS_OPTIONS.find((h) => h.id === selectedHarness) ?? HARNESS_OPTIONS[0];
-
-  const isDirectOAuthHarness = selectedHarness === "vscode";
 
   return (
     <FadeIn className="mx-auto max-w-[1160px] space-y-6 px-6 py-6">
       {/* Header + Current Orbit Server URL Pill */}
       <PageHeader
         title="AI 插件与接入中心"
-        description="安装 Orbit 官方跨端插件并绑定当前服务器地址，通过标准 OAuth 2.1 浏览器一键登录授权，零静态密钥安全协作。"
+        description="复制一句安装提示词发给你的桌面端 AI 助手（或点一键深链 / .mcpb），自动完成官方插件安装与 OAuth 2.1 浏览器授权。"
         actions={
           <Card padding="sm" className="shrink-0 py-2.5">
             <div className="text-micro font-semibold uppercase tracking-wider text-fg-muted">
@@ -403,7 +474,10 @@ export function McpCenterView({
                 <button
                   key={item.id}
                   type="button"
-                  onClick={() => setSelectedHarness(item.id)}
+                  onClick={() => {
+                    setSelectedHarness(item.id);
+                    setShowManualCli(false);
+                  }}
                   className={cn(
                     "flex flex-col items-start rounded-card border p-3.5 text-left transition-colors duration-[var(--duration-fast)]",
                     selected
@@ -425,108 +499,45 @@ export function McpCenterView({
             })}
           </div>
 
-          {/* 2-Step Guided Setup Card */}
+          {/* Main Action Area */}
           <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
-            {/* Step 1: Install Official Plugin */}
-            <Card padding="md" className="flex flex-col justify-between space-y-4 lg:col-span-7">
-              <div className="space-y-3">
-                <div className="flex items-center justify-between gap-2">
+            {/* Primary Card: AI-Native 1-Copy Install Prompt OR Native 1-Click Installer */}
+            <Card padding="md" className="flex flex-col justify-between space-y-4 lg:col-span-8">
+              <div className="space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
-                    <Badge tone="accent" size="xs" className="font-mono-code">
-                      STEP 1
-                    </Badge>
+                    <MessageSquareText className="h-4 w-4 text-accent" />
                     <h2 className="text-label font-semibold text-fg">
-                      安装 {activeHarnessMeta.name} 官方插件
+                      {selectedHarness === "vscode"
+                        ? "一键安装到 VS Code / Copilot"
+                        : selectedHarness === "claude-desktop"
+                        ? "下载 Claude Desktop 零配置安装包"
+                        : `把这句话发给 ${activeHarnessMeta.name}，自动完成安装并接入`}
                     </h2>
                   </div>
                   <Text as="span" variant="micro" tone="muted">
-                    免 npm · 零硬编码域名
+                    免 npm · 自动适配系统目录
                   </Text>
                 </div>
 
-                {selectedHarness === "claude-code" && (
-                  <div className="space-y-2.5">
-                    <Text variant="caption" tone="secondary">
-                      在终端执行以下两条官方插件命令，后续可通过 <code className="font-mono-code text-fg">/plugin</code> 自动同步更新：
-                    </Text>
-                    <div className="relative rounded-control border border-hairline bg-sidebar p-3.5">
-                      <pre className="overflow-x-auto pr-16 font-mono-code text-caption leading-relaxed text-fg">
-                        {claudeCodeInstallCmd}
-                      </pre>
-                      <Button
-                        variant="subtle"
-                        size="xs"
-                        onClick={() => void copyText("cmd-cc", claudeCodeInstallCmd)}
-                        className="absolute right-2.5 top-2.5"
-                      >
-                        {copiedKey === "cmd-cc" ? <Check className="h-3 w-3 text-success" /> : <Copy className="h-3 w-3" />}
-                        <span>{copiedKey === "cmd-cc" ? "已复制" : "复制"}</span>
-                      </Button>
-                    </div>
-                  </div>
-                )}
-
-                {selectedHarness === "antigravity" && (
-                  <div className="space-y-2.5">
-                    <Text variant="caption" tone="secondary">
-                      将官方插件仓克隆至 Antigravity 插件目录，无需重启即可生效，并在 Customizations 页面统一启停：
-                    </Text>
-                    <div className="relative rounded-control border border-hairline bg-sidebar p-3.5">
-                      <pre className="overflow-x-auto pr-16 font-mono-code text-caption leading-relaxed text-fg">
-                        {antigravityInstallCmd}
-                      </pre>
-                      <Button
-                        variant="subtle"
-                        size="xs"
-                        onClick={() => void copyText("cmd-agy", antigravityInstallCmd)}
-                        className="absolute right-2.5 top-2.5"
-                      >
-                        {copiedKey === "cmd-agy" ? <Check className="h-3 w-3 text-success" /> : <Copy className="h-3 w-3" />}
-                        <span>{copiedKey === "cmd-agy" ? "已复制" : "复制"}</span>
-                      </Button>
-                    </div>
-                    <Text variant="micro" tone="muted">
-                      内置单文件零依赖连接器、完整 33 工具 SOP、协作 Rules 与 3 条开箱即用推荐指令。
-                    </Text>
-                  </div>
-                )}
-
+                {/* Native 1-Click Deep Link / .mcpb Banner for clients that support GUI install */}
                 {selectedHarness === "cursor" && (
-                  <div className="space-y-3">
-                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-control border border-accent-border bg-accent-soft p-3.5">
-                      <div>
-                        <Text as="div" variant="caption" className="font-semibold text-fg">
-                          方式 A：一键唤起 Cursor 直接挂载远程 MCP
-                        </Text>
-                        <Text as="div" variant="micro" tone="secondary" className="mt-0.5">
-                          点击后直接打开 Cursor 写入当前 Orbit 端点并走 OAuth 2.1 自动授权
-                        </Text>
-                      </div>
-                      <a
-                        href={cursorDeeplink}
-                        className={buttonVariants({ variant: "primary", size: "sm" })}
-                      >
-                        <Sparkles className="h-3.5 w-3.5" />
-                        <span>一键安装到 Cursor</span>
-                      </a>
-                    </div>
-                    <div className="space-y-1.5">
-                      <Text variant="caption" tone="secondary">
-                        方式 B：安装完整官方插件（含 <code className="font-mono-code text-fg">.mdc</code> 协作规则与 Skills）：
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-control border border-accent-border bg-accent-soft p-3.5">
+                    <div>
+                      <Text as="div" variant="caption" className="font-semibold text-fg">
+                        快捷方式：一键唤起 Cursor 挂载远程 MCP
                       </Text>
-                      <div className="flex items-center justify-between gap-2 rounded-control border border-hairline bg-sidebar px-3 py-2">
-                        <code className="truncate font-mono-code text-caption text-fg">
-                          {PLUGINS_REPO_URL}
-                        </code>
-                        <Button
-                          variant="subtle"
-                          size="xs"
-                          onClick={() => void copyText("cursor-repo", PLUGINS_REPO_URL)}
-                        >
-                          {copiedKey === "cursor-repo" ? "已复制" : "复制地址"}
-                        </Button>
-                      </div>
+                      <Text as="div" variant="micro" tone="secondary" className="mt-0.5">
+                        点击直接唤起 Cursor 写入当前 Orbit 端点并走 OAuth 2.1 授权（如需同时装上 .mdc 规则与 Skills，请发送下方提示词）
+                      </Text>
                     </div>
+                    <a
+                      href={cursorDeeplink}
+                      className={buttonVariants({ variant: "primary", size: "sm" })}
+                    >
+                      <Sparkles className="h-3.5 w-3.5" />
+                      <span>一键安装到 Cursor</span>
+                    </a>
                   </div>
                 )}
 
@@ -535,10 +546,10 @@ export function McpCenterView({
                     <div className="flex flex-wrap items-center justify-between gap-2 rounded-control border border-accent-border bg-accent-soft p-3.5">
                       <div>
                         <Text as="div" variant="caption" className="font-semibold text-fg">
-                          一键唤起 VS Code / GitHub Copilot 安装
+                          原生深链一键安装到 VS Code
                         </Text>
                         <Text as="div" variant="micro" tone="secondary" className="mt-0.5">
-                          使用标准 Streamable HTTP + OAuth 2.1，安装后首次调用自动弹浏览器登录
+                          自动配置 Streamable HTTP 端点，首次提问时弹出浏览器点一次「同意授权」即可
                         </Text>
                       </div>
                       <a
@@ -568,74 +579,100 @@ export function McpCenterView({
                 )}
 
                 {selectedHarness === "claude-desktop" && (
-                  <div className="space-y-3">
-                    <Text variant="caption" tone="secondary">
-                      下载官方零配置 <code className="font-mono-code text-fg">.mcpb</code> 桌面安装包，双击即可完成安装（安装弹窗可直接填入当前地址 <code className="font-mono-code text-accent">{origin}</code>）：
-                    </Text>
-                    <div className="flex flex-wrap items-center gap-2.5">
-                      <a
-                        href={RELEASES_URL}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className={buttonVariants({ variant: "primary", size: "sm" })}
-                      >
-                        <Download className="h-3.5 w-3.5" />
-                        <span>前往 Releases 下载 orbit-desktop.mcpb</span>
-                        <ExternalLink className="h-3 w-3" />
-                      </a>
-                      <Button
-                        variant="secondary"
-                        size="sm"
-                        onClick={() => void copyText("cd-origin", origin)}
-                      >
-                        {copiedKey === "cd-origin" ? <Check className="h-3.5 w-3.5 text-success" /> : <Copy className="h-3.5 w-3.5" />}
-                        <span>{copiedKey === "cd-origin" ? "已复制服务器地址" : "复制当前服务器地址"}</span>
-                      </Button>
+                  <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-control border border-accent-border bg-accent-soft p-3.5">
+                    <div>
+                      <Text as="div" variant="caption" className="font-semibold text-fg">
+                        第 1 步：下载官方 `.mcpb` 安装包并双击安装
+                      </Text>
+                      <Text as="div" variant="micro" tone="secondary" className="mt-0.5">
+                        安装弹窗可直接填入当前地址 <code className="font-mono-code text-fg">{origin}</code>，也可留空并在安装后发送下方提示词
+                      </Text>
                     </div>
+                    <a
+                      href={RELEASES_URL}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className={buttonVariants({ variant: "primary", size: "sm" })}
+                    >
+                      <Download className="h-3.5 w-3.5" />
+                      <span>下载 orbit-desktop.mcpb</span>
+                      <ExternalLink className="h-3 w-3" />
+                    </a>
                   </div>
                 )}
 
-                {selectedHarness === "gemini-cli" && (
-                  <div className="space-y-2.5">
+                {/* Copyable AI-Native Install & Connect Prompt */}
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between gap-2">
                     <Text variant="caption" tone="secondary">
-                      在终端执行一行官方扩展安装命令（自动载入 `GEMINI.md` 上下文与单文件连接器）：
+                      {selectedHarness === "claude-desktop"
+                        ? "第 2 步：安装后把下面这句话发给 Claude 完成绑定与授权"
+                        : selectedHarness === "vscode"
+                        ? "安装完成后，可在 Copilot 聊天框发这句话测试连接"
+                        : "复制后直接粘贴发给你的 AI 助手，全程无需手动打开终端或记目录路径"}
                     </Text>
-                    <div className="relative rounded-control border border-hairline bg-sidebar p-3.5">
-                      <pre className="overflow-x-auto pr-16 font-mono-code text-caption leading-relaxed text-fg">
-                        {geminiCliInstallCmd}
-                      </pre>
-                      <Button
-                        variant="subtle"
-                        size="xs"
-                        onClick={() => void copyText("cmd-gemini", geminiCliInstallCmd)}
-                        className="absolute right-2.5 top-2.5"
-                      >
-                        {copiedKey === "cmd-gemini" ? <Check className="h-3 w-3 text-success" /> : <Copy className="h-3 w-3" />}
-                        <span>{copiedKey === "cmd-gemini" ? "已复制" : "复制"}</span>
-                      </Button>
-                    </div>
+                    <Button
+                      variant={
+                        selectedHarness === "vscode" || selectedHarness === "claude-desktop"
+                          ? "secondary"
+                          : "primary"
+                      }
+                      size="sm"
+                      onClick={() => void copyText(`prompt-${selectedHarness}`, installPrompt)}
+                    >
+                      {copiedKey === `prompt-${selectedHarness}` ? (
+                        <Check className="h-3.5 w-3.5 text-success" />
+                      ) : (
+                        <Copy className="h-3.5 w-3.5" />
+                      )}
+                      <span>
+                        {copiedKey === `prompt-${selectedHarness}` ? "已复制提示词" : "一键复制接入提示词"}
+                      </span>
+                    </Button>
                   </div>
-                )}
+                  <pre className="whitespace-pre-wrap break-words rounded-control border border-hairline bg-sidebar p-3.5 font-mono-code text-caption leading-relaxed text-fg">
+                    {installPrompt}
+                  </pre>
+                </div>
 
-                {selectedHarness === "codex" && (
-                  <div className="space-y-2.5">
-                    <Text variant="caption" tone="secondary">
-                      克隆官方插件仓库至对应桌面端插件目录（或配置 MCP 运行 `node &lt;插件目录&gt;/dist/orbit-mcp.mjs`）：
-                    </Text>
-                    <div className="relative rounded-control border border-hairline bg-sidebar p-3.5">
-                      <pre className="overflow-x-auto pr-16 font-mono-code text-caption leading-relaxed text-fg">
-                        {codexInstallCmd}
-                      </pre>
-                      <Button
-                        variant="subtle"
-                        size="xs"
-                        onClick={() => void copyText("cmd-codex", codexInstallCmd)}
-                        className="absolute right-2.5 top-2.5"
-                      >
-                        {copiedKey === "cmd-codex" ? <Check className="h-3 w-3 text-success" /> : <Copy className="h-3 w-3" />}
-                        <span>{copiedKey === "cmd-codex" ? "已复制" : "复制"}</span>
-                      </Button>
-                    </div>
+                {/* Optional Collapsible Manual CLI for Power Users */}
+                {manualCli && (
+                  <div className="rounded-control border border-hairline bg-sidebar">
+                    <button
+                      type="button"
+                      onClick={() => setShowManualCli((prev) => !prev)}
+                      className="flex w-full items-center justify-between px-3.5 py-2 text-left text-caption text-fg-secondary transition-colors hover:text-fg"
+                    >
+                      <span className="inline-flex items-center gap-1.5">
+                        <Terminal className="h-3.5 w-3.5 text-fg-muted" />
+                        <span>{manualCli.label}</span>
+                      </span>
+                      {showManualCli ? (
+                        <ChevronUp className="h-3.5 w-3.5 text-fg-muted" />
+                      ) : (
+                        <ChevronDown className="h-3.5 w-3.5 text-fg-muted" />
+                      )}
+                    </button>
+                    {showManualCli && (
+                      <div className="relative border-t border-hairline px-3.5 py-3">
+                        <pre className="overflow-x-auto pr-16 font-mono-code text-caption leading-relaxed text-fg-secondary">
+                          {manualCli.command}
+                        </pre>
+                        <Button
+                          variant="subtle"
+                          size="xs"
+                          onClick={() => void copyText(`cli-${selectedHarness}`, manualCli.command)}
+                          className="absolute right-2.5 top-2.5"
+                        >
+                          {copiedKey === `cli-${selectedHarness}` ? (
+                            <Check className="h-3 w-3 text-success" />
+                          ) : (
+                            <Copy className="h-3 w-3" />
+                          )}
+                          <span>{copiedKey === `cli-${selectedHarness}` ? "已复制" : "复制"}</span>
+                        </Button>
+                      </div>
+                    )}
                   </div>
                 )}
               </div>
@@ -648,50 +685,33 @@ export function McpCenterView({
               </div>
             </Card>
 
-            {/* Step 2: Bind Server URL & Authorize */}
-            <Card padding="md" className="flex flex-col justify-between space-y-4 lg:col-span-5">
-              <div className="space-y-3">
-                <div className="flex items-center gap-2">
-                  <Badge tone="primary" size="xs" className="font-mono-code">
-                    STEP 2
-                  </Badge>
-                  <h2 className="text-label font-semibold text-fg">
-                    {isDirectOAuthHarness ? "浏览器点击一次「同意授权」" : "对话里发送服务器地址并授权"}
-                  </h2>
-                </div>
-
-                {isDirectOAuthHarness ? (
-                  <Text variant="caption" tone="secondary" className="leading-relaxed">
-                    点击左侧「一键安装到 VS Code」后，在聊天窗口直接向 Copilot 提问（例如「看看 Orbit 里指派给我的任务」），VS Code 会自动弹出浏览器进入 Orbit OAuth 2.1 授权页，点一次「同意授权并连接」即可永久生效。
-                  </Text>
-                ) : (
-                  <>
-                    <Text variant="caption" tone="secondary" className="leading-relaxed">
-                      插件装好后无需改任何 JSON 文件，直接把下面这句话发给你的 AI 助手，它会自动拉起浏览器完成 OAuth 2.1 登录并记住当前实例：
-                    </Text>
-                    <div className="rounded-control border border-hairline bg-sidebar p-3">
-                      <div className="flex items-start justify-between gap-2">
-                        <code className="break-all font-mono-code text-caption leading-relaxed text-fg">
-                          {connectPrompt}
-                        </code>
-                        <IconButton
-                          size="xs"
-                          onClick={() => void copyText("connect-prompt", connectPrompt)}
-                          title="复制绑定指令"
-                        >
-                          {copiedKey === "connect-prompt" ? (
-                            <Check className="h-3.5 w-3.5 text-success" />
-                          ) : (
-                            <Copy className="h-3.5 w-3.5" />
-                          )}
-                        </IconButton>
-                      </div>
-                    </div>
-                  </>
-                )}
+            {/* Right Summary Card: What happens next & RBAC boundary */}
+            <Card padding="md" className="flex flex-col justify-between space-y-4 lg:col-span-4">
+              <div className="space-y-3.5">
+                <h2 className="text-label font-semibold text-fg">接入流程一览</h2>
+                <ol className="space-y-2.5 text-caption text-fg-secondary">
+                  <li className="flex gap-2.5">
+                    <Badge tone="accent" size="xs" className="mt-0.5 shrink-0 font-mono-code">
+                      1
+                    </Badge>
+                    <span>把左侧提示词直接发给桌面端 AI 助手（或点一键安装按钮）。</span>
+                  </li>
+                  <li className="flex gap-2.5">
+                    <Badge tone="accent" size="xs" className="mt-0.5 shrink-0 font-mono-code">
+                      2
+                    </Badge>
+                    <span>AI 自动装好官方插件并拉起浏览器进入 Orbit OAuth 2.1 授权页。</span>
+                  </li>
+                  <li className="flex gap-2.5">
+                    <Badge tone="accent" size="xs" className="mt-0.5 shrink-0 font-mono-code">
+                      3
+                    </Badge>
+                    <span>在浏览器点一次「同意授权并连接」，凭证本地安全落盘并自动静默续期。</span>
+                  </li>
+                </ol>
 
                 <Alert tone="info">
-                  首次绑定完成后，若当前客户端（如部分版本 Cursor）未自动刷新工具列表，手动刷新/重载一次 Orbit MCP 服务即可；之后每次启动都会自动加载完整权限工具并静默续期。
+                  首次绑定域名后，若当前客户端（如部分版本 Cursor）未自动刷新工具列表，手动刷新/重载一次 Orbit MCP 服务即可；此后每次启动自动生效。
                 </Alert>
               </div>
 
