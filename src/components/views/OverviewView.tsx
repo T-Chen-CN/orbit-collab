@@ -1,7 +1,7 @@
 "use client";
 
-import React from "react";
-import { ArrowUpRight, CalendarClock, Flag } from "lucide-react";
+import React, { useMemo, useState } from "react";
+import { ArrowUpRight, CalendarClock, ChevronDown, Flag } from "lucide-react";
 import {
   AgentBadge,
   BlockerBadge,
@@ -13,6 +13,7 @@ import {
   Badge,
   Button,
   Card,
+  Collapse,
   EmptyState,
   FadeIn,
   Heading,
@@ -20,7 +21,37 @@ import {
   Section,
   Text,
 } from "@/design-system";
-import type { ProjectWorkspaceData } from "@/shared/types/orbit";
+import type {
+  MilestoneItem,
+  ModuleItem,
+  ProjectWorkspaceData,
+  TaskItem,
+} from "@/shared/types/orbit";
+import { cn } from "@/shared/utils";
+
+type MilestoneVisualState = "done" | "in_progress" | "not_started";
+
+function getMilestoneVisualState(
+  ms: MilestoneItem,
+  msModules: ModuleItem[],
+  tasks: TaskItem[]
+): MilestoneVisualState {
+  if (ms.progress.total > 0 && ms.progress.percent >= 100) {
+    return "done";
+  }
+  if (ms.progress.completed > 0) {
+    return "in_progress";
+  }
+  const modIds = new Set(msModules.map((m) => m.id));
+  const hasActiveTask = tasks.some(
+    (t) =>
+      t.moduleId !== null &&
+      modIds.has(t.moduleId) &&
+      t.subtaskCount === 0 &&
+      (t.status.category === "IN_PROGRESS" || t.status.category === "REVIEW")
+  );
+  return hasActiveTask ? "in_progress" : "not_started";
+}
 
 function formatRelativeTime(iso: string) {
   const diffMin = Math.max(0, Math.round((Date.now() - new Date(iso).getTime()) / 60000));
@@ -42,6 +73,9 @@ export function OverviewView({
 }) {
   const { project, milestones, modules, tasks, risks, activities } = workspace;
 
+  // User manual expand/collapse overrides; unset milestones default to collapsed when done, expanded otherwise
+  const [collapsedOverrides, setCollapsedOverrides] = useState<Record<string, boolean>>({});
+
   const inProgressCount = tasks.filter(
     (t) =>
       t.subtaskCount === 0 &&
@@ -53,6 +87,31 @@ export function OverviewView({
     ...risks.blockedTasks,
     ...risks.overdueTasks.filter((o) => !o.isBlocked),
   ].slice(0, 5);
+
+  const milestoneEntries = useMemo(() => {
+    return milestones.map((ms) => {
+      const msModules = modules.filter((m) => m.milestoneId === ms.id);
+      const state = getMilestoneVisualState(ms, msModules, tasks);
+      const isCollapsed = collapsedOverrides[ms.id] ?? state === "done";
+      return { ms, msModules, state, isCollapsed };
+    });
+  }, [collapsedOverrides, milestones, modules, tasks]);
+
+  const collapsibleEntries = milestoneEntries.filter((e) => e.msModules.length > 0);
+  const anyExpanded = collapsibleEntries.some((e) => !e.isCollapsed);
+
+  const handleToggleMilestone = (msId: string, currentCollapsed: boolean) => {
+    setCollapsedOverrides((prev) => ({ ...prev, [msId]: !currentCollapsed }));
+  };
+
+  const handleToggleAllMilestones = () => {
+    const nextCollapsed = anyExpanded;
+    const next: Record<string, boolean> = {};
+    for (const { ms } of collapsibleEntries) {
+      next[ms.id] = nextCollapsed;
+    }
+    setCollapsedOverrides(next);
+  };
 
   return (
     <FadeIn className="mx-auto max-w-[1200px] space-y-9 px-6 py-8 md:px-8">
@@ -102,7 +161,7 @@ export function OverviewView({
           onClick={() => onNavigateTab("hierarchy")}
           className="group flex flex-col justify-start p-6 text-left transition-colors duration-[var(--duration-fast)] hover:bg-hover/60"
         >
-          <div className="flex items-center justify-between text-caption font-medium text-fg-muted">
+          <div className="flex w-full items-center justify-between text-caption font-medium text-fg-muted">
             <span>总体完成度</span>
             <ArrowUpRight className="h-4 w-4 text-fg-muted opacity-0 transition-opacity duration-[var(--duration-fast)] group-hover:opacity-100" />
           </div>
@@ -127,7 +186,7 @@ export function OverviewView({
           onClick={() => onNavigateTab("kanban")}
           className="group flex flex-col justify-start p-6 text-left transition-colors duration-[var(--duration-fast)] hover:bg-hover/60"
         >
-          <div className="flex items-center justify-between text-caption font-medium text-fg-muted">
+          <div className="flex w-full items-center justify-between text-caption font-medium text-fg-muted">
             <span>进行中与评审</span>
             <ArrowUpRight className="h-4 w-4 text-fg-muted opacity-0 transition-opacity duration-[var(--duration-fast)] group-hover:opacity-100" />
           </div>
@@ -146,7 +205,7 @@ export function OverviewView({
           onClick={() => onNavigateTab("blockers")}
           className="group flex flex-col justify-start p-6 text-left transition-colors duration-[var(--duration-fast)] hover:bg-hover/60"
         >
-          <div className="flex items-center justify-between text-caption font-medium text-fg-muted">
+          <div className="flex w-full items-center justify-between text-caption font-medium text-fg-muted">
             <span>当前阻塞</span>
             <ArrowUpRight className="h-4 w-4 text-fg-muted opacity-0 transition-opacity duration-[var(--duration-fast)] group-hover:opacity-100" />
           </div>
@@ -169,7 +228,7 @@ export function OverviewView({
           onClick={() => onNavigateTab("gantt")}
           className="group flex flex-col justify-start p-6 text-left transition-colors duration-[var(--duration-fast)] hover:bg-hover/60"
         >
-          <div className="flex items-center justify-between text-caption font-medium text-fg-muted">
+          <div className="flex w-full items-center justify-between text-caption font-medium text-fg-muted">
             <span>排期预警</span>
             <ArrowUpRight className="h-4 w-4 text-fg-muted opacity-0 transition-opacity duration-[var(--duration-fast)] group-hover:opacity-100" />
           </div>
@@ -188,16 +247,23 @@ export function OverviewView({
         </button>
       </Card>
 
-      {/* Main Split: Left Milestones & Modules (No Box-in-Box!), Right Risks + Activity */}
+      {/* Main Split: Left Collapsible Three-State Milestones, Right Risks + Activity */}
       <div className="grid grid-cols-1 gap-8 lg:grid-cols-12">
         {/* Left: Milestone & Module List */}
         <Section
           title="阶段里程碑"
           className="lg:col-span-7"
           action={
-            <Button variant="ghost" size="xs" onClick={() => onNavigateTab("hierarchy")}>
-              查看 WBS →
-            </Button>
+            <div className="flex items-center gap-1">
+              {collapsibleEntries.length > 0 && (
+                <Button variant="ghost" size="xs" onClick={handleToggleAllMilestones}>
+                  {anyExpanded ? "全部收起" : "全部展开"}
+                </Button>
+              )}
+              <Button variant="ghost" size="xs" onClick={() => onNavigateTab("hierarchy")}>
+                查看 WBS →
+              </Button>
+            </div>
           }
         >
           {milestones.length === 0 && modules.length === 0 ? (
@@ -207,72 +273,143 @@ export function OverviewView({
             />
           ) : (
             <div className="divide-y divide-hairline border-t border-hairline">
-              {milestones.map((ms) => {
-                const msModules = modules.filter((m) => m.milestoneId === ms.id);
+              {milestoneEntries.map(({ ms, msModules, state, isCollapsed }) => {
+                const hasModules = msModules.length > 0;
+                const rowTintClass =
+                  state === "done"
+                    ? "bg-gradient-to-b from-success-soft via-success-soft/40 to-transparent"
+                    : state === "in_progress"
+                      ? "bg-gradient-to-b from-accent-soft via-accent-soft/35 to-transparent"
+                      : "bg-transparent";
+                const progressColor =
+                  state === "done"
+                    ? "var(--status-success-solid)"
+                    : state === "in_progress"
+                      ? "var(--accent)"
+                      : "var(--border-strong)";
+
                 return (
-                  <div key={ms.id} className="py-5">
-                    <div className="flex items-start justify-between gap-4">
-                      <div className="min-w-0">
-                        <Text variant="body" className="font-semibold tracking-tight">
+                  <div
+                    key={ms.id}
+                    className={cn(
+                      "px-4 py-4 transition-colors duration-[var(--duration-fast)]",
+                      rowTintClass
+                    )}
+                  >
+                    <button
+                      type="button"
+                      aria-expanded={hasModules ? !isCollapsed : undefined}
+                      disabled={!hasModules}
+                      onClick={() => hasModules && handleToggleMilestone(ms.id, isCollapsed)}
+                      className={cn(
+                        "group flex w-full items-center justify-between gap-4 text-left",
+                        hasModules ? "cursor-pointer" : "cursor-default"
+                      )}
+                    >
+                      <div className="flex min-w-0 items-center gap-2">
+                        {hasModules && (
+                          <ChevronDown
+                            className={cn(
+                              "h-3.5 w-3.5 shrink-0 text-fg-muted transition-transform duration-[var(--duration-fast)] ease-[var(--ease-standard)] group-hover:text-fg",
+                              isCollapsed && "-rotate-90"
+                            )}
+                          />
+                        )}
+                        <Text
+                          as="span"
+                          variant="body"
+                          className="truncate font-semibold tracking-tight"
+                        >
                           {ms.name}
                         </Text>
-                        {ms.description && (
-                          <Text variant="caption" tone="secondary" className="mt-1">
-                            {ms.description}
-                          </Text>
-                        )}
                       </div>
-                      <div className="shrink-0 text-right tabular-nums">
-                        <Text variant="label" className="font-mono-code font-semibold">
+
+                      <div className="flex shrink-0 items-center gap-3 tabular-nums">
+                        {isCollapsed && (
+                          <ProgressBar
+                            percent={ms.progress.percent}
+                            color={progressColor}
+                            height="h-1.5"
+                            className="hidden w-20 sm:block"
+                          />
+                        )}
+                        <Text as="span" variant="label" className="font-mono-code font-semibold">
                           {ms.progress.percent}%
                         </Text>
-                        <Text variant="caption" tone="muted" className="font-mono-code">
+                        <Text as="span" variant="caption" tone="muted" className="font-mono-code">
                           {ms.progress.completed}/{ms.progress.total}
                           {ms.dueDate ? ` · ${ms.dueDate}` : ""}
                         </Text>
                       </div>
-                    </div>
+                    </button>
 
-                    <ProgressBar
-                      percent={ms.progress.percent}
-                      color="var(--accent)"
-                      height="h-1.5"
-                      className="mt-3.5"
-                    />
-
-                    {msModules.length > 0 && (
-                      <div className="mt-4 space-y-2.5 pl-1">
-                        {msModules.map((mod) => (
-                          <div
-                            key={mod.id}
-                            className="flex items-center justify-between gap-4"
-                          >
-                            <div className="flex min-w-0 items-center gap-2.5">
-                              <span
-                                className="h-2 w-2 shrink-0 rounded-pill"
-                                style={{ backgroundColor: mod.color }}
-                              />
-                              <Text as="span" variant="label" tone="secondary" className="truncate font-normal">
-                                {mod.name}
-                              </Text>
-                            </div>
-                            <div className="flex shrink-0 items-center gap-3.5">
-                              <ProgressBar
-                                percent={mod.progress.percent}
-                                height="h-1"
-                                className="hidden w-24 sm:block"
-                              />
-                              <Text
-                                as="span"
-                                variant="mono"
-                                tone="muted"
-                                className="w-24 text-right"
+                    {hasModules ? (
+                      <Collapse open={!isCollapsed}>
+                        <div className="pt-1">
+                          {ms.description && (
+                            <Text variant="caption" tone="secondary" className="pl-5.5">
+                              {ms.description}
+                            </Text>
+                          )}
+                          <ProgressBar
+                            percent={ms.progress.percent}
+                            color={progressColor}
+                            height="h-1.5"
+                            className="mt-3"
+                          />
+                          <div className="mt-3.5 space-y-2.5 pb-1 pl-5.5">
+                            {msModules.map((mod) => (
+                              <div
+                                key={mod.id}
+                                className="flex items-center justify-between gap-4"
                               >
-                                {mod.progress.completed}/{mod.progress.total} ({mod.progress.percent}%)
-                              </Text>
-                            </div>
+                                <div className="flex min-w-0 items-center gap-2.5">
+                                  <span
+                                    className="h-2 w-2 shrink-0 rounded-pill"
+                                    style={{ backgroundColor: mod.color }}
+                                  />
+                                  <Text
+                                    as="span"
+                                    variant="label"
+                                    tone="secondary"
+                                    className="truncate font-normal"
+                                  >
+                                    {mod.name}
+                                  </Text>
+                                </div>
+                                <div className="flex shrink-0 items-center gap-3.5">
+                                  <ProgressBar
+                                    percent={mod.progress.percent}
+                                    height="h-1"
+                                    className="hidden w-24 sm:block"
+                                  />
+                                  <Text
+                                    as="span"
+                                    variant="mono"
+                                    tone="muted"
+                                    className="w-24 text-right"
+                                  >
+                                    {mod.progress.completed}/{mod.progress.total} ({mod.progress.percent}%)
+                                  </Text>
+                                </div>
+                              </div>
+                            ))}
                           </div>
-                        ))}
+                        </div>
+                      </Collapse>
+                    ) : (
+                      <div className="pt-1">
+                        {ms.description && (
+                          <Text variant="caption" tone="secondary">
+                            {ms.description}
+                          </Text>
+                        )}
+                        <ProgressBar
+                          percent={ms.progress.percent}
+                          color={progressColor}
+                          height="h-1.5"
+                          className="mt-3"
+                        />
                       </div>
                     )}
                   </div>
@@ -280,7 +417,7 @@ export function OverviewView({
               })}
 
               {ungroupedModules.length > 0 && (
-                <div className="py-5">
+                <div className="px-4 py-5">
                   <Text variant="label" tone="muted" className="font-medium">
                     其他功能模块
                   </Text>

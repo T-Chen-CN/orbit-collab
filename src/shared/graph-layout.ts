@@ -531,18 +531,32 @@ export function computeBlockerImpact(
   return { impactedTaskIds, blockerEdgeIds };
 }
 
+export type GraphCompletionBucket = "not_started" | "in_progress" | "done";
+
+export function getGraphTaskCompletionBucket(task: TaskItem): GraphCompletionBucket {
+  if (task.status.category === "DONE") return "done";
+  if (task.status.category === "IN_PROGRESS" || task.status.category === "REVIEW") {
+    return "in_progress";
+  }
+  return "not_started";
+}
+
 /**
  * Filters tasks for the dependency graph while preserving structural integrity:
  * - Excludes pure WBS parent containers (subtaskCount > 0 with no direct dependency edges)
  *   so they never appear as misleading "isolated" tasks.
- * - When filtering by module or blocker chain, preserves 1-hop connected neighbor tasks
- *   as dimmed context nodes (`contextOnlyIds`) so cross-module chains are never silently severed.
+ * - Strictly excludes tasks outside `completionBuckets` when completion filtering is active.
+ * - When filtering by module, assignee, or blocker chain, preserves 1-hop connected neighbor tasks
+ *   (within allowed completion buckets) as dimmed context nodes (`contextOnlyIds`) so cross-module
+ *   chains are never silently severed.
  */
 export function filterGraphScopeTasks(
   tasks: TaskItem[],
   dependencies: DependencyItem[],
   options: {
     moduleId?: string;
+    assigneeId?: string;
+    completionBuckets?: Set<GraphCompletionBucket>;
     onlyBlockerChain?: boolean;
     blockerChainNodeIds?: Set<string>;
   } = {}
@@ -572,19 +586,30 @@ export function filterGraphScopeTasks(
   const eligibleTasks = tasks.filter(
     (t) => t.subtaskCount === 0 || directDepNodeIds.has(t.id)
   );
-  const eligibleMap = new Map<string, TaskItem>();
-  for (const t of eligibleTasks) eligibleMap.set(t.id, t);
+
+  const hasCompletionFilter =
+    options.completionBuckets !== undefined && options.completionBuckets.size < 3;
+  const bucketTasks = hasCompletionFilter
+    ? eligibleTasks.filter((t) =>
+        options.completionBuckets!.has(getGraphTaskCompletionBucket(t))
+      )
+    : eligibleTasks;
+
+  const bucketMap = new Map<string, TaskItem>();
+  for (const t of bucketTasks) bucketMap.set(t.id, t);
 
   const hasModuleFilter = Boolean(options.moduleId);
+  const hasAssigneeFilter = Boolean(options.assigneeId);
   const hasBlockerFilter = Boolean(options.onlyBlockerChain);
 
-  if (!hasModuleFilter && !hasBlockerFilter) {
-    return { visibleTasks: eligibleTasks, contextOnlyIds: new Set() };
+  if (!hasModuleFilter && !hasAssigneeFilter && !hasBlockerFilter) {
+    return { visibleTasks: bucketTasks, contextOnlyIds: new Set() };
   }
 
   const primaryIds = new Set<string>();
-  for (const t of eligibleTasks) {
+  for (const t of bucketTasks) {
     if (hasModuleFilter && t.moduleId !== options.moduleId) continue;
+    if (hasAssigneeFilter && t.assigneeId !== options.assigneeId) continue;
     if (hasBlockerFilter && !options.blockerChainNodeIds?.has(t.id)) continue;
     primaryIds.add(t.id);
   }
@@ -592,13 +617,13 @@ export function filterGraphScopeTasks(
   const contextOnlyIds = new Set<string>();
   for (const id of primaryIds) {
     for (const nb of neighbors.get(id) ?? []) {
-      if (!primaryIds.has(nb) && eligibleMap.has(nb)) {
+      if (!primaryIds.has(nb) && bucketMap.has(nb)) {
         contextOnlyIds.add(nb);
       }
     }
   }
 
-  const visibleTasks = eligibleTasks.filter(
+  const visibleTasks = bucketTasks.filter(
     (t) => primaryIds.has(t.id) || contextOnlyIds.has(t.id)
   );
   return { visibleTasks, contextOnlyIds };

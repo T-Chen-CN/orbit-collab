@@ -134,8 +134,18 @@ async function main() {
     done: coreStatuses[5].id,
   };
 
-  // Milestones
-  const [m1, m2, m3] = await Promise.all([
+  // Milestones (covers all 3 visual states: M0 Done 100%, M1/M2 In Progress, M3 Not Started)
+  const [m0, m1, m2, m3] = await Promise.all([
+    prisma.milestone.create({
+      data: {
+        projectId: coreProject.id,
+        name: "M0 · 架构评审与基础环境交付",
+        description: "完成领域模型定稿、K8s 集群底座与自动化 CI/CD 流水线搭建",
+        startDate: dayOffset(-30),
+        dueDate: dayOffset(-18),
+        position: 0,
+      },
+    }),
     prisma.milestone.create({
       data: {
         projectId: coreProject.id,
@@ -143,7 +153,7 @@ async function main() {
         description: "完成多租户鉴权、统一 API 网关与基础设施搭建",
         startDate: dayOffset(-20),
         dueDate: dayOffset(4),
-        position: 0,
+        position: 1,
       },
     }),
     prisma.milestone.create({
@@ -153,7 +163,7 @@ async function main() {
         description: "实现流式计算核心调度、前端画布编辑器与端到端联调",
         startDate: dayOffset(-2),
         dueDate: dayOffset(28),
-        position: 1,
+        position: 2,
       },
     }),
     prisma.milestone.create({
@@ -163,20 +173,38 @@ async function main() {
         description: "千万级吞吐压测、监控告警闭环及生产灰度发布",
         startDate: dayOffset(26),
         dueDate: dayOffset(55),
-        position: 2,
+        position: 3,
       },
     }),
   ]);
 
   // Modules
-  const [modAuth, modGateway, modEngine, modStudio, modRelease] = await Promise.all([
+  const [modArch, modInfra, modAuth, modGateway, modEngine, modStudio, modRelease] = await Promise.all([
+    prisma.module.create({
+      data: {
+        projectId: coreProject.id,
+        milestoneId: m0.id,
+        name: "领域架构设计与评审",
+        color: "#14b8a6",
+        position: 0,
+      },
+    }),
+    prisma.module.create({
+      data: {
+        projectId: coreProject.id,
+        milestoneId: m0.id,
+        name: "K8s 底座与 CI/CD 流水线",
+        color: "#22c55e",
+        position: 1,
+      },
+    }),
     prisma.module.create({
       data: {
         projectId: coreProject.id,
         milestoneId: m1.id,
         name: "统一鉴权与 RBAC",
         color: "#6366f1",
-        position: 0,
+        position: 2,
       },
     }),
     prisma.module.create({
@@ -185,7 +213,7 @@ async function main() {
         milestoneId: m1.id,
         name: "高性能 API 网关",
         color: "#0ea5e9",
-        position: 1,
+        position: 3,
       },
     }),
     prisma.module.create({
@@ -194,7 +222,7 @@ async function main() {
         milestoneId: m2.id,
         name: "DAG 流式调度引擎",
         color: "#f59e0b",
-        position: 2,
+        position: 4,
       },
     }),
     prisma.module.create({
@@ -203,7 +231,7 @@ async function main() {
         milestoneId: m2.id,
         name: "可视化编排工作台",
         color: "#ec4899",
-        position: 3,
+        position: 5,
       },
     }),
     prisma.module.create({
@@ -212,7 +240,7 @@ async function main() {
         milestoneId: m3.id,
         name: "全链路压测与灰度",
         color: "#10b981",
-        position: 4,
+        position: 6,
       },
     }),
   ]);
@@ -533,6 +561,55 @@ async function main() {
     startOffset: 40,
     dueOffset: 50,
     estimatedHours: 24,
+  });
+
+  // M0 - Completed milestone (100% done -> default collapsed with green surface)
+  await createCoreTask({
+    moduleId: modArch.id,
+    statusId: st.done,
+    assigneeId: admin.id,
+    title: "数据中台 3.0 总体领域架构与接口规范评审",
+    priority: "HIGH",
+    roleTag: "架构",
+    startOffset: -30,
+    dueOffset: -25,
+    estimatedHours: 16,
+  });
+
+  await createCoreTask({
+    moduleId: modArch.id,
+    statusId: st.done,
+    assigneeId: backend.id,
+    title: "核心元数据模型与多租户隔离方案定稿",
+    priority: "HIGH",
+    roleTag: "架构",
+    startOffset: -26,
+    dueOffset: -22,
+    estimatedHours: 16,
+  });
+
+  await createCoreTask({
+    moduleId: modInfra.id,
+    statusId: st.done,
+    assigneeId: fullstack.id,
+    title: "多环境 K8s 命名空间、镜像仓库与密钥托管配置",
+    priority: "MEDIUM",
+    roleTag: "发布",
+    startOffset: -25,
+    dueOffset: -20,
+    estimatedHours: 20,
+  });
+
+  await createCoreTask({
+    moduleId: modInfra.id,
+    statusId: st.done,
+    assigneeId: qa.id,
+    title: "自动化构建、静态扫描与预览环境 CI/CD 流水线打通",
+    priority: "MEDIUM",
+    roleTag: "测试",
+    startOffset: -22,
+    dueOffset: -18,
+    estimatedHours: 16,
   });
 
   await prisma.project.update({

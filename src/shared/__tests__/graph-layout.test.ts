@@ -220,4 +220,67 @@ describe("Dependency Graph Left-to-Right Layout Engine", () => {
     // Zero crossing: CORE-10 stays above CORE-16 when CORE-15 is below CORE-8
     expect(n10.y).toBeLessThan(n16.y);
   });
+
+  it("strictly filters by completionBuckets without leaking hidden done neighbors, and supports assignee filter", () => {
+    const tasks = [
+      makeTask("doneNode", "CORE-1", {
+        moduleId: "m1",
+        assigneeId: "u1",
+        status: {
+          id: "s-done",
+          projectId: "p1",
+          name: "已完成",
+          category: "DONE",
+          color: "#16a34a",
+          position: 3,
+          isDefault: false,
+        },
+      }),
+      makeTask("activeNode", "CORE-2", {
+        moduleId: "m1",
+        assigneeId: "u1",
+        status: {
+          id: "s-prog",
+          projectId: "p1",
+          name: "开发中",
+          category: "IN_PROGRESS",
+          color: "#2563eb",
+          position: 2,
+          isDefault: false,
+        },
+      }),
+      makeTask("todoNode", "CORE-3", {
+        moduleId: "m2",
+        assigneeId: "u2",
+        status: {
+          id: "s-todo",
+          projectId: "p1",
+          name: "待开始",
+          category: "TODO",
+          color: "#64748b",
+          position: 1,
+          isDefault: true,
+        },
+      }),
+    ];
+    const deps: DependencyItem[] = [
+      { id: "e1", predecessorId: "doneNode", successorId: "activeNode", type: "FS" },
+      { id: "e2", predecessorId: "activeNode", successorId: "todoNode", type: "FS" },
+    ];
+
+    // Unchecking "done" strictly removes doneNode even though it is 1-hop upstream of activeNode
+    const activeAndTodo = filterGraphScopeTasks(tasks, deps, {
+      completionBuckets: new Set(["not_started", "in_progress"]),
+    });
+    expect(activeAndTodo.visibleTasks.map((t) => t.id)).toEqual(["activeNode", "todoNode"]);
+    expect(activeAndTodo.contextOnlyIds.size).toBe(0);
+
+    // Combining assignee + completion filter keeps u1's activeNode and pulls todoNode (not doneNode!) as 1-hop context
+    const u1Incomplete = filterGraphScopeTasks(tasks, deps, {
+      assigneeId: "u1",
+      completionBuckets: new Set(["not_started", "in_progress"]),
+    });
+    expect(u1Incomplete.visibleTasks.map((t) => t.id)).toEqual(["activeNode", "todoNode"]);
+    expect([...u1Incomplete.contextOnlyIds]).toEqual(["todoNode"]);
+  });
 });

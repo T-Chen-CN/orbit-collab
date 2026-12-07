@@ -23,11 +23,16 @@ import { CSS } from "@dnd-kit/utilities";
 import {
   AlertOctagon,
   Calendar,
+  Check,
   CheckSquare,
   GitCommitHorizontal,
+  ListFilter,
+  ListTree,
   Plus,
+  RotateCcw,
   Search,
   SlidersHorizontal,
+  X,
 } from "lucide-react";
 import { projectsApi, tasksApi } from "@/client/api";
 import { PriorityBadge, RoleTagBadge } from "@/components/domain";
@@ -36,20 +41,50 @@ import {
   Badge,
   Button,
   Card,
+  EmptyState,
   Field,
   IconButton,
   Input,
   Modal,
   Select,
   Text,
+  registerOverlay,
 } from "@/design-system";
 import type {
+  Priority,
   ProjectWorkspaceData,
   TaskItem,
   UserSummary,
   WorkflowStatusItem,
 } from "@/shared/types/orbit";
 import { canRoleEditTask, cn, generateRankBetween } from "@/shared/utils";
+
+const PRIORITY_FILTER_OPTIONS: { value: "" | Priority; label: string }[] = [
+  { value: "", label: "全部" },
+  { value: "URGENT", label: "紧急" },
+  { value: "HIGH", label: "高" },
+  { value: "MEDIUM", label: "中" },
+  { value: "LOW", label: "低" },
+];
+
+function ToggleSwitch({ checked }: { checked: boolean }) {
+  return (
+    <span
+      aria-hidden="true"
+      className={cn(
+        "relative inline-flex h-5 w-9 shrink-0 items-center rounded-pill transition-colors duration-[var(--duration-fast)]",
+        checked ? "bg-accent" : "bg-active"
+      )}
+    >
+      <span
+        className={cn(
+          "inline-block h-3.5 w-3.5 rounded-pill bg-surface shadow-ds-xs transition-transform duration-[var(--duration-fast)] ease-[var(--ease-standard)]",
+          checked ? "translate-x-[18px]" : "translate-x-[3px]"
+        )}
+      />
+    </span>
+  );
+}
 
 function KanbanCard({
   task,
@@ -350,8 +385,15 @@ export function KanbanView({
   const [search, setSearch] = useState("");
   const [filterModule, setFilterModule] = useState("");
   const [filterAssignee, setFilterAssignee] = useState("");
+  const [filterPriority, setFilterPriority] = useState<"" | Priority>("");
   const [onlyBlocked, setOnlyBlocked] = useState(false);
   const [showSubtasks, setShowSubtasks] = useState(true);
+  const [hiddenStatusIds, setHiddenStatusIds] = useState<string[]>([]);
+  const [openPanel, setOpenPanel] = useState<"filter" | "display" | null>(null);
+  const filterTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const filterPanelRef = useRef<HTMLDivElement | null>(null);
+  const displayTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const displayPanelRef = useRef<HTMLDivElement | null>(null);
   const [activeDragId, setActiveDragId] = useState<string | null>(null);
   const [optimisticMoves, setOptimisticMoves] = useState<
     Record<string, { statusId: string; sortOrder: string; seq: number }>
@@ -368,7 +410,42 @@ export function KanbanView({
 
   useEffect(() => {
     setFilterModule("");
+    setFilterPriority("");
+    setHiddenStatusIds([]);
+    setOpenPanel(null);
   }, [project.id]);
+
+  useEffect(() => {
+    if (!openPanel) return;
+    const releaseOverlay = registerOverlay({
+      id: `kanban-popover-${openPanel}`,
+      onEscape: () => setOpenPanel(null),
+      lockScroll: false,
+    });
+
+    const onPointerDown = (e: MouseEvent) => {
+      const target = e.target as Node | null;
+      if (!target) return;
+      if (
+        filterTriggerRef.current?.contains(target) ||
+        filterPanelRef.current?.contains(target) ||
+        displayTriggerRef.current?.contains(target) ||
+        displayPanelRef.current?.contains(target)
+      ) {
+        return;
+      }
+      if (target instanceof Element && target.closest('[role="listbox"]')) {
+        return;
+      }
+      setOpenPanel(null);
+    };
+
+    document.addEventListener("mousedown", onPointerDown);
+    return () => {
+      releaseOverlay();
+      document.removeEventListener("mousedown", onPointerDown);
+    };
+  }, [openPanel]);
 
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 5 } }),
@@ -381,11 +458,22 @@ export function KanbanView({
     return m;
   }, [modules]);
 
+  const hiddenStatusSet = useMemo(() => {
+    const validIds = new Set(statuses.map((s) => s.id));
+    return new Set(hiddenStatusIds.filter((id) => validIds.has(id)));
+  }, [hiddenStatusIds, statuses]);
+
+  const visibleStatuses = useMemo(
+    () => statuses.filter((s) => !hiddenStatusSet.has(s.id)),
+    [statuses, hiddenStatusSet]
+  );
+
   const filteredTasks = useMemo(() => {
     return tasks.filter((t) => {
       if (!showSubtasks && t.parentId) return false;
       if (filterModule && t.moduleId !== filterModule) return false;
       if (filterAssignee && t.assigneeId !== filterAssignee) return false;
+      if (filterPriority && t.priority !== filterPriority) return false;
       if (onlyBlocked && !t.isBlocked) return false;
       if (search.trim()) {
         const q = search.trim().toLowerCase();
@@ -395,7 +483,7 @@ export function KanbanView({
       }
       return true;
     });
-  }, [tasks, showSubtasks, filterModule, filterAssignee, onlyBlocked, search]);
+  }, [tasks, showSubtasks, filterModule, filterAssignee, filterPriority, onlyBlocked, search]);
 
   const tasksByStatus = useMemo(() => {
     const map = new Map<string, TaskItem[]>();
@@ -420,6 +508,69 @@ export function KanbanView({
     }
     return map;
   }, [statuses, filteredTasks, optimisticMoves]);
+
+  const visibleTaskCount = useMemo(() => {
+    let total = 0;
+    for (const st of visibleStatuses) {
+      total += tasksByStatus.get(st.id)?.length ?? 0;
+    }
+    return total;
+  }, [visibleStatuses, tasksByStatus]);
+
+  const activeFilterCount =
+    (filterModule ? 1 : 0) +
+    (filterAssignee ? 1 : 0) +
+    (filterPriority ? 1 : 0) +
+    (onlyBlocked ? 1 : 0);
+
+  const activeDisplayCount = (!showSubtasks ? 1 : 0) + (hiddenStatusSet.size > 0 ? 1 : 0);
+
+  const activeSettingCount = activeFilterCount + activeDisplayCount;
+
+  const hasNonActiveColumns = useMemo(
+    () => statuses.some((s) => s.category === "BACKLOG" || s.category === "DONE"),
+    [statuses]
+  );
+
+  function toggleColumnVisibility(statusId: string) {
+    setHiddenStatusIds((prev) =>
+      prev.includes(statusId) ? prev.filter((id) => id !== statusId) : [...prev, statusId]
+    );
+  }
+
+  function focusActiveColumns() {
+    const nonActive = statuses
+      .filter((s) => s.category === "BACKLOG" || s.category === "DONE")
+      .map((s) => s.id);
+    if (nonActive.length < statuses.length) {
+      setHiddenStatusIds(nonActive);
+    }
+  }
+
+  function resetFilters() {
+    setFilterModule("");
+    setFilterAssignee("");
+    setFilterPriority("");
+    setOnlyBlocked(false);
+  }
+
+  function resetDisplay() {
+    setShowSubtasks(true);
+    setHiddenStatusIds([]);
+  }
+
+  function resetAllFiltersAndView() {
+    resetFilters();
+    resetDisplay();
+  }
+
+  const activeModuleName = filterModule ? modulesMap.get(filterModule)?.name : undefined;
+  const activeAssigneeName = filterAssignee
+    ? users.find((u) => u.id === filterAssignee)?.name
+    : undefined;
+  const activePriorityLabel = filterPriority
+    ? PRIORITY_FILTER_OPTIONS.find((p) => p.value === filterPriority)?.label
+    : undefined;
 
   const activeDragTask = activeDragId ? tasks.find((t) => t.id === activeDragId) ?? null : null;
 
@@ -545,7 +696,7 @@ export function KanbanView({
 
   return (
     <div className="flex h-full flex-col">
-      {/* Slim Unified Filter Bar */}
+      {/* Slim Unified Filter & View Bar */}
       <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-hairline bg-canvas px-6 py-3">
         <div className="flex flex-wrap items-center gap-2">
           <div className="relative">
@@ -554,63 +705,378 @@ export function KanbanView({
               size="sm"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder="筛选看板..."
-              className="w-40 pl-8"
+              placeholder="搜索任务标题或编号..."
+              className="w-48 pl-8 pr-7"
             />
+            {search && (
+              <button
+                type="button"
+                aria-label="清空搜索"
+                onClick={() => setSearch("")}
+                className="absolute right-2 top-2 text-fg-muted transition-colors hover:text-fg"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            )}
           </div>
 
-          <Select
-            size="sm"
-            value={filterModule}
-            onChange={(e) => setFilterModule(e.target.value)}
-            className="w-auto"
-          >
-            <option value="">全部模块</option>
-            {modules.map((m) => (
-              <option key={m.id} value={m.id}>
-                {m.name}
-              </option>
-            ))}
-          </Select>
+          {/* Entry 1: Filter Popover */}
+          <div className="relative">
+            <Button
+              ref={filterTriggerRef}
+              variant={activeFilterCount > 0 || openPanel === "filter" ? "subtle" : "secondary"}
+              size="sm"
+              aria-expanded={openPanel === "filter"}
+              aria-haspopup="dialog"
+              onClick={() => setOpenPanel((v) => (v === "filter" ? null : "filter"))}
+              className={cn(
+                activeFilterCount > 0
+                  ? "border-accent-border bg-accent-soft text-accent hover:bg-accent-soft"
+                  : openPanel === "filter"
+                    ? "border-strong text-fg"
+                    : "border-hairline text-fg-secondary"
+              )}
+            >
+              <ListFilter className="h-3.5 w-3.5" />
+              <span>筛选</span>
+              {activeFilterCount > 0 && (
+                <span className="ml-0.5 inline-flex h-4 min-w-4 items-center justify-center rounded-pill bg-accent px-1 font-mono-code text-micro font-semibold text-fg-inverse">
+                  {activeFilterCount}
+                </span>
+              )}
+            </Button>
 
-          <Select
-            size="sm"
-            value={filterAssignee}
-            onChange={(e) => setFilterAssignee(e.target.value)}
-            className="w-auto"
-          >
-            <option value="">全部成员</option>
-            {users.map((u) => (
-              <option key={u.id} value={u.id}>
-                {u.name}
-              </option>
-            ))}
-          </Select>
+            {openPanel === "filter" && (
+              <div
+                ref={filterPanelRef}
+                role="dialog"
+                aria-label="筛选条件"
+                className="z-dropdown absolute left-0 top-full mt-2 w-[328px] max-w-[calc(100vw-3rem)] rounded-card border border-hairline bg-elevated shadow-ds-popover"
+              >
+                <div className="flex items-center justify-between border-b border-hairline px-4 py-2.5">
+                  <Text as="span" variant="label" className="font-semibold">
+                    筛选条件
+                  </Text>
+                  {activeFilterCount > 0 && (
+                    <button
+                      type="button"
+                      onClick={resetFilters}
+                      className="inline-flex items-center gap-1 text-caption text-fg-muted transition-colors hover:text-fg"
+                    >
+                      <RotateCcw className="h-3 w-3" />
+                      <span>清空</span>
+                    </button>
+                  )}
+                </div>
 
-          <Button
-            variant={onlyBlocked ? "dangerSoft" : "secondary"}
-            size="sm"
-            onClick={() => setOnlyBlocked((v) => !v)}
-            className={!onlyBlocked ? "border-hairline text-fg-secondary" : undefined}
-          >
-            <AlertOctagon className="h-3.5 w-3.5" />
-            <span>仅看阻塞</span>
-          </Button>
+                <div className="space-y-3.5 px-4 py-3.5">
+                  <div className="grid grid-cols-2 gap-2.5">
+                    <div className="space-y-1">
+                      <Text variant="caption" tone="secondary">
+                        模块
+                      </Text>
+                      <Select
+                        size="sm"
+                        aria-label="按模块筛选"
+                        value={filterModule}
+                        onChange={(e) => setFilterModule(e.target.value)}
+                      >
+                        <option value="">全部模块</option>
+                        {modules.map((m) => (
+                          <option key={m.id} value={m.id}>
+                            {m.name}
+                          </option>
+                        ))}
+                      </Select>
+                    </div>
 
-          <Button
-            variant={showSubtasks ? "subtle" : "secondary"}
-            size="sm"
-            onClick={() => setShowSubtasks((v) => !v)}
-            className={showSubtasks ? "border-strong text-fg" : "border-hairline text-fg-muted"}
-          >
-            <SlidersHorizontal className="h-3 w-3" />
-            <span>子任务</span>
-          </Button>
+                    <div className="space-y-1">
+                      <Text variant="caption" tone="secondary">
+                        成员
+                      </Text>
+                      <Select
+                        size="sm"
+                        aria-label="按成员筛选"
+                        value={filterAssignee}
+                        onChange={(e) => setFilterAssignee(e.target.value)}
+                      >
+                        <option value="">全部成员</option>
+                        {users.map((u) => (
+                          <option key={u.id} value={u.id}>
+                            {u.name}
+                          </option>
+                        ))}
+                      </Select>
+                    </div>
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <Text variant="caption" tone="secondary">
+                      优先级
+                    </Text>
+                    <div className="grid grid-cols-5 gap-1 rounded-control bg-subtle p-1">
+                      {PRIORITY_FILTER_OPTIONS.map((opt) => {
+                        const selected = filterPriority === opt.value;
+                        return (
+                          <button
+                            key={opt.label}
+                            type="button"
+                            onClick={() => setFilterPriority(opt.value)}
+                            className={cn(
+                              "rounded-control py-1 text-caption transition-colors duration-[var(--duration-fast)]",
+                              selected
+                                ? "bg-surface font-medium text-fg shadow-ds-xs"
+                                : "text-fg-muted hover:text-fg"
+                            )}
+                          >
+                            {opt.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={onlyBlocked}
+                    onClick={() => setOnlyBlocked((v) => !v)}
+                    className="flex w-full items-center justify-between rounded-control px-1 py-1 text-left transition-colors hover:bg-hover/60"
+                  >
+                    <span className="inline-flex items-center gap-2 text-label text-fg">
+                      <AlertOctagon
+                        className={cn(
+                          "h-3.5 w-3.5",
+                          onlyBlocked ? "text-danger" : "text-fg-muted"
+                        )}
+                      />
+                      <span>仅看阻塞任务</span>
+                    </span>
+                    <ToggleSwitch checked={onlyBlocked} />
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* Entry 2: Display Popover */}
+          <div className="relative">
+            <Button
+              ref={displayTriggerRef}
+              variant={activeDisplayCount > 0 || openPanel === "display" ? "subtle" : "secondary"}
+              size="sm"
+              aria-expanded={openPanel === "display"}
+              aria-haspopup="dialog"
+              onClick={() => setOpenPanel((v) => (v === "display" ? null : "display"))}
+              className={cn(
+                activeDisplayCount > 0
+                  ? "border-accent-border bg-accent-soft text-accent hover:bg-accent-soft"
+                  : openPanel === "display"
+                    ? "border-strong text-fg"
+                    : "border-hairline text-fg-secondary"
+              )}
+            >
+              <SlidersHorizontal className="h-3.5 w-3.5" />
+              <span>显示</span>
+              {activeDisplayCount > 0 && (
+                <span className="ml-0.5 inline-flex h-4 min-w-4 items-center justify-center rounded-pill bg-accent px-1 font-mono-code text-micro font-semibold text-fg-inverse">
+                  {activeDisplayCount}
+                </span>
+              )}
+            </Button>
+
+            {openPanel === "display" && (
+              <div
+                ref={displayPanelRef}
+                role="dialog"
+                aria-label="显示设置"
+                className="z-dropdown absolute left-0 top-full mt-2 w-[292px] max-w-[calc(100vw-3rem)] rounded-card border border-hairline bg-elevated shadow-ds-popover"
+              >
+                <div className="flex items-center justify-between border-b border-hairline px-4 py-2.5">
+                  <Text as="span" variant="label" className="font-semibold">
+                    显示设置
+                  </Text>
+                  {activeDisplayCount > 0 && (
+                    <button
+                      type="button"
+                      onClick={resetDisplay}
+                      className="inline-flex items-center gap-1 text-caption text-fg-muted transition-colors hover:text-fg"
+                    >
+                      <RotateCcw className="h-3 w-3" />
+                      <span>恢复默认</span>
+                    </button>
+                  )}
+                </div>
+
+                <div className="space-y-3 px-4 py-3.5">
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={showSubtasks}
+                    onClick={() => setShowSubtasks((v) => !v)}
+                    className="flex w-full items-center justify-between rounded-control px-1 py-1 text-left transition-colors hover:bg-hover/60"
+                  >
+                    <span className="inline-flex items-center gap-2 text-label text-fg">
+                      <ListTree className="h-3.5 w-3.5 text-fg-muted" />
+                      <span>显示子任务</span>
+                    </span>
+                    <ToggleSwitch checked={showSubtasks} />
+                  </button>
+
+                  <div className="space-y-1.5 border-t border-hairline pt-3">
+                    <div className="flex items-center justify-between">
+                      <Text variant="caption" tone="secondary">
+                        状态列 ({visibleStatuses.length}/{statuses.length})
+                      </Text>
+                      <div className="flex items-center gap-2">
+                        {hasNonActiveColumns && (
+                          <button
+                            type="button"
+                            onClick={focusActiveColumns}
+                            className="text-caption text-fg-muted transition-colors hover:text-accent"
+                          >
+                            仅看进行中
+                          </button>
+                        )}
+                        {hiddenStatusSet.size > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => setHiddenStatusIds([])}
+                            className="text-caption text-accent transition-colors hover:text-accent-hover"
+                          >
+                            全选
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="max-h-60 space-y-0.5 overflow-y-auto">
+                      {statuses.map((st) => {
+                        const isVisible = !hiddenStatusSet.has(st.id);
+                        const count = tasksByStatus.get(st.id)?.length ?? 0;
+                        return (
+                          <button
+                            key={st.id}
+                            type="button"
+                            role="checkbox"
+                            aria-checked={isVisible}
+                            onClick={() => toggleColumnVisibility(st.id)}
+                            className={cn(
+                              "flex w-full items-center justify-between rounded-control px-2 py-1.5 text-left transition-colors duration-[var(--duration-fast)] hover:bg-hover/70",
+                              isVisible ? "text-fg" : "text-fg-muted"
+                            )}
+                          >
+                            <span className="flex min-w-0 items-center gap-2">
+                              <span
+                                className={cn(
+                                  "h-2 w-2 shrink-0 rounded-pill transition-opacity",
+                                  !isVisible && "opacity-35"
+                                )}
+                                style={{ backgroundColor: st.color }}
+                              />
+                              <span className="truncate text-label">{st.name}</span>
+                              <span className="font-mono-code text-caption text-fg-muted">
+                                {count}
+                              </span>
+                            </span>
+                            <span
+                              className={cn(
+                                "flex h-4 w-4 shrink-0 items-center justify-center rounded-pill border transition-colors",
+                                isVisible
+                                  ? "border-accent bg-accent text-fg-inverse"
+                                  : "border-strong bg-transparent"
+                              )}
+                            >
+                              {isVisible && <Check className="h-3 w-3" />}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* Active filter / view chips — shown only when non-default */}
+          {activeSettingCount > 0 && (
+            <div className="flex flex-wrap items-center gap-1.5">
+              {activeModuleName && (
+                <button
+                  type="button"
+                  onClick={() => setFilterModule("")}
+                  className="inline-flex items-center gap-1 rounded-pill border border-hairline bg-subtle px-2.5 py-1 text-caption text-fg-secondary transition-colors hover:border-strong hover:text-fg"
+                >
+                  <span>模块: {activeModuleName}</span>
+                  <X className="h-3 w-3 text-fg-muted" />
+                </button>
+              )}
+              {activeAssigneeName && (
+                <button
+                  type="button"
+                  onClick={() => setFilterAssignee("")}
+                  className="inline-flex items-center gap-1 rounded-pill border border-hairline bg-subtle px-2.5 py-1 text-caption text-fg-secondary transition-colors hover:border-strong hover:text-fg"
+                >
+                  <span>成员: {activeAssigneeName}</span>
+                  <X className="h-3 w-3 text-fg-muted" />
+                </button>
+              )}
+              {activePriorityLabel && (
+                <button
+                  type="button"
+                  onClick={() => setFilterPriority("")}
+                  className="inline-flex items-center gap-1 rounded-pill border border-hairline bg-subtle px-2.5 py-1 text-caption text-fg-secondary transition-colors hover:border-strong hover:text-fg"
+                >
+                  <span>优先级: {activePriorityLabel}</span>
+                  <X className="h-3 w-3 text-fg-muted" />
+                </button>
+              )}
+              {onlyBlocked && (
+                <button
+                  type="button"
+                  onClick={() => setOnlyBlocked(false)}
+                  className="inline-flex items-center gap-1 rounded-pill border border-danger-border bg-danger-soft px-2.5 py-1 text-caption text-danger transition-colors hover:opacity-85"
+                >
+                  <span>仅看阻塞</span>
+                  <X className="h-3 w-3" />
+                </button>
+              )}
+              {!showSubtasks && (
+                <button
+                  type="button"
+                  onClick={() => setShowSubtasks(true)}
+                  className="inline-flex items-center gap-1 rounded-pill border border-hairline bg-subtle px-2.5 py-1 text-caption text-fg-secondary transition-colors hover:border-strong hover:text-fg"
+                >
+                  <span>隐藏子任务</span>
+                  <X className="h-3 w-3 text-fg-muted" />
+                </button>
+              )}
+              {hiddenStatusSet.size > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setHiddenStatusIds([])}
+                  className="inline-flex items-center gap-1 rounded-pill border border-hairline bg-subtle px-2.5 py-1 text-caption text-fg-secondary transition-colors hover:border-strong hover:text-fg"
+                >
+                  <span>隐藏 {hiddenStatusSet.size} 列</span>
+                  <X className="h-3 w-3 text-fg-muted" />
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={resetAllFiltersAndView}
+                className="px-1 text-caption text-fg-muted transition-colors hover:text-fg"
+              >
+                重置
+              </button>
+            </div>
+          )}
         </div>
 
         <div className="flex items-center gap-2">
           <Text as="span" variant="mono" tone="muted">
-            {filteredTasks.length} 项任务
+            {visibleTaskCount} 项任务
+            {hiddenStatusSet.size > 0 ? ` · ${visibleStatuses.length}/${statuses.length} 列` : ""}
           </Text>
           {isAdmin && (
             <Button variant="secondary" size="sm" onClick={() => setNewColOpen(true)}>
@@ -623,43 +1089,55 @@ export function KanbanView({
 
       {/* Horizontal Board Canvas */}
       <div className="flex-1 overflow-x-auto p-6">
-        <DndContext
-          sensors={sensors}
-          collisionDetection={closestCorners}
-          onDragStart={handleDragStart}
-          onDragEnd={handleDragEnd}
-        >
-          <div className="flex h-full min-h-[540px] gap-4">
-            {statuses.map((st) => (
-              <KanbanColumn
-                key={st.id}
-                status={st}
-                tasks={tasksByStatus.get(st.id) ?? []}
-                modulesMap={modulesMap}
-                currentUser={currentUser}
-                canWrite={canWrite}
-                onSelectTask={onSelectTask}
-                onQuickCreate={handleQuickCreate}
-              />
-            ))}
-          </div>
+        {visibleStatuses.length === 0 ? (
+          <EmptyState
+            title="当前已隐藏全部状态列"
+            description="可在左上角「显示」面板中勾选要展示的状态列。"
+            action={
+              <Button variant="secondary" size="sm" onClick={() => setHiddenStatusIds([])}>
+                恢复显示全部列
+              </Button>
+            }
+          />
+        ) : (
+          <DndContext
+            sensors={sensors}
+            collisionDetection={closestCorners}
+            onDragStart={handleDragStart}
+            onDragEnd={handleDragEnd}
+          >
+            <div className="flex h-full min-h-[540px] gap-4">
+              {visibleStatuses.map((st) => (
+                <KanbanColumn
+                  key={st.id}
+                  status={st}
+                  tasks={tasksByStatus.get(st.id) ?? []}
+                  modulesMap={modulesMap}
+                  currentUser={currentUser}
+                  canWrite={canWrite}
+                  onSelectTask={onSelectTask}
+                  onQuickCreate={handleQuickCreate}
+                />
+              ))}
+            </div>
 
-          <DragOverlay>
-            {activeDragTask && (
-              <Card
-                elevation="elevated"
-                className="w-[292px] rotate-[1deg] rounded-card border-accent-border p-3.5 shadow-ds-popover"
-              >
-                <Text variant="mono" tone="muted">
-                  {activeDragTask.key}
-                </Text>
-                <Text variant="body" className="mt-1 font-medium">
-                  {activeDragTask.title}
-                </Text>
-              </Card>
-            )}
-          </DragOverlay>
-        </DndContext>
+            <DragOverlay>
+              {activeDragTask && (
+                <Card
+                  elevation="elevated"
+                  className="w-[292px] rotate-[1deg] rounded-card border-accent-border p-3.5 shadow-ds-popover"
+                >
+                  <Text variant="mono" tone="muted">
+                    {activeDragTask.key}
+                  </Text>
+                  <Text variant="body" className="mt-1 font-medium">
+                    {activeDragTask.title}
+                  </Text>
+                </Card>
+              )}
+            </DragOverlay>
+          </DndContext>
+        )}
       </div>
 
       <Modal open={newColOpen} onClose={() => setNewColOpen(false)} title="自定义看板状态列">

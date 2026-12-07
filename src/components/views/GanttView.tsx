@@ -5,6 +5,7 @@ import {
   AlertOctagon,
   AlertTriangle,
   Calendar,
+  Check,
   ChevronDown,
   ChevronRight,
   ChevronsDownUp,
@@ -12,12 +13,24 @@ import {
   CornerDownRight,
   HelpCircle,
   Layers,
+  ListFilter,
   ListTree,
+  RotateCcw,
   Users,
+  X,
   ZoomIn,
   ZoomOut,
 } from "lucide-react";
-import { Avatar, Badge, Button, IconButton, SegmentedControl, Text } from "@/design-system";
+import {
+  Avatar,
+  Badge,
+  Button,
+  EmptyState,
+  IconButton,
+  SegmentedControl,
+  Text,
+  registerOverlay,
+} from "@/design-system";
 import { reportsApi, tasksApi } from "@/client/api";
 import {
   addDays,
@@ -37,6 +50,27 @@ import {
 
 type ZoomMode = "day" | "week" | "month";
 export type GanttGroupMode = "module" | "assignee";
+type CompletionBucket = "not_started" | "in_progress" | "done";
+
+const ALL_COMPLETION_BUCKETS: CompletionBucket[] = ["not_started", "in_progress", "done"];
+
+const COMPLETION_BUCKET_OPTIONS: {
+  value: CompletionBucket;
+  label: string;
+  dotClass: string;
+}[] = [
+  { value: "not_started", label: "未开始", dotClass: "border border-strong bg-subtle" },
+  { value: "in_progress", label: "进行中", dotClass: "bg-accent" },
+  { value: "done", label: "已完成", dotClass: "bg-success-solid" },
+];
+
+function getTaskCompletionBucket(task: TaskItem): CompletionBucket {
+  if (task.status.category === "DONE") return "done";
+  if (task.status.category === "IN_PROGRESS" || task.status.category === "REVIEW") {
+    return "in_progress";
+  }
+  return "not_started";
+}
 
 export interface GanttNavTarget {
   groupBy: GanttGroupMode;
@@ -139,16 +173,58 @@ export function GanttView({
 
   const [groupBy, setGroupBy] = useState<GanttGroupMode>(() => navTarget?.groupBy ?? "module");
   const [zoom, setZoom] = useState<ZoomMode>("day");
+  const [selectedBuckets, setSelectedBuckets] = useState<CompletionBucket[]>(
+    () => ALL_COMPLETION_BUCKETS
+  );
+  const [filterOpen, setFilterOpen] = useState(false);
+  const filterTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const filterPanelRef = useRef<HTMLDivElement | null>(null);
   const [hoveredTaskId, setHoveredTaskId] = useState<string | null>(null);
   const [dragState, setDragState] = useState<DragState | null>(null);
   const [pendingPatch, setPendingPatch] = useState<
     Record<string, { start: string; due: string; assigneeId?: string | null; seq: number }>
   >({});
 
-  // Independent collapse states for modules, parent tasks (WBS), and assignees (By-Person)
-  const [collapsedModules, setCollapsedModules] = useState<Set<string>>(() => new Set());
-  const [collapsedParents, setCollapsedParents] = useState<Set<string>>(() => new Set());
-  const [collapsedAssignees, setCollapsedAssignees] = useState<Set<string>>(() => new Set());
+  // User manual expand/collapse overrides; 100%-completed modules, parent tasks, and assignees default to collapsed
+  const [moduleCollapseOverrides, setModuleCollapseOverrides] = useState<Record<string, boolean>>(
+    {}
+  );
+  const [parentCollapseOverrides, setParentCollapseOverrides] = useState<Record<string, boolean>>(
+    {}
+  );
+  const [assigneeCollapseOverrides, setAssigneeCollapseOverrides] = useState<
+    Record<string, boolean>
+  >({});
+
+  useEffect(() => {
+    setSelectedBuckets(ALL_COMPLETION_BUCKETS);
+    setFilterOpen(false);
+    setModuleCollapseOverrides({});
+    setParentCollapseOverrides({});
+    setAssigneeCollapseOverrides({});
+  }, [project.id]);
+
+  useEffect(() => {
+    if (!filterOpen) return;
+    const releaseOverlay = registerOverlay({
+      id: "gantt-completion-filter",
+      onEscape: () => setFilterOpen(false),
+      lockScroll: false,
+    });
+    const onPointerDown = (e: MouseEvent) => {
+      const target = e.target as Node | null;
+      if (!target) return;
+      if (filterTriggerRef.current?.contains(target) || filterPanelRef.current?.contains(target)) {
+        return;
+      }
+      setFilterOpen(false);
+    };
+    document.addEventListener("mousedown", onPointerDown);
+    return () => {
+      releaseOverlay();
+      document.removeEventListener("mousedown", onPointerDown);
+    };
+  }, [filterOpen]);
 
   // Cross-view highlight & scroll target
   const [highlightedRowKey, setHighlightedRowKey] = useState<string | null>(null);
@@ -259,32 +335,26 @@ export function GanttView({
     setGroupBy(navTarget.groupBy);
     if (navTarget.groupBy === "assignee" && navTarget.focusAssigneeId) {
       const targetKey = navTarget.focusAssigneeId;
-      setCollapsedAssignees((prev) => {
-        if (!prev.has(targetKey)) return prev;
-        const next = new Set(prev);
-        next.delete(targetKey);
-        return next;
-      });
+      setSelectedBuckets(ALL_COMPLETION_BUCKETS);
+      setAssigneeCollapseOverrides((prev) =>
+        prev[targetKey] === false ? prev : { ...prev, [targetKey]: false }
+      );
       const rk = `a:${targetKey}`;
       pendingScrollRowKeyRef.current = { rowKey: rk };
       flashRowHighlight(rk);
     } else if (navTarget.groupBy === "module" && navTarget.focusTaskId) {
       const t = taskById.get(navTarget.focusTaskId);
       if (t) {
+        setSelectedBuckets(ALL_COMPLETION_BUCKETS);
         const modKey = t.moduleId ?? "unassigned";
-        setCollapsedModules((prev) => {
-          if (!prev.has(modKey)) return prev;
-          const next = new Set(prev);
-          next.delete(modKey);
-          return next;
-        });
+        setModuleCollapseOverrides((prev) =>
+          prev[modKey] === false ? prev : { ...prev, [modKey]: false }
+        );
         if (t.parentId) {
-          setCollapsedParents((prev) => {
-            if (!prev.has(t.parentId!)) return prev;
-            const next = new Set(prev);
-            next.delete(t.parentId!);
-            return next;
-          });
+          const parentId = t.parentId;
+          setParentCollapseOverrides((prev) =>
+            prev[parentId] === false ? prev : { ...prev, [parentId]: false }
+          );
         }
         const rk = `t:${t.id}`;
         pendingScrollRowKeyRef.current = { rowKey: rk, focusDate: t.startDate ?? t.dueDate };
@@ -295,10 +365,43 @@ export function GanttView({
 
   const isDragging = dragState !== null;
 
+  const selectedBucketSet = useMemo(() => new Set(selectedBuckets), [selectedBuckets]);
+  const isCompletionFiltered = selectedBucketSet.size < ALL_COMPLETION_BUCKETS.length;
+  const isDoneOnlyFilter = selectedBucketSet.size === 1 && selectedBucketSet.has("done");
+
+  const completionCounts = useMemo(() => {
+    const counts: Record<CompletionBucket, number> = {
+      not_started: 0,
+      in_progress: 0,
+      done: 0,
+    };
+    for (const t of tasks) {
+      if (t.subtaskCount > 0) continue;
+      counts[getTaskCompletionBucket(t)] += 1;
+    }
+    return counts;
+  }, [tasks]);
+
+  function applySelectedBuckets(next: CompletionBucket[]) {
+    setSelectedBuckets(next);
+    setModuleCollapseOverrides({});
+    setParentCollapseOverrides({});
+    setAssigneeCollapseOverrides({});
+  }
+
+  function toggleCompletionBucket(bucket: CompletionBucket) {
+    const next = selectedBucketSet.has(bucket)
+      ? selectedBuckets.filter((b) => b !== bucket)
+      : ALL_COMPLETION_BUCKETS.filter((b) => b === bucket || selectedBucketSet.has(b));
+    applySelectedBuckets(next);
+  }
+
   // Compute ordered flat rows for either By-Module (WBS) or By-Assignee (Leaf execution tasks)
   const { rows, allCollapsibleKeys, isAllCollapsed } = useMemo(() => {
     const out: FlatRow[] = [];
-    const collapsible: string[] = [];
+    const collapsible: { key: string; collapsed: boolean }[] = [];
+    const autoCollapseDone = !isDoneOnlyFilter;
+    const matchesBucket = (t: TaskItem) => selectedBucketSet.has(getTaskCompletionBucket(t));
 
     const effectiveAssigneeId = (t: TaskItem): string | null => {
       const p = pendingPatch[t.id];
@@ -324,15 +427,31 @@ export function GanttView({
         modPercent: number,
         topTasks: TaskItem[]
       ) => {
-        // Gather all tasks under this module to calculate summary bounds
+        // Mark all module tasks as seen first so filtered-out items don't leak into leftovers
         const groupAllTasks: TaskItem[] = [];
+        const visibleTopEntries: { task: TaskItem; subs: TaskItem[]; hasAnySubs: boolean }[] = [];
         for (const t of topTasks) {
+          seenTaskIds.add(t.id);
           groupAllTasks.push(t);
-          const subs = subtasksByParentId.get(t.id);
-          if (subs) {
-            for (const s of subs) groupAllTasks.push(s);
+          const allSubs = subtasksByParentId.get(t.id) ?? [];
+          for (const s of allSubs) {
+            seenTaskIds.add(s.id);
+            groupAllTasks.push(s);
+          }
+          if (allSubs.length > 0) {
+            const matchedSubs = allSubs.filter(matchesBucket);
+            if (matchedSubs.length > 0) {
+              visibleTopEntries.push({ task: t, subs: matchedSubs, hasAnySubs: true });
+            }
+          } else if (matchesBucket(t)) {
+            visibleTopEntries.push({ task: t, subs: [], hasAnySubs: false });
           }
         }
+
+        if (isCompletionFiltered && visibleTopEntries.length === 0) {
+          return;
+        }
+
         let minS: string | null = null;
         let maxD: string | null = null;
         let leafTotal = 0;
@@ -348,8 +467,9 @@ export function GanttView({
           if (d && (!maxD || d > maxD)) maxD = d;
         }
 
-        const isModCollapsed = collapsedModules.has(modId);
-        collapsible.push(`m:${modId}`);
+        const isModDone = leafTotal > 0 && modPercent >= 100;
+        const isModCollapsed = moduleCollapseOverrides[modId] ?? (autoCollapseDone && isModDone);
+        collapsible.push({ key: `m:${modId}`, collapsed: isModCollapsed });
         out.push({
           kind: "module",
           rowKey: `m:${modId}`,
@@ -364,16 +484,15 @@ export function GanttView({
           summaryDue: maxD,
         });
 
-        for (const t of topTasks) {
-          seenTaskIds.add(t.id);
-          const subs = subtasksByParentId.get(t.id) ?? [];
-          for (const s of subs) seenTaskIds.add(s.id);
+        if (isModCollapsed) return;
 
-          if (isModCollapsed) continue;
-
-          const hasSubs = subs.length > 0;
-          const isParentCollapsed = hasSubs && collapsedParents.has(t.id);
-          if (hasSubs) collapsible.push(`p:${t.id}`);
+        for (const { task: t, subs, hasAnySubs } of visibleTopEntries) {
+          const isParentDone = t.progress.total > 0 && t.progress.percent >= 100;
+          const isParentCollapsed =
+            hasAnySubs && (parentCollapseOverrides[t.id] ?? (autoCollapseDone && isParentDone));
+          if (hasAnySubs) {
+            collapsible.push({ key: `p:${t.id}`, collapsed: isParentCollapsed });
+          }
 
           out.push({
             kind: "task",
@@ -381,7 +500,7 @@ export function GanttView({
             task: t,
             assigneeKey: effectiveAssigneeId(t) ?? UNASSIGNED_KEY,
             isSubtask: false,
-            hasSubtasks: hasSubs,
+            hasSubtasks: hasAnySubs,
             parentCollapsed: isParentCollapsed,
             parentTask: null,
             moduleName: modName,
@@ -423,18 +542,17 @@ export function GanttView({
       }
 
       const allCol =
-        collapsible.length > 0 &&
-        collapsible.every((k) =>
-          k.startsWith("m:")
-            ? collapsedModules.has(k.slice(2))
-            : collapsedParents.has(k.slice(2))
-        );
+        collapsible.length > 0 && collapsible.every((item) => item.collapsed);
 
-      return { rows: out, allCollapsibleKeys: collapsible, isAllCollapsed: allCol };
+      return {
+        rows: out,
+        allCollapsibleKeys: collapsible.map((item) => item.key),
+        isAllCollapsed: allCol,
+      };
     }
 
     // By-Assignee mode: ONLY actual executable leaf tasks (no parent containers!), with parent breadcrumbs
-    const leafTasks = tasks.filter((t) => t.subtaskCount === 0);
+    const leafTasks = tasks.filter((t) => t.subtaskCount === 0 && matchesBucket(t));
     const tasksByAssignee = new Map<string, TaskItem[]>();
     const memberInfoMap = new Map<
       string,
@@ -500,6 +618,10 @@ export function GanttView({
         return aStart.localeCompare(bStart);
       });
 
+      if (isCompletionFiltered && memberTasks.length === 0 && !(isDragging && isAdmin)) {
+        continue;
+      }
+
       const activeTasks = memberTasks.filter((t) => t.status.category !== "DONE");
       const totalHours = Math.round(
         activeTasks.reduce((acc, t) => acc + t.estimatedHours, 0) * 10
@@ -528,8 +650,9 @@ export function GanttView({
         }
       }
 
-      const isCollapsed = collapsedAssignees.has(key);
-      collapsible.push(`a:${key}`);
+      const isAssigneeDone = memberTasks.length > 0 && activeTasks.length === 0;
+      const isCollapsed = assigneeCollapseOverrides[key] ?? (autoCollapseDone && isAssigneeDone);
+      collapsible.push({ key: `a:${key}`, collapsed: isCollapsed });
       out.push({
         kind: "assignee",
         rowKey: `a:${key}`,
@@ -568,20 +691,27 @@ export function GanttView({
     }
 
     const allCol =
-      collapsible.length > 0 && collapsible.every((k) => collapsedAssignees.has(k.slice(2)));
+      collapsible.length > 0 && collapsible.every((item) => item.collapsed);
 
-    return { rows: out, allCollapsibleKeys: collapsible, isAllCollapsed: allCol };
+    return {
+      rows: out,
+      allCollapsibleKeys: collapsible.map((item) => item.key),
+      isAllCollapsed: allCol,
+    };
   }, [
     groupBy,
+    selectedBucketSet,
+    isCompletionFiltered,
+    isDoneOnlyFilter,
     modules,
     tasks,
     users,
     taskById,
     subtasksByParentId,
     moduleById,
-    collapsedModules,
-    collapsedParents,
-    collapsedAssignees,
+    moduleCollapseOverrides,
+    parentCollapseOverrides,
+    assigneeCollapseOverrides,
     overloadByUserId,
     pendingPatch,
     isDragging,
@@ -685,18 +815,12 @@ export function GanttView({
   // Jump from a leaf subtask in By-Assignee mode back to its parent in By-Module (WBS) view
   function jumpToParentInWbs(parentTask: TaskItem) {
     const modKey = parentTask.moduleId ?? "unassigned";
-    setCollapsedModules((prev) => {
-      if (!prev.has(modKey)) return prev;
-      const next = new Set(prev);
-      next.delete(modKey);
-      return next;
-    });
-    setCollapsedParents((prev) => {
-      if (!prev.has(parentTask.id)) return prev;
-      const next = new Set(prev);
-      next.delete(parentTask.id);
-      return next;
-    });
+    setModuleCollapseOverrides((prev) =>
+      prev[modKey] === false ? prev : { ...prev, [modKey]: false }
+    );
+    setParentCollapseOverrides((prev) =>
+      prev[parentTask.id] === false ? prev : { ...prev, [parentTask.id]: false }
+    );
     const rk = `t:${parentTask.id}`;
     pendingScrollRowKeyRef.current = {
       rowKey: rk,
@@ -706,53 +830,44 @@ export function GanttView({
     flashRowHighlight(rk);
   }
 
-  function toggleModuleCollapse(modId: string) {
-    setCollapsedModules((prev) => {
-      const next = new Set(prev);
-      if (next.has(modId)) next.delete(modId);
-      else next.add(modId);
-      return next;
-    });
+  function toggleModuleCollapse(modId: string, currentCollapsed: boolean) {
+    setModuleCollapseOverrides((prev) => ({ ...prev, [modId]: !currentCollapsed }));
   }
 
-  function toggleParentCollapse(parentId: string) {
-    setCollapsedParents((prev) => {
-      const next = new Set(prev);
-      if (next.has(parentId)) next.delete(parentId);
-      else next.add(parentId);
-      return next;
-    });
+  function toggleParentCollapse(parentId: string, currentCollapsed: boolean) {
+    setParentCollapseOverrides((prev) => ({ ...prev, [parentId]: !currentCollapsed }));
   }
 
-  function toggleAssigneeCollapse(assigneeKey: string) {
-    setCollapsedAssignees((prev) => {
-      const next = new Set(prev);
-      if (next.has(assigneeKey)) next.delete(assigneeKey);
-      else next.add(assigneeKey);
-      return next;
-    });
+  function toggleAssigneeCollapse(assigneeKey: string, currentCollapsed: boolean) {
+    setAssigneeCollapseOverrides((prev) => ({ ...prev, [assigneeKey]: !currentCollapsed }));
   }
 
   function toggleAllCollapse() {
     if (groupBy === "module") {
+      const modIds = allCollapsibleKeys
+        .filter((k) => k.startsWith("m:"))
+        .map((k) => k.slice(2));
       if (isAllCollapsed) {
-        setCollapsedModules(new Set());
-        setCollapsedParents(new Set());
+        const nextMods: Record<string, boolean> = {};
+        for (const id of modIds) nextMods[id] = false;
+        const nextParents: Record<string, boolean> = {};
+        for (const t of tasks) {
+          if (t.subtaskCount > 0) nextParents[t.id] = false;
+        }
+        setModuleCollapseOverrides(nextMods);
+        setParentCollapseOverrides(nextParents);
       } else {
-        const modIds = allCollapsibleKeys
-          .filter((k) => k.startsWith("m:"))
-          .map((k) => k.slice(2));
-        setCollapsedModules(new Set(modIds));
+        const nextMods: Record<string, boolean> = {};
+        for (const id of modIds) nextMods[id] = true;
+        setModuleCollapseOverrides(nextMods);
       }
     } else {
-      if (isAllCollapsed) {
-        setCollapsedAssignees(new Set());
-      } else {
-        const aKeys = allCollapsibleKeys
-          .filter((k) => k.startsWith("a:"))
-          .map((k) => k.slice(2));
-        setCollapsedAssignees(new Set(aKeys));
-      }
+      const aKeys = allCollapsibleKeys
+        .filter((k) => k.startsWith("a:"))
+        .map((k) => k.slice(2));
+      const nextAssignees: Record<string, boolean> = {};
+      for (const key of aKeys) nextAssignees[key] = !isAllCollapsed;
+      setAssigneeCollapseOverrides(nextAssignees);
     }
   }
 
@@ -1081,7 +1196,7 @@ export function GanttView({
   return (
     <div className="flex h-full flex-col">
       {/* Slim Single-Row Toolbar */}
-      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2.5 border-b border-hairline bg-canvas px-6 py-2.5">
+      <div className="relative z-dropdown flex shrink-0 flex-wrap items-center justify-between gap-2.5 border-b border-hairline bg-canvas px-6 py-2.5">
         <div className="flex flex-wrap items-center gap-2.5">
           {/* Group Mode Switcher: By Module/WBS vs By Assignee */}
           <SegmentedControl
@@ -1093,6 +1208,139 @@ export function GanttView({
               { value: "assignee", label: "按人员", icon: <Users className="h-3.5 w-3.5" /> },
             ]}
           />
+
+          {/* Completion Multi-Select Filter Popover (aligned with KanbanView pattern) */}
+          <div className="relative flex items-center gap-1.5">
+            <Button
+              ref={filterTriggerRef}
+              variant={isCompletionFiltered || filterOpen ? "subtle" : "secondary"}
+              size="xs"
+              aria-expanded={filterOpen}
+              aria-haspopup="dialog"
+              onClick={() => setFilterOpen((v) => !v)}
+              className={cn(
+                isCompletionFiltered
+                  ? "border-accent-border bg-accent-soft text-accent hover:bg-accent-soft"
+                  : filterOpen
+                    ? "border-strong text-fg"
+                    : "border-hairline text-fg-secondary"
+              )}
+            >
+              <ListFilter className="h-3.5 w-3.5" />
+              <span>筛选</span>
+              {isCompletionFiltered && (
+                <span className="ml-0.5 inline-flex h-4 min-w-4 items-center justify-center rounded-pill bg-accent px-1 font-mono-code text-micro font-semibold text-fg-inverse">
+                  {selectedBucketSet.size}
+                </span>
+              )}
+            </Button>
+
+            {isCompletionFiltered && (
+              <button
+                type="button"
+                aria-label="清除完成情况筛选"
+                title="重置筛选"
+                onClick={() => applySelectedBuckets(ALL_COMPLETION_BUCKETS)}
+                className="inline-flex h-6 w-6 items-center justify-center rounded-control text-fg-muted transition-colors hover:bg-hover hover:text-fg"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            )}
+
+            {filterOpen && (
+              <div
+                ref={filterPanelRef}
+                role="dialog"
+                aria-label="按完成情况筛选"
+                className="z-dropdown absolute left-0 top-full mt-2 w-[264px] rounded-card border border-hairline bg-elevated shadow-ds-popover"
+              >
+                <div className="flex items-center justify-between border-b border-hairline px-4 py-2.5">
+                  <Text as="span" variant="label" className="font-semibold">
+                    完成情况
+                  </Text>
+                  {isCompletionFiltered && (
+                    <button
+                      type="button"
+                      onClick={() => applySelectedBuckets(ALL_COMPLETION_BUCKETS)}
+                      className="inline-flex items-center gap-1 text-caption text-fg-muted transition-colors hover:text-fg"
+                    >
+                      <RotateCcw className="h-3 w-3" />
+                      <span>重置</span>
+                    </button>
+                  )}
+                </div>
+
+                <div className="space-y-2 px-3.5 py-3">
+                  <div className="flex items-center justify-between px-0.5">
+                    <Text variant="caption" tone="secondary">
+                      状态 ({selectedBucketSet.size}/{ALL_COMPLETION_BUCKETS.length})
+                    </Text>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => applySelectedBuckets(["not_started", "in_progress"])}
+                        className="text-caption text-fg-muted transition-colors hover:text-accent"
+                      >
+                        仅未完成
+                      </button>
+                      {isCompletionFiltered && (
+                        <button
+                          type="button"
+                          onClick={() => applySelectedBuckets(ALL_COMPLETION_BUCKETS)}
+                          className="text-caption text-accent transition-colors hover:text-accent-hover"
+                        >
+                          全选
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="space-y-0.5">
+                    {COMPLETION_BUCKET_OPTIONS.map((opt) => {
+                      const checked = selectedBucketSet.has(opt.value);
+                      return (
+                        <button
+                          key={opt.value}
+                          type="button"
+                          role="checkbox"
+                          aria-checked={checked}
+                          onClick={() => toggleCompletionBucket(opt.value)}
+                          className={cn(
+                            "flex w-full items-center justify-between rounded-control px-2 py-1.5 text-left transition-colors duration-[var(--duration-fast)] hover:bg-hover/70",
+                            checked ? "text-fg" : "text-fg-muted"
+                          )}
+                        >
+                          <span className="flex min-w-0 items-center gap-2">
+                            <span
+                              className={cn(
+                                "h-2 w-2 shrink-0 rounded-pill transition-opacity",
+                                opt.dotClass,
+                                !checked && "opacity-35"
+                              )}
+                            />
+                            <span className="truncate text-label">{opt.label}</span>
+                            <span className="font-mono-code text-caption text-fg-muted">
+                              {completionCounts[opt.value]}
+                            </span>
+                          </span>
+                          <span
+                            className={cn(
+                              "flex h-4 w-4 shrink-0 items-center justify-center rounded-pill border transition-colors",
+                              checked
+                                ? "border-accent bg-accent text-fg-inverse"
+                                : "border-strong bg-transparent"
+                            )}
+                          >
+                            {checked && <Check className="h-3 w-3" />}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
 
           {/* Crisp Inline Color Legend */}
           <div className="hidden items-center gap-3 text-caption text-fg-muted xl:flex">
@@ -1198,6 +1446,27 @@ export function GanttView({
       </div>
 
       {/* SINGLE UNIFIED SCROLL CONTAINER */}
+      {rows.length === 0 && isCompletionFiltered ? (
+        <div className="flex flex-1 items-center justify-center bg-canvas p-8">
+          <EmptyState
+            title={
+              selectedBucketSet.size === 0
+                ? "当前未勾选任何完成状态"
+                : "当前筛选条件下暂无任务"
+            }
+            description="可在左上角「筛选」中勾选需要查看的状态，或一键恢复全部排期。"
+            action={
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={() => applySelectedBuckets(ALL_COMPLETION_BUCKETS)}
+              >
+                查看全部任务
+              </Button>
+            }
+          />
+        </div>
+      ) : (
       <div ref={scrollRef} className="relative isolate min-h-0 flex-1 overflow-auto bg-canvas">
         <div style={{ width: LEFT_COL_W + totalWidth }} className="relative">
           {/* Sticky Top Header Row */}
@@ -1276,9 +1545,12 @@ export function GanttView({
                     <div
                       key={row.rowKey}
                       style={{ height: ROW_HEIGHT }}
-                      onClick={() => toggleModuleCollapse(row.id)}
+                      onClick={() => toggleModuleCollapse(row.id, row.collapsed)}
                       className={cn(
-                        "flex cursor-pointer select-none items-center justify-between gap-2 border-b border-hairline bg-subtle/75 px-3 transition-colors duration-[var(--duration-fast)] hover:bg-hover",
+                        "flex cursor-pointer select-none items-center justify-between gap-2 border-b border-hairline px-3 transition-colors duration-[var(--duration-fast)] hover:bg-hover",
+                        row.taskCount > 0 && row.percent >= 100
+                          ? "bg-success-soft/50"
+                          : "bg-subtle/75",
                         isRowHighlighted && "ring-2 ring-inset ring-accent"
                       )}
                     >
@@ -1297,7 +1569,12 @@ export function GanttView({
                           {row.completedCount}/{row.taskCount}
                         </span>
                       </span>
-                      <Text as="span" variant="mono" tone="muted" className="shrink-0">
+                      <Text
+                        as="span"
+                        variant="mono"
+                        tone={row.taskCount > 0 && row.percent >= 100 ? "success" : "muted"}
+                        className="shrink-0"
+                      >
                         {row.percent}%
                       </Text>
                     </div>
@@ -1318,7 +1595,7 @@ export function GanttView({
                       data-gantt-assignee-key={row.assigneeKey}
                       data-gantt-assignee-header="true"
                       style={{ height: ROW_HEIGHT }}
-                      onClick={() => toggleAssigneeCollapse(row.assigneeKey)}
+                      onClick={() => toggleAssigneeCollapse(row.assigneeKey, row.collapsed)}
                       className={cn(
                         "flex cursor-pointer select-none items-center justify-between gap-2 border-b border-hairline px-3 transition-colors duration-[var(--duration-fast)]",
                         isDropTarget
@@ -1424,7 +1701,7 @@ export function GanttView({
                             type="button"
                             onClick={(e) => {
                               e.stopPropagation();
-                              toggleParentCollapse(t.id);
+                              toggleParentCollapse(t.id, row.parentCollapsed);
                             }}
                             title={row.parentCollapsed ? "展开子任务" : "折叠子任务"}
                             className="-ml-1 rounded p-0.5 text-fg-muted hover:bg-surface hover:text-fg"
@@ -1577,7 +1854,7 @@ export function GanttView({
                   return (
                     <div
                       key={`msum:${row.id}`}
-                      onClick={() => toggleModuleCollapse(row.id)}
+                      onClick={() => toggleModuleCollapse(row.id, row.collapsed)}
                       style={{
                         left: startOffset * dayWidth,
                         top: idx * ROW_HEIGHT + 10,
@@ -1586,7 +1863,10 @@ export function GanttView({
                       }}
                       title={`${row.name}（${row.summaryStart} ~ ${row.summaryDue} · ${row.percent}%）· 点击展开`}
                       className={cn(
-                        "absolute z-[8] flex cursor-pointer items-center rounded-md border border-hairline bg-surface px-2 text-micro font-medium text-fg shadow-ds-xs",
+                        "absolute z-[8] flex cursor-pointer items-center rounded-md border px-2 text-micro font-medium shadow-ds-xs",
+                        row.taskCount > 0 && row.percent >= 100
+                          ? "border-success-border bg-success-soft text-success"
+                          : "border-hairline bg-surface text-fg",
                         dragState && "pointer-events-none"
                       )}
                     >
@@ -1610,7 +1890,7 @@ export function GanttView({
                         return (
                           <div
                             key={`amini:${sp.taskId}`}
-                            onClick={() => toggleAssigneeCollapse(row.assigneeKey)}
+                            onClick={() => toggleAssigneeCollapse(row.assigneeKey, row.collapsed)}
                             style={{
                               left: startOffset * dayWidth,
                               top: idx * ROW_HEIGHT + 11,
@@ -1790,6 +2070,7 @@ export function GanttView({
           </div>
         </div>
       </div>
+      )}
 
       {/* Floating Drag Preview Pill */}
       {dragState &&

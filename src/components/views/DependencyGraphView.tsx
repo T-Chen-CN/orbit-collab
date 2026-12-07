@@ -5,11 +5,14 @@ import {
   AlertOctagon,
   ArrowUpRight,
   Calendar,
+  Check,
   LayoutGrid,
+  ListFilter,
   LocateFixed,
   Maximize2,
   Minus,
   Plus,
+  RotateCcw,
   Search,
   Workflow,
   X,
@@ -26,6 +29,7 @@ import {
   Select,
   Spinner,
   Text,
+  registerOverlay,
 } from "@/design-system";
 import {
   GRAPH_NODE_HEIGHT,
@@ -35,14 +39,47 @@ import {
   computeBlockerImpact,
   computeDependencyGraphLayout,
   filterGraphScopeTasks,
+  getGraphTaskCompletionBucket,
   traceDependencyChain,
   type DependencyGraphLayout,
+  type GraphCompletionBucket,
 } from "@/shared/graph-layout";
 import { computeElkDependencyGraphLayout } from "./elk-graph-layout";
 import type { DependencyItem, ProjectWorkspaceData, TaskItem } from "@/shared/types/orbit";
 import { cn } from "@/shared/utils";
 
 type ScopeMode = "linked" | "all";
+
+const ALL_COMPLETION_BUCKETS: GraphCompletionBucket[] = ["not_started", "in_progress", "done"];
+
+const COMPLETION_BUCKET_OPTIONS: {
+  value: GraphCompletionBucket;
+  label: string;
+  dotClass: string;
+}[] = [
+  { value: "not_started", label: "未开始", dotClass: "border border-strong bg-surface" },
+  { value: "in_progress", label: "进行中", dotClass: "bg-accent" },
+  { value: "done", label: "已完成", dotClass: "bg-success-solid" },
+];
+
+function ToggleSwitch({ checked }: { checked: boolean }) {
+  return (
+    <span
+      aria-hidden="true"
+      className={cn(
+        "relative inline-flex h-5 w-9 shrink-0 items-center rounded-pill transition-colors duration-[var(--duration-fast)]",
+        checked ? "bg-accent" : "bg-active"
+      )}
+    >
+      <span
+        className={cn(
+          "inline-block h-3.5 w-3.5 rounded-pill bg-surface shadow-ds-xs transition-transform duration-[var(--duration-fast)] ease-[var(--ease-standard)]",
+          checked ? "translate-x-[18px]" : "translate-x-[3px]"
+        )}
+      />
+    </span>
+  );
+}
 
 interface ViewportTransform {
   tx: number;
@@ -73,9 +110,50 @@ export function DependencyGraphView({
   const [scopeMode, setScopeMode] = useState<ScopeMode>(() =>
     dependencies.length > 0 ? "linked" : "all"
   );
+  const [selectedBuckets, setSelectedBuckets] = useState<GraphCompletionBucket[]>(
+    () => ALL_COMPLETION_BUCKETS
+  );
   const [filterModule, setFilterModule] = useState("");
+  const [filterAssignee, setFilterAssignee] = useState("");
   const [onlyBlockerChain, setOnlyBlockerChain] = useState(false);
+  const [filterOpen, setFilterOpen] = useState(false);
+  const filterTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const filterPanelRef = useRef<HTMLDivElement | null>(null);
   const [search, setSearch] = useState("");
+
+  useEffect(() => {
+    setSelectedBuckets(ALL_COMPLETION_BUCKETS);
+    setFilterModule("");
+    setFilterAssignee("");
+    setOnlyBlockerChain(false);
+    setFilterOpen(false);
+    setSearch("");
+  }, [workspace.project.id]);
+
+  useEffect(() => {
+    if (!filterOpen) return;
+    const releaseOverlay = registerOverlay({
+      id: "graph-filter-popover",
+      onEscape: () => setFilterOpen(false),
+      lockScroll: false,
+    });
+    const onPointerDown = (e: MouseEvent) => {
+      const target = e.target as Node | null;
+      if (!target) return;
+      if (filterTriggerRef.current?.contains(target) || filterPanelRef.current?.contains(target)) {
+        return;
+      }
+      if (target instanceof Element && target.closest('[role="listbox"]')) {
+        return;
+      }
+      setFilterOpen(false);
+    };
+    document.addEventListener("mousedown", onPointerDown);
+    return () => {
+      releaseOverlay();
+      document.removeEventListener("mousedown", onPointerDown);
+    };
+  }, [filterOpen]);
 
   // Read-only interactive state: click locks chain focus; hover only gently highlights 1-hop edges
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
@@ -126,15 +204,75 @@ export function DependencyGraphView({
     return set;
   }, [blockerImpact.impactedTaskIds, tasks]);
 
-  // Smart filtering: excludes pure parent containers and preserves 1-hop cross-module context neighbors
+  const selectedBucketSet = useMemo(() => new Set(selectedBuckets), [selectedBuckets]);
+  const isCompletionFiltered = selectedBucketSet.size < ALL_COMPLETION_BUCKETS.length;
+
+  const assigneeOptions = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const t of tasks) {
+      if (t.assignee) map.set(t.assignee.id, t.assignee.name);
+    }
+    return [...map.entries()]
+      .map(([id, name]) => ({ id, name }))
+      .sort((a, b) => a.name.localeCompare(b.name, "zh-CN"));
+  }, [tasks]);
+
+  // Live completion counts across all eligible graph nodes (excluding pure parent containers)
+  const completionCounts = useMemo(() => {
+    const counts: Record<GraphCompletionBucket, number> = {
+      not_started: 0,
+      in_progress: 0,
+      done: 0,
+    };
+    const { visibleTasks: allEligible } = filterGraphScopeTasks(tasks, dependencies);
+    for (const t of allEligible) {
+      counts[getGraphTaskCompletionBucket(t)] += 1;
+    }
+    return counts;
+  }, [dependencies, tasks]);
+
+  const activeFilterCount =
+    (isCompletionFiltered ? 1 : 0) +
+    (filterModule ? 1 : 0) +
+    (filterAssignee ? 1 : 0) +
+    (onlyBlockerChain ? 1 : 0);
+
+  function toggleCompletionBucket(bucket: GraphCompletionBucket) {
+    setSelectedBuckets((prev) =>
+      prev.includes(bucket)
+        ? prev.filter((b) => b !== bucket)
+        : ALL_COMPLETION_BUCKETS.filter((b) => b === bucket || prev.includes(b))
+    );
+  }
+
+  function resetAllFilters() {
+    setSelectedBuckets(ALL_COMPLETION_BUCKETS);
+    setFilterModule("");
+    setFilterAssignee("");
+    setOnlyBlockerChain(false);
+  }
+
+  // Smart filtering: excludes pure parent containers, strictly respects completion buckets,
+  // and preserves 1-hop cross-module/assignee context neighbors within allowed completion states
   const { visibleTasks, contextOnlyIds } = useMemo(
     () =>
       filterGraphScopeTasks(tasks, dependencies, {
         moduleId: filterModule || undefined,
+        assigneeId: filterAssignee || undefined,
+        completionBuckets: isCompletionFiltered ? selectedBucketSet : undefined,
         onlyBlockerChain,
         blockerChainNodeIds,
       }),
-    [blockerChainNodeIds, dependencies, filterModule, onlyBlockerChain, tasks]
+    [
+      blockerChainNodeIds,
+      dependencies,
+      filterAssignee,
+      filterModule,
+      isCompletionFiltered,
+      onlyBlockerChain,
+      selectedBucketSet,
+      tasks,
+    ]
   );
 
   // ELK Layered async layout (lazy-loaded client-side, ~5-15ms for 60+ nodes)
@@ -143,7 +281,7 @@ export function DependencyGraphView({
   const layoutSeqRef = useRef(0);
   const lastFittedKeyRef = useRef<string | null>(null);
 
-  const layoutFilterKey = `${workspace.project.id}|${scopeMode}|${filterModule}|${onlyBlockerChain ? "1" : "0"}`;
+  const layoutFilterKey = `${workspace.project.id}|${scopeMode}|${selectedBuckets.join(",")}|${filterModule}|${filterAssignee}|${onlyBlockerChain ? "1" : "0"}`;
 
   useEffect(() => {
     const seq = ++layoutSeqRef.current;
@@ -748,7 +886,7 @@ export function DependencyGraphView({
   return (
     <div className="flex h-full flex-col">
       {/* Slim Apple-Clean Control Bar */}
-      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2.5 border-b border-hairline bg-canvas px-6 py-2.5">
+      <div className="relative z-dropdown flex shrink-0 flex-wrap items-center justify-between gap-2.5 border-b border-hairline bg-canvas px-6 py-2.5">
         <div className="flex flex-wrap items-center gap-2.5">
           <SegmentedControl
             size="xs"
@@ -774,35 +912,219 @@ export function DependencyGraphView({
                 }
               }}
               placeholder="搜索任务回车定位..."
-              className="w-44 pl-8"
+              className="w-44 pl-8 pr-7"
             />
+            {search && (
+              <button
+                type="button"
+                aria-label="清空搜索"
+                onClick={() => setSearch("")}
+                className="absolute right-2 top-2 text-fg-muted transition-colors hover:text-fg"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            )}
           </div>
 
-          <Select
-            size="sm"
-            value={filterModule}
-            onChange={(e) => setFilterModule(e.target.value)}
-            className="w-auto"
-          >
-            <option value="">全部模块</option>
-            {modules.map((m) => (
-              <option key={m.id} value={m.id}>
-                {m.name}
-              </option>
-            ))}
-          </Select>
-
-          {blockerChainNodeIds.size > 0 && (
+          {/* Unified Multi-Select Filter Popover (consistent with Kanban & Gantt) */}
+          <div className="relative flex items-center gap-1.5">
             <Button
-              variant={onlyBlockerChain ? "dangerSoft" : "secondary"}
+              ref={filterTriggerRef}
+              variant={activeFilterCount > 0 || filterOpen ? "subtle" : "secondary"}
               size="sm"
-              onClick={() => setOnlyBlockerChain((v) => !v)}
-              className={!onlyBlockerChain ? "border-hairline text-fg-secondary" : undefined}
+              aria-expanded={filterOpen}
+              aria-haspopup="dialog"
+              onClick={() => setFilterOpen((v) => !v)}
+              className={cn(
+                activeFilterCount > 0
+                  ? "border-accent-border bg-accent-soft text-accent hover:bg-accent-soft"
+                  : filterOpen
+                    ? "border-strong text-fg"
+                    : "border-hairline text-fg-secondary"
+              )}
             >
-              <AlertOctagon className="h-3.5 w-3.5" />
-              <span>阻塞影响链</span>
+              <ListFilter className="h-3.5 w-3.5" />
+              <span>筛选</span>
+              {activeFilterCount > 0 && (
+                <span className="ml-0.5 inline-flex h-4 min-w-4 items-center justify-center rounded-pill bg-accent px-1 font-mono-code text-micro font-semibold text-fg-inverse">
+                  {activeFilterCount}
+                </span>
+              )}
             </Button>
-          )}
+
+            {activeFilterCount > 0 && (
+              <button
+                type="button"
+                aria-label="重置全部筛选"
+                title="重置筛选"
+                onClick={resetAllFilters}
+                className="inline-flex h-7 w-7 items-center justify-center rounded-control text-fg-muted transition-colors hover:bg-hover hover:text-fg"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            )}
+
+            {filterOpen && (
+              <div
+                ref={filterPanelRef}
+                role="dialog"
+                aria-label="关联画布筛选条件"
+                className="z-dropdown absolute right-0 top-full mt-2 w-[328px] max-w-[calc(100vw-3rem)] rounded-card border border-hairline bg-elevated shadow-ds-popover xl:left-0 xl:right-auto"
+              >
+                <div className="flex items-center justify-between border-b border-hairline px-4 py-2.5">
+                  <Text as="span" variant="label" className="font-semibold">
+                    筛选条件
+                  </Text>
+                  {activeFilterCount > 0 && (
+                    <button
+                      type="button"
+                      onClick={resetAllFilters}
+                      className="inline-flex items-center gap-1 text-caption text-fg-muted transition-colors hover:text-fg"
+                    >
+                      <RotateCcw className="h-3 w-3" />
+                      <span>重置</span>
+                    </button>
+                  )}
+                </div>
+
+                {/* Section 1: Multi-select Completion State */}
+                <div className="space-y-2 px-4 py-3">
+                  <div className="flex items-center justify-between">
+                    <Text variant="caption" tone="secondary">
+                      完成情况 ({selectedBucketSet.size}/{ALL_COMPLETION_BUCKETS.length})
+                    </Text>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setSelectedBuckets(["not_started", "in_progress"])}
+                        className="text-caption text-fg-muted transition-colors hover:text-accent"
+                      >
+                        仅未完成
+                      </button>
+                      {isCompletionFiltered && (
+                        <button
+                          type="button"
+                          onClick={() => setSelectedBuckets(ALL_COMPLETION_BUCKETS)}
+                          className="text-caption text-accent transition-colors hover:text-accent-hover"
+                        >
+                          全选
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="space-y-0.5">
+                    {COMPLETION_BUCKET_OPTIONS.map((opt) => {
+                      const checked = selectedBucketSet.has(opt.value);
+                      return (
+                        <button
+                          key={opt.value}
+                          type="button"
+                          role="checkbox"
+                          aria-checked={checked}
+                          onClick={() => toggleCompletionBucket(opt.value)}
+                          className={cn(
+                            "flex w-full items-center justify-between rounded-control px-2 py-1.5 text-left transition-colors duration-[var(--duration-fast)] hover:bg-hover/70",
+                            checked ? "text-fg" : "text-fg-muted"
+                          )}
+                        >
+                          <span className="flex min-w-0 items-center gap-2">
+                            <span
+                              className={cn(
+                                "h-2 w-2 shrink-0 rounded-pill transition-opacity",
+                                opt.dotClass,
+                                !checked && "opacity-35"
+                              )}
+                            />
+                            <span className="truncate text-label">{opt.label}</span>
+                            <span className="font-mono-code text-caption text-fg-muted">
+                              {completionCounts[opt.value]}
+                            </span>
+                          </span>
+                          <span
+                            className={cn(
+                              "flex h-4 w-4 shrink-0 items-center justify-center rounded-pill border transition-colors",
+                              checked
+                                ? "border-accent bg-accent text-fg-inverse"
+                                : "border-strong bg-transparent"
+                            )}
+                          >
+                            {checked && <Check className="h-3 w-3" />}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Section 2: Module, Assignee & Blocker Chain */}
+                <div className="space-y-3 border-t border-hairline px-4 py-3.5">
+                  <div className="grid grid-cols-2 gap-2.5">
+                    <div className="space-y-1">
+                      <Text variant="caption" tone="secondary">
+                        模块
+                      </Text>
+                      <Select
+                        size="sm"
+                        aria-label="按模块筛选"
+                        value={filterModule}
+                        onChange={(e) => setFilterModule(e.target.value)}
+                      >
+                        <option value="">全部模块</option>
+                        {modules.map((m) => (
+                          <option key={m.id} value={m.id}>
+                            {m.name}
+                          </option>
+                        ))}
+                      </Select>
+                    </div>
+
+                    <div className="space-y-1">
+                      <Text variant="caption" tone="secondary">
+                        成员
+                      </Text>
+                      <Select
+                        size="sm"
+                        aria-label="按成员筛选"
+                        value={filterAssignee}
+                        onChange={(e) => setFilterAssignee(e.target.value)}
+                      >
+                        <option value="">全部成员</option>
+                        {assigneeOptions.map((u) => (
+                          <option key={u.id} value={u.id}>
+                            {u.name}
+                          </option>
+                        ))}
+                      </Select>
+                    </div>
+                  </div>
+
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={onlyBlockerChain}
+                    disabled={blockerChainNodeIds.size === 0 && !onlyBlockerChain}
+                    onClick={() => setOnlyBlockerChain((v) => !v)}
+                    className="flex w-full items-center justify-between rounded-control px-1 py-1 text-left transition-colors hover:bg-hover/60 disabled:cursor-not-allowed disabled:opacity-45"
+                  >
+                    <span className="inline-flex items-center gap-2 text-label text-fg">
+                      <AlertOctagon
+                        className={cn(
+                          "h-3.5 w-3.5",
+                          onlyBlockerChain ? "text-danger" : "text-fg-muted"
+                        )}
+                      />
+                      <span>
+                        仅看阻塞影响链
+                        {blockerChainNodeIds.size > 0 ? ` (${blockerChainNodeIds.size})` : ""}
+                      </span>
+                    </span>
+                    <ToggleSwitch checked={onlyBlockerChain} />
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
         </div>
 
         <div className="flex flex-wrap items-center gap-3">
@@ -878,8 +1200,7 @@ export function DependencyGraphView({
                     variant="secondary"
                     size="sm"
                     onClick={() => {
-                      setFilterModule("");
-                      setOnlyBlockerChain(false);
+                      resetAllFilters();
                       setSearch("");
                     }}
                   >
