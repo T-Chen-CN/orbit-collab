@@ -66,7 +66,7 @@ docker compose -f docker-compose.prod.yml up -d --build
 # 方式一（推荐）：Orbit 后台默认每 6 小时自动轮询 GitHub Releases，发现新版本后管理员可在「团队与工作流 → 系统版本与安全升级」直接点击「一键升级」（由内置隔离 updater 容器拉取 GHCR 正式镜像、备份数据库、平滑替换并支持失败自动回滚）。
 # 方式二（宿主机 CLI 备选）：
 ./deploy/upgrade.sh            # 升至最新 main
-./deploy/upgrade.sh v1.5.2     # 或升至指定 Release Tag
+./deploy/upgrade.sh v1.5.3     # 或升至指定 Release Tag
 ./deploy/upgrade.sh --rollback # 一键回滚上一版本镜像
 ```
 

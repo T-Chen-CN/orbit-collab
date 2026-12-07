@@ -12,7 +12,7 @@ import {
 import { performOAuthLogin } from "./oauth-client";
 
 declare const __ORBIT_VERSION__: string | undefined;
-const VERSION = typeof __ORBIT_VERSION__ === "string" ? __ORBIT_VERSION__ : "1.5.2";
+const VERSION = typeof __ORBIT_VERSION__ === "string" ? __ORBIT_VERSION__ : "1.5.3";
 
 function printHelp() {
   console.error(`Orbit Official MCP Connector v${VERSION}

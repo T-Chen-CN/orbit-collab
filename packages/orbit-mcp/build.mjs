@@ -7,7 +7,7 @@ import { syncOrbitSkillModule } from "../../plugins/scripts/sync-skill.mjs";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, "..", "..");
 const rootPkg = JSON.parse(fs.readFileSync(path.join(repoRoot, "package.json"), "utf8"));
-const version = rootPkg.version || "1.5.2";
+const version = rootPkg.version || "1.5.3";
 
 // Ensure shared generated Skill module matches plugins/source before bundling
 syncOrbitSkillModule();
