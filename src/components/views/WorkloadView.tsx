@@ -22,9 +22,9 @@ export interface WorkloadNavTarget {
   nonce: number;
 }
 
-const LEFT_MEMBER_W = 232;
-const DAY_COL_W = 54;
-const LANE_HEIGHT = 28;
+const LEFT_MEMBER_W = 252;
+const DAY_COL_W = 58;
+const LANE_HEIGHT = 32;
 
 type WorkloadTask = WorkloadResponse["rows"][number]["tasks"][number];
 

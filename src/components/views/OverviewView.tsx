@@ -1,7 +1,7 @@
 "use client";
 
 import React from "react";
-import { AlertOctagon, ArrowUpRight, CalendarClock, Flag } from "lucide-react";
+import { ArrowUpRight, CalendarClock, Flag } from "lucide-react";
 import {
   AgentBadge,
   BlockerBadge,
@@ -55,9 +55,9 @@ export function OverviewView({
   ].slice(0, 5);
 
   return (
-    <FadeIn className="mx-auto max-w-[1240px] space-y-6 px-6 py-6">
-      {/* Clean Frameless Project Header */}
-      <div className="flex flex-col justify-between gap-3 md:flex-row md:items-end">
+    <FadeIn className="mx-auto max-w-[1200px] space-y-9 px-6 py-8 md:px-8">
+      {/* Clean Editorial Project Header */}
+      <div className="flex flex-col justify-between gap-4 md:flex-row md:items-end">
         <div className="min-w-0">
           <div className="flex items-center gap-2.5">
             <span
@@ -67,18 +67,18 @@ export function OverviewView({
             <Text as="span" variant="mono" tone="muted" className="font-medium">
               {project.key}
             </Text>
-            <Heading level="page" as="h1" className="truncate">
-              {project.name}
-            </Heading>
           </div>
+          <Heading level="page" as="h1" className="mt-1.5 truncate">
+            {project.name}
+          </Heading>
           {project.description && (
-            <Text variant="body" tone="secondary" className="mt-1.5 max-w-3xl leading-relaxed">
+            <Text variant="body" tone="secondary" className="mt-2 max-w-2xl">
               {project.description}
             </Text>
           )}
         </div>
 
-        <div className="flex shrink-0 flex-wrap items-center gap-4 text-caption text-fg-muted">
+        <div className="flex shrink-0 flex-wrap items-center gap-5 text-caption text-fg-muted">
           {project.startDate && project.targetDate && (
             <span className="inline-flex items-center gap-1.5 font-mono-code tabular-nums">
               <CalendarClock className="h-3.5 w-3.5" />
@@ -92,75 +92,65 @@ export function OverviewView({
         </div>
       </div>
 
-      {/* Unified 4-Column Metric Strip */}
-      <Card className="grid grid-cols-2 divide-y divide-hairline overflow-hidden lg:grid-cols-4 lg:divide-x lg:divide-y-0">
+      {/* Borderless Soft Metric Strip — Apple Clarity, Zero Filler Copy */}
+      <Card
+        elevation="subtle"
+        className="grid grid-cols-2 divide-y divide-hairline overflow-hidden lg:grid-cols-4 lg:divide-x lg:divide-y-0"
+      >
         <button
           type="button"
           onClick={() => onNavigateTab("hierarchy")}
-          className="group p-4 text-left transition-colors duration-[var(--duration-fast)] hover:bg-subtle/70"
+          className="group flex flex-col justify-start p-6 text-left transition-colors duration-[var(--duration-fast)] hover:bg-hover/60"
         >
-          <div className="flex items-center justify-between text-caption text-fg-secondary">
+          <div className="flex items-center justify-between text-caption font-medium text-fg-muted">
             <span>总体完成度</span>
-            <ArrowUpRight className="h-3.5 w-3.5 text-fg-muted opacity-0 transition-opacity duration-[var(--duration-fast)] group-hover:opacity-100" />
+            <ArrowUpRight className="h-4 w-4 text-fg-muted opacity-0 transition-opacity duration-[var(--duration-fast)] group-hover:opacity-100" />
           </div>
-          <div className="mt-2 flex items-baseline gap-2 tabular-nums">
+          <div className="mt-3 flex items-baseline gap-2.5 tabular-nums">
             <span className="text-display font-semibold leading-none text-fg">
               {project.progress.percent}%
             </span>
             <Text as="span" variant="mono" tone="muted">
-              {project.progress.completed}/{project.progress.total} 项
+              {project.progress.completed}/{project.progress.total}
             </Text>
           </div>
           <ProgressBar
             percent={project.progress.percent}
             color="var(--accent)"
-            height="h-1"
-            className="mt-3"
+            height="h-1.5"
+            className="mt-4"
           />
         </button>
 
         <button
           type="button"
           onClick={() => onNavigateTab("kanban")}
-          className="group p-4 text-left transition-colors duration-[var(--duration-fast)] hover:bg-subtle/70"
+          className="group flex flex-col justify-start p-6 text-left transition-colors duration-[var(--duration-fast)] hover:bg-hover/60"
         >
-          <div className="flex items-center justify-between text-caption text-fg-secondary">
-            <span className="flex items-center gap-1.5">
-              <span className="h-1.5 w-1.5 rounded-pill bg-accent" />
-              进行中 / 联调测试
-            </span>
-            <ArrowUpRight className="h-3.5 w-3.5 text-fg-muted opacity-0 transition-opacity duration-[var(--duration-fast)] group-hover:opacity-100" />
+          <div className="flex items-center justify-between text-caption font-medium text-fg-muted">
+            <span>进行中与评审</span>
+            <ArrowUpRight className="h-4 w-4 text-fg-muted opacity-0 transition-opacity duration-[var(--duration-fast)] group-hover:opacity-100" />
           </div>
-          <div className="mt-2 flex items-baseline gap-2 tabular-nums">
+          <div className="mt-3 flex items-baseline gap-2 tabular-nums">
             <span className="text-display font-semibold leading-none text-fg">
               {inProgressCount}
             </span>
             <Text as="span" variant="caption" tone="muted">
-              项活跃
+              项活跃任务
             </Text>
           </div>
-          <Text variant="caption" tone="muted" className="mt-2.5">
-            前往执行看板查看流转
-          </Text>
         </button>
 
         <button
           type="button"
           onClick={() => onNavigateTab("blockers")}
-          className="group p-4 text-left transition-colors duration-[var(--duration-fast)] hover:bg-subtle/70"
+          className="group flex flex-col justify-start p-6 text-left transition-colors duration-[var(--duration-fast)] hover:bg-hover/60"
         >
-          <div className="flex items-center justify-between text-caption text-fg-secondary">
-            <span className="flex items-center gap-1.5">
-              <span
-                className={`h-1.5 w-1.5 rounded-pill ${
-                  risks.blockedCount > 0 ? "bg-danger-solid" : "bg-success-solid"
-                }`}
-              />
-              当前阻塞任务
-            </span>
-            <ArrowUpRight className="h-3.5 w-3.5 text-fg-muted opacity-0 transition-opacity duration-[var(--duration-fast)] group-hover:opacity-100" />
+          <div className="flex items-center justify-between text-caption font-medium text-fg-muted">
+            <span>当前阻塞</span>
+            <ArrowUpRight className="h-4 w-4 text-fg-muted opacity-0 transition-opacity duration-[var(--duration-fast)] group-hover:opacity-100" />
           </div>
-          <div className="mt-2 flex items-baseline gap-2 tabular-nums">
+          <div className="mt-3 flex items-baseline gap-2 tabular-nums">
             <span
               className={`text-display font-semibold leading-none ${
                 risks.blockedCount > 0 ? "text-danger" : "text-fg"
@@ -169,31 +159,21 @@ export function OverviewView({
               {risks.blockedCount}
             </span>
             <Text as="span" variant="caption" tone="muted">
-              项受阻
+              {risks.blockedCount > 0 ? "项待解除" : "推进顺畅"}
             </Text>
           </div>
-          <Text variant="caption" tone="muted" className="mt-2.5">
-            {risks.blockedCount > 0 ? "需优先协同解除卡点" : "当前推进顺畅"}
-          </Text>
         </button>
 
         <button
           type="button"
           onClick={() => onNavigateTab("gantt")}
-          className="group p-4 text-left transition-colors duration-[var(--duration-fast)] hover:bg-subtle/70"
+          className="group flex flex-col justify-start p-6 text-left transition-colors duration-[var(--duration-fast)] hover:bg-hover/60"
         >
-          <div className="flex items-center justify-between text-caption text-fg-secondary">
-            <span className="flex items-center gap-1.5">
-              <span
-                className={`h-1.5 w-1.5 rounded-pill ${
-                  risks.overdueCount > 0 ? "bg-warning-solid" : "bg-success-solid"
-                }`}
-              />
-              超期 / 临期预警
-            </span>
-            <ArrowUpRight className="h-3.5 w-3.5 text-fg-muted opacity-0 transition-opacity duration-[var(--duration-fast)] group-hover:opacity-100" />
+          <div className="flex items-center justify-between text-caption font-medium text-fg-muted">
+            <span>排期预警</span>
+            <ArrowUpRight className="h-4 w-4 text-fg-muted opacity-0 transition-opacity duration-[var(--duration-fast)] group-hover:opacity-100" />
           </div>
-          <div className="mt-2 flex items-baseline gap-2 tabular-nums">
+          <div className="mt-3 flex items-baseline gap-2 tabular-nums">
             <span
               className={`text-display font-semibold leading-none ${
                 risks.overdueCount > 0 ? "text-warning" : "text-fg"
@@ -205,21 +185,18 @@ export function OverviewView({
               超期 · {risks.dueSoonCount} 临期
             </Text>
           </div>
-          <Text variant="caption" tone="muted" className="mt-2.5">
-            前往甘特图微调排期
-          </Text>
         </button>
       </Card>
 
-      {/* Main Split: Left Milestones & Modules, Right Risks + Activity */}
-      <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+      {/* Main Split: Left Milestones & Modules (No Box-in-Box!), Right Risks + Activity */}
+      <div className="grid grid-cols-1 gap-8 lg:grid-cols-12">
         {/* Left: Milestone & Module List */}
         <Section
-          title="阶段里程碑与模块进度"
+          title="阶段里程碑"
           className="lg:col-span-7"
           action={
             <Button variant="ghost" size="xs" onClick={() => onNavigateTab("hierarchy")}>
-              展开 WBS 层级 →
+              查看 WBS →
             </Button>
           }
         >
@@ -227,31 +204,31 @@ export function OverviewView({
             <EmptyState
               title="暂无里程碑"
               description="请到「WBS 层级拆解」新建阶段与功能模块。"
-              className="border-dashed border-strong"
             />
           ) : (
-            <Card className="divide-y divide-hairline overflow-hidden">
+            <div className="divide-y divide-hairline border-t border-hairline">
               {milestones.map((ms) => {
                 const msModules = modules.filter((m) => m.milestoneId === ms.id);
                 return (
-                  <div key={ms.id} className="p-4">
+                  <div key={ms.id} className="py-5">
                     <div className="flex items-start justify-between gap-4">
                       <div className="min-w-0">
                         <Text variant="body" className="font-semibold tracking-tight">
                           {ms.name}
                         </Text>
                         {ms.description && (
-                          <Text variant="caption" tone="secondary" className="mt-0.5">
+                          <Text variant="caption" tone="secondary" className="mt-1">
                             {ms.description}
                           </Text>
                         )}
                       </div>
                       <div className="shrink-0 text-right tabular-nums">
-                        <Text variant="mono" className="font-semibold">
+                        <Text variant="label" className="font-mono-code font-semibold">
                           {ms.progress.percent}%
                         </Text>
-                        <Text variant="mono" tone="muted">
-                          {ms.progress.completed}/{ms.progress.total} · {ms.dueDate || "未定"}
+                        <Text variant="caption" tone="muted" className="font-mono-code">
+                          {ms.progress.completed}/{ms.progress.total}
+                          {ms.dueDate ? ` · ${ms.dueDate}` : ""}
                         </Text>
                       </div>
                     </div>
@@ -259,37 +236,37 @@ export function OverviewView({
                     <ProgressBar
                       percent={ms.progress.percent}
                       color="var(--accent)"
-                      height="h-1"
-                      className="mt-3"
+                      height="h-1.5"
+                      className="mt-3.5"
                     />
 
                     {msModules.length > 0 && (
-                      <div className="mt-3 divide-y divide-hairline rounded-control bg-subtle/55 px-3">
+                      <div className="mt-4 space-y-2.5 pl-1">
                         {msModules.map((mod) => (
                           <div
                             key={mod.id}
-                            className="flex items-center justify-between gap-3 py-2"
+                            className="flex items-center justify-between gap-4"
                           >
-                            <div className="flex min-w-0 items-center gap-2">
+                            <div className="flex min-w-0 items-center gap-2.5">
                               <span
-                                className="h-1.5 w-1.5 shrink-0 rounded-pill"
+                                className="h-2 w-2 shrink-0 rounded-pill"
                                 style={{ backgroundColor: mod.color }}
                               />
-                              <Text as="span" variant="label" className="truncate">
+                              <Text as="span" variant="label" tone="secondary" className="truncate font-normal">
                                 {mod.name}
                               </Text>
                             </div>
-                            <div className="flex shrink-0 items-center gap-3">
+                            <div className="flex shrink-0 items-center gap-3.5">
                               <ProgressBar
                                 percent={mod.progress.percent}
                                 height="h-1"
-                                className="hidden w-20 sm:block"
+                                className="hidden w-24 sm:block"
                               />
                               <Text
                                 as="span"
                                 variant="mono"
-                                tone="secondary"
-                                className="w-20 text-right"
+                                tone="muted"
+                                className="w-24 text-right"
                               >
                                 {mod.progress.completed}/{mod.progress.total} ({mod.progress.percent}%)
                               </Text>
@@ -303,29 +280,29 @@ export function OverviewView({
               })}
 
               {ungroupedModules.length > 0 && (
-                <div className="p-4">
-                  <Text variant="label" tone="secondary" className="font-semibold">
-                    未归属里程碑的功能模块
+                <div className="py-5">
+                  <Text variant="label" tone="muted" className="font-medium">
+                    其他功能模块
                   </Text>
-                  <div className="mt-2.5 divide-y divide-hairline rounded-control bg-subtle/55 px-3">
+                  <div className="mt-3 space-y-2.5 pl-1">
                     {ungroupedModules.map((mod) => (
-                      <div key={mod.id} className="flex items-center justify-between gap-3 py-2">
-                        <div className="flex min-w-0 items-center gap-2">
+                      <div key={mod.id} className="flex items-center justify-between gap-4">
+                        <div className="flex min-w-0 items-center gap-2.5">
                           <span
-                            className="h-1.5 w-1.5 shrink-0 rounded-pill"
+                            className="h-2 w-2 shrink-0 rounded-pill"
                             style={{ backgroundColor: mod.color }}
                           />
-                          <Text as="span" variant="label" className="truncate">
+                          <Text as="span" variant="label" tone="secondary" className="truncate font-normal">
                             {mod.name}
                           </Text>
                         </div>
-                        <div className="flex shrink-0 items-center gap-3">
+                        <div className="flex shrink-0 items-center gap-3.5">
                           <ProgressBar
                             percent={mod.progress.percent}
                             height="h-1"
-                            className="hidden w-20 sm:block"
+                            className="hidden w-24 sm:block"
                           />
-                          <Text as="span" variant="mono" tone="secondary" className="w-20 text-right">
+                          <Text as="span" variant="mono" tone="muted" className="w-24 text-right">
                             {mod.progress.completed}/{mod.progress.total} ({mod.progress.percent}%)
                           </Text>
                         </div>
@@ -334,40 +311,34 @@ export function OverviewView({
                   </div>
                 </div>
               )}
-            </Card>
+            </div>
           )}
         </Section>
 
         {/* Right: Risks & Activity */}
-        <div className="space-y-6 lg:col-span-5">
+        <div className="space-y-8 lg:col-span-5">
           {/* Risk Snapshot */}
           <Section
-            title="风险与阻塞"
+            title="焦点风险"
             action={
               <Button variant="ghost" size="xs" onClick={() => onNavigateTab("blockers")}>
-                全部风险 →
+                全部 →
               </Button>
             }
           >
-            <Card className="divide-y divide-hairline overflow-hidden">
-              {topRisks.length === 0 ? (
-                <div className="flex items-center justify-center gap-2 p-6 text-caption text-fg-muted">
-                  <span className="h-2 w-2 rounded-pill bg-success-solid" />
-                  <span>当前无阻塞或超期任务，项目推进健康</span>
-                </div>
-              ) : (
-                topRisks.map((task) => (
+            {topRisks.length === 0 ? (
+              <div className="rounded-card bg-subtle px-5 py-6 text-center text-caption text-fg-muted">
+                当前无阻塞或超期任务，项目推进健康
+              </div>
+            ) : (
+              <div className="divide-y divide-hairline border-t border-hairline">
+                {topRisks.map((task) => (
                   <button
                     key={task.id}
                     type="button"
                     onClick={() => onSelectTask(task.id)}
-                    className="group relative block w-full py-3 pl-4 pr-3.5 text-left transition-colors duration-[var(--duration-fast)] hover:bg-subtle/75"
+                    className="group -mx-3 block w-[calc(100%+1.5rem)] rounded-control px-3 py-3.5 text-left transition-colors duration-[var(--duration-fast)] hover:bg-subtle"
                   >
-                    <span
-                      className={`absolute inset-y-2.5 left-0 w-[2.5px] rounded-r-pill ${
-                        task.isBlocked ? "bg-danger-solid" : "bg-warning-solid"
-                      }`}
-                    />
                     <div className="flex items-center justify-between gap-2">
                       <div className="flex min-w-0 items-center gap-2">
                         <Text as="span" variant="mono" tone="muted">
@@ -384,23 +355,22 @@ export function OverviewView({
                     </div>
 
                     <Text
-                      variant="label"
-                      className="mt-1.5 truncate transition-colors group-hover:text-accent"
+                      variant="body"
+                      className="mt-1.5 truncate font-medium transition-colors group-hover:text-accent"
                     >
                       {task.title}
                     </Text>
 
                     {task.isBlocked && task.blockReason && (
-                      <div className="mt-1 flex items-start gap-1.5 text-caption leading-relaxed text-fg-secondary">
-                        <AlertOctagon className="mt-0.5 h-3 w-3 shrink-0 text-danger" />
-                        <span className="line-clamp-2">{task.blockReason}</span>
-                      </div>
+                      <Text variant="caption" tone="secondary" className="mt-1 line-clamp-2">
+                        {task.blockReason}
+                      </Text>
                     )}
 
                     <div className="mt-2.5 flex items-center justify-between">
                       <StatusPill name={task.status.name} color={task.status.color} />
                       {task.assignee && (
-                        <span className="flex items-center gap-1.5 text-caption text-fg-secondary">
+                        <span className="flex items-center gap-1.5 text-caption text-fg-muted">
                           <Avatar
                             name={task.assignee.name}
                             color={task.assignee.avatarColor}
@@ -411,43 +381,45 @@ export function OverviewView({
                       )}
                     </div>
                   </button>
-                ))
-              )}
-            </Card>
+                ))}
+              </div>
+            )}
           </Section>
 
           {/* Activity Stream */}
-          <Section title="人机协同动态">
-            <Card className="divide-y divide-hairline overflow-hidden">
-              {activities.length === 0 ? (
-                <div className="p-6 text-center text-caption text-fg-muted">暂无动态记录</div>
-              ) : (
-                activities.slice(0, 8).map((act) => (
-                  <div key={act.id} className="flex items-start gap-2.5 px-4 py-3">
+          <Section title="最新动态">
+            {activities.length === 0 ? (
+              <div className="rounded-card bg-subtle px-5 py-6 text-center text-caption text-fg-muted">
+                暂无动态记录
+              </div>
+            ) : (
+              <div className="divide-y divide-hairline border-t border-hairline">
+                {activities.slice(0, 7).map((act) => (
+                  <div key={act.id} className="flex items-start gap-3 py-3.5">
                     <Avatar
                       name={act.actorUser?.name ?? "系统"}
                       color={act.actorUser?.avatarColor ?? "#52525b"}
-                      size="xs"
+                      size="sm"
                       className="mt-0.5"
                     />
                     <div className="min-w-0 flex-1">
                       <div className="flex flex-wrap items-center gap-1.5">
-                        <Text as="span" variant="caption" className="font-medium">
+                        <Text as="span" variant="label" className="font-medium">
                           {act.actorUser?.name ?? "系统"}
                         </Text>
                         {act.actorType === "AGENT" && <AgentBadge tokenName={act.mcpTokenName} />}
-                        <Text as="span" variant="micro" tone="muted" className="ml-auto font-mono-code">
+                        <Text as="span" variant="caption" tone="muted" className="ml-auto font-mono-code">
                           {formatRelativeTime(act.createdAt)}
                         </Text>
                       </div>
-                      <Text variant="caption" tone="secondary" className="mt-0.5 leading-relaxed">
+                      <Text variant="caption" tone="secondary" className="mt-0.5">
                         {act.summary}
                       </Text>
                     </div>
                   </div>
-                ))
-              )}
-            </Card>
+                ))}
+              </div>
+            )}
           </Section>
         </div>
       </div>

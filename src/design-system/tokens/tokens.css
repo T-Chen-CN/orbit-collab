@@ -1,70 +1,70 @@
 /* ============================================================================
  * Orbit Design System — Single Source of Truth Tokens
- * Dual-theme: Paper (Light) & Obsidian (Dark)
+ * Dual-theme: Apple Clarity (Light) & Apple Obsidian (Dark)
  * ========================================================================== */
 
 :root {
   color-scheme: light;
 
-  /* Surfaces */
-  --bg-canvas: #fafafa;
-  --bg-sidebar: #f4f4f5;
+  /* Surfaces (Apple crisp white + signature #F5F5F7 neutral) */
+  --bg-canvas: #ffffff;
+  --bg-sidebar: #f5f5f7;
   --bg-surface: #ffffff;
   --bg-elevated: #ffffff;
-  --bg-subtle: #f1f1f3;
-  --bg-hover: #e9e9ed;
-  --bg-active: #e4e4e9;
-  --bg-overlay: rgba(9, 9, 11, 0.48);
+  --bg-subtle: #f5f5f7;
+  --bg-hover: #ebebef;
+  --bg-active: #e2e2e7;
+  --bg-overlay: rgba(0, 0, 0, 0.32);
 
-  /* Borders */
-  --border-hairline: rgba(9, 9, 11, 0.08);
-  --border-strong: rgba(9, 9, 11, 0.15);
+  /* Borders (Whisper-quiet neutral hairlines) */
+  --border-hairline: rgba(0, 0, 0, 0.07);
+  --border-strong: rgba(0, 0, 0, 0.14);
 
-  /* Foreground / Text (WCAG 2.1 AA >= 4.5:1 on all surfaces including hover) */
-  --text-primary: #09090b;
-  --text-secondary: #4a4a53;
-  --text-muted: #5a5a63;
-  --text-inverse: #fafafa;
+  /* Foreground / Text (Apple HIG calibrated ink, WCAG 2.1 AA >= 4.5:1) */
+  --text-primary: #1d1d1f;
+  --text-secondary: #515154;
+  --text-muted: #6e6e73;
+  --text-inverse: #ffffff;
 
-  /* Brand / Accent */
-  --accent: #2563eb;
-  --accent-hover: #1d4ed8;
-  --accent-soft: rgba(37, 99, 235, 0.09);
-  --accent-border: rgba(37, 99, 235, 0.25);
-  --btn-accent-bg: #2563eb;
-  --btn-accent-hover: #1d4ed8;
+  /* Brand / Accent (Apple Blue #0071E3) */
+  --accent: #0071e3;
+  --accent-hover: #0066cc;
+  --accent-soft: rgba(0, 113, 227, 0.08);
+  --accent-border: rgba(0, 113, 227, 0.22);
+  --btn-accent-bg: #0071e3;
+  --btn-accent-hover: #0066cc;
 
-  /* Primary Action */
-  --btn-primary-bg: #18181b;
-  --btn-primary-hover: #27272a;
-  --btn-primary-text: #fafafa;
+  /* Primary Action (Crisp Apple charcoal ink) */
+  --btn-primary-bg: #1d1d1f;
+  --btn-primary-hover: #333336;
+  --btn-primary-text: #ffffff;
 
-  /* Semantic Status Palette (Paper / Light) */
-  --status-success-fg: #047857;
-  --status-success-solid: #10b981;
-  --status-success-soft: rgba(16, 185, 129, 0.1);
-  --status-success-border: rgba(16, 185, 129, 0.26);
+  /* Semantic Status Palette (Light — Apple HIG restrained tones) */
+  --status-success-fg: #1d7a38;
+  --status-success-solid: #248a3d;
+  --status-success-soft: rgba(36, 138, 61, 0.08);
+  --status-success-border: rgba(36, 138, 61, 0.2);
 
-  --status-warning-fg: #b45309;
-  --status-warning-solid: #f59e0b;
-  --status-warning-soft: rgba(245, 158, 11, 0.11);
-  --status-warning-border: rgba(245, 158, 11, 0.28);
+  --status-warning-fg: #ad5700;
+  --status-warning-solid: #d97706;
+  --status-warning-soft: rgba(217, 119, 6, 0.09);
+  --status-warning-border: rgba(217, 119, 6, 0.22);
 
-  --status-danger-fg: #be123c;
-  --status-danger-solid: #e11d48;
-  --status-danger-soft: rgba(225, 29, 72, 0.1);
-  --status-danger-border: rgba(225, 29, 72, 0.25);
+  --status-danger-fg: #c41e2e;
+  --status-danger-solid: #d70015;
+  --status-danger-soft: rgba(215, 0, 21, 0.08);
+  --status-danger-border: rgba(215, 0, 21, 0.2);
 
-  --status-info-fg: #0369a1;
-  --status-info-solid: #0ea5e9;
-  --status-info-soft: rgba(14, 165, 233, 0.1);
-  --status-info-border: rgba(14, 165, 233, 0.25);
+  --status-info-fg: #0066cc;
+  --status-info-solid: #0071e3;
+  --status-info-soft: rgba(0, 113, 227, 0.08);
+  --status-info-border: rgba(0, 113, 227, 0.2);
 
-  /* Elevation / Shadows */
-  --shadow-xs: 0 1px 2px rgba(9, 9, 11, 0.04);
-  --shadow-sm: 0 1px 3px rgba(9, 9, 11, 0.06), 0 1px 2px -1px rgba(9, 9, 11, 0.04);
-  --shadow-popover: 0 10px 30px -6px rgba(9, 9, 11, 0.12), 0 0 0 1px rgba(9, 9, 11, 0.07);
-  --shadow-modal: 0 24px 60px -12px rgba(9, 9, 11, 0.22), 0 0 0 1px rgba(9, 9, 11, 0.08);
+  /* Elevation / Shadows (Clean diffused ambient shadows) */
+  --shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.04);
+  --shadow-sm: 0 2px 8px rgba(0, 0, 0, 0.045), 0 1px 2px rgba(0, 0, 0, 0.03);
+  --shadow-popover: 0 12px 32px -4px rgba(0, 0, 0, 0.1), 0 0 0 1px rgba(0, 0, 0, 0.06);
+  --shadow-modal: 0 24px 64px -12px rgba(0, 0, 0, 0.18), 0 0 0 1px rgba(0, 0, 0, 0.06);
 
   /* Z-Index Ladder */
   --z-sticky: 20;
@@ -84,76 +84,76 @@
   --ease-exit: cubic-bezier(0.4, 0, 1, 1);
 
   /* Canvas Grid / Misc */
-  --weekend-bg: rgba(9, 9, 11, 0.028);
-  --grid-dot: rgba(9, 9, 11, 0.08);
+  --weekend-bg: rgba(0, 0, 0, 0.022);
+  --grid-dot: rgba(0, 0, 0, 0.06);
 }
 
 .dark {
   color-scheme: dark;
 
-  /* Surfaces */
-  --bg-canvas: #09090b;
-  --bg-sidebar: #0d0d10;
-  --bg-surface: #121216;
-  --bg-elevated: #18181e;
-  --bg-subtle: #18181d;
-  --bg-hover: #202028;
-  --bg-active: #272731;
-  --bg-overlay: rgba(0, 0, 0, 0.62);
+  /* Surfaces (Pure neutral macOS Dark — zero blue/purple cast) */
+  --bg-canvas: #121214;
+  --bg-sidebar: #171719;
+  --bg-surface: #1c1c1e;
+  --bg-elevated: #242426;
+  --bg-subtle: #1a1a1c;
+  --bg-hover: #2c2c2e;
+  --bg-active: #363639;
+  --bg-overlay: rgba(0, 0, 0, 0.58);
 
   /* Borders */
-  --border-hairline: rgba(255, 255, 255, 0.075);
-  --border-strong: rgba(255, 255, 255, 0.15);
+  --border-hairline: rgba(255, 255, 255, 0.08);
+  --border-strong: rgba(255, 255, 255, 0.16);
 
-  /* Foreground / Text (WCAG 2.1 AA >= 4.5:1 on all dark surfaces including hover) */
-  --text-primary: #f4f4f5;
-  --text-secondary: #b4b4bd;
-  --text-muted: #93939e;
-  --text-inverse: #09090b;
+  /* Foreground / Text (WCAG 2.1 AA >= 4.5:1 across all dark surfaces) */
+  --text-primary: #f5f5f7;
+  --text-secondary: #a1a1a6;
+  --text-muted: #919196;
+  --text-inverse: #1d1d1f;
 
-  /* Brand / Accent (high-contrast #60a5fa text/badges; WCAG AA solid #2563eb for white-text buttons) */
-  --accent: #60a5fa;
-  --accent-hover: #93c5fd;
-  --accent-soft: rgba(59, 130, 246, 0.15);
-  --accent-border: rgba(96, 165, 250, 0.34);
-  --btn-accent-bg: #2563eb;
-  --btn-accent-hover: #1d4ed8;
+  /* Brand / Accent (Apple Dark Blue #2997FF) */
+  --accent: #2997ff;
+  --accent-hover: #4da8ff;
+  --accent-soft: rgba(41, 151, 255, 0.14);
+  --accent-border: rgba(41, 151, 255, 0.3);
+  --btn-accent-bg: #0071e3;
+  --btn-accent-hover: #0077ed;
 
   /* Primary Action */
-  --btn-primary-bg: #f4f4f5;
-  --btn-primary-hover: #e4e4e7;
-  --btn-primary-text: #09090b;
+  --btn-primary-bg: #f5f5f7;
+  --btn-primary-hover: #ffffff;
+  --btn-primary-text: #1d1d1f;
 
-  /* Semantic Status Palette (Obsidian / Dark) */
-  --status-success-fg: #34d399;
-  --status-success-solid: #10b981;
-  --status-success-soft: rgba(16, 185, 129, 0.14);
-  --status-success-border: rgba(16, 185, 129, 0.28);
+  /* Semantic Status Palette (Dark — Apple HIG system tones) */
+  --status-success-fg: #32d74b;
+  --status-success-solid: #30d158;
+  --status-success-soft: rgba(48, 209, 88, 0.13);
+  --status-success-border: rgba(48, 209, 88, 0.26);
 
-  --status-warning-fg: #fbbf24;
-  --status-warning-solid: #f59e0b;
-  --status-warning-soft: rgba(245, 158, 11, 0.14);
-  --status-warning-border: rgba(245, 158, 11, 0.28);
+  --status-warning-fg: #ffb340;
+  --status-warning-solid: #ff9f0a;
+  --status-warning-soft: rgba(255, 159, 10, 0.14);
+  --status-warning-border: rgba(255, 159, 10, 0.28);
 
-  --status-danger-fg: #fb7185;
-  --status-danger-solid: #e11d48;
-  --status-danger-soft: rgba(225, 29, 72, 0.16);
-  --status-danger-border: rgba(251, 113, 133, 0.32);
+  --status-danger-fg: #ff6961;
+  --status-danger-solid: #ff453a;
+  --status-danger-soft: rgba(255, 69, 58, 0.14);
+  --status-danger-border: rgba(255, 69, 58, 0.28);
 
-  --status-info-fg: #38bdf8;
-  --status-info-solid: #0ea5e9;
-  --status-info-soft: rgba(14, 165, 233, 0.14);
-  --status-info-border: rgba(14, 165, 233, 0.28);
+  --status-info-fg: #5ac8fa;
+  --status-info-solid: #64d2ff;
+  --status-info-soft: rgba(100, 210, 255, 0.13);
+  --status-info-border: rgba(100, 210, 255, 0.26);
 
   /* Elevation / Shadows */
   --shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.24);
-  --shadow-sm: 0 2px 6px rgba(0, 0, 0, 0.32);
-  --shadow-popover: 0 16px 40px -8px rgba(0, 0, 0, 0.65), 0 0 0 1px rgba(255, 255, 255, 0.09);
-  --shadow-modal: 0 28px 70px -12px rgba(0, 0, 0, 0.78), 0 0 0 1px rgba(255, 255, 255, 0.1);
+  --shadow-sm: 0 2px 10px rgba(0, 0, 0, 0.32);
+  --shadow-popover: 0 16px 40px -8px rgba(0, 0, 0, 0.6), 0 0 0 1px rgba(255, 255, 255, 0.09);
+  --shadow-modal: 0 28px 70px -12px rgba(0, 0, 0, 0.72), 0 0 0 1px rgba(255, 255, 255, 0.1);
 
   /* Canvas Grid / Misc */
   --weekend-bg: rgba(255, 255, 255, 0.025);
-  --grid-dot: rgba(255, 255, 255, 0.07);
+  --grid-dot: rgba(255, 255, 255, 0.06);
 }
 
 /* ============================================================================
@@ -213,37 +213,37 @@
   --color-info-soft: var(--status-info-soft);
   --color-info-border: var(--status-info-border);
 
-  /* Typography Scale (7 Semantic Levels) */
-  --text-display: 1.5rem;
-  --text-display--line-height: 1.25;
-  --text-display--letter-spacing: -0.025em;
+  /* Typography Scale (7 Crisp Integer Pixel Levels — CJK-Optimized) */
+  --text-display: 2rem; /* 32px */
+  --text-display--line-height: 1.18;
+  --text-display--letter-spacing: -0.03em;
 
-  --text-page-title: 1.1875rem;
-  --text-page-title--line-height: 1.3;
-  --text-page-title--letter-spacing: -0.02em;
+  --text-page-title: 1.5rem; /* 24px */
+  --text-page-title--line-height: 1.25;
+  --text-page-title--letter-spacing: -0.025em;
 
-  --text-section-title: 0.9375rem;
+  --text-section-title: 1rem; /* 16px */
   --text-section-title--line-height: 1.35;
   --text-section-title--letter-spacing: -0.015em;
 
-  --text-body: 0.84375rem;
-  --text-body--line-height: 1.5;
+  --text-body: 0.875rem; /* 14px */
+  --text-body--line-height: 1.6;
 
-  --text-label: 0.78125rem;
-  --text-label--line-height: 1.4;
+  --text-label: 0.8125rem; /* 13px */
+  --text-label--line-height: 1.45;
 
-  --text-caption: 0.71875rem;
-  --text-caption--line-height: 1.35;
+  --text-caption: 0.75rem; /* 12px */
+  --text-caption--line-height: 1.45;
 
-  --text-micro: 0.65625rem;
-  --text-micro--line-height: 1.25;
+  --text-micro: 0.6875rem; /* 11px — strictly mono/compact ticks */
+  --text-micro--line-height: 1.3;
 
-  /* Font Families */
+  /* Font Families (Latin-first: native SF Pro on macOS, self-hosted Inter Variable on Windows/Linux, then native CJK) */
   --font-sans:
-    "Inter", -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB",
-    "Microsoft YaHei UI", "Segoe UI", sans-serif;
+    -apple-system, BlinkMacSystemFont, "Inter Variable", "SF Pro Text", "Segoe UI",
+    "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans SC", sans-serif;
   --font-mono:
-    "JetBrains Mono", "Cascadia Code", "SF Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+    "JetBrains Mono Variable", "SF Mono", "Cascadia Code", ui-monospace, SFMono-Regular, Menlo, monospace;
 
   /* Elevation Shadows */
   --shadow-ds-xs: var(--shadow-xs);
@@ -252,11 +252,11 @@
   --shadow-ds-modal: var(--shadow-modal);
 }
 
-/* Theme-invariant Radii (non-inline @theme exposes both --radius-* CSS vars and rounded-* utilities without self-reference) */
+/* Theme-invariant Radii (Apple smooth continuous feel) */
 @theme {
-  --radius-control: 0.5rem;
-  --radius-card: 0.75rem;
-  --radius-modal: 1rem;
+  --radius-control: 0.5rem; /* 8px */
+  --radius-card: 0.875rem; /* 14px */
+  --radius-modal: 1.125rem; /* 18px */
   --radius-pill: 9999px;
 }
 

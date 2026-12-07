@@ -396,7 +396,7 @@ export function HierarchyView({
   const isEmptyProject = milestones.length === 0 && modules.length === 0 && tasks.length === 0;
 
   return (
-    <FadeIn className="mx-auto max-w-[1240px] space-y-5 px-6 py-6">
+    <FadeIn className="mx-auto max-w-[1200px] space-y-8 px-6 py-8 md:px-8">
       <PageHeader
         title="WBS 层级拆解与进度汇总"
         description="里程碑 → 功能模块 → 父任务 / 子任务，所有进度自动按已完成叶子任务占比向上汇总。"

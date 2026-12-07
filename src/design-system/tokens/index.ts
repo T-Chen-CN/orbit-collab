@@ -66,13 +66,13 @@ export const STATUS_TONES = [
 ];
 
 export const TYPOGRAPHY_SCALE = [
-  { level: "display", className: "text-display font-semibold", size: "24px", usage: "大标题 / 引导页主标题" },
-  { level: "page-title", className: "text-page-title font-semibold", size: "19px", usage: "视图页面标题（PageHeader）" },
-  { level: "section-title", className: "text-section-title font-semibold", size: "15px", usage: "卡片分组 / 弹窗与抽屉标题" },
-  { level: "body", className: "text-body", size: "13.5px", usage: "标准正文与输入内容" },
-  { level: "label", className: "text-label font-medium", size: "12.5px", usage: "表单标签 / 按钮 / 导航项" },
-  { level: "caption", className: "text-caption", size: "11.5px", usage: "辅助说明 / 徽章 / 元数据" },
-  { level: "micro", className: "text-micro font-medium", size: "10.5px", usage: "微型角标 / 表格列头" },
+  { level: "display", className: "text-display font-semibold", size: "32px", usage: "大标题 / 核心数字读数 / 引导页主标题" },
+  { level: "page-title", className: "text-page-title font-semibold", size: "24px", usage: "视图页面标题（PageHeader）" },
+  { level: "section-title", className: "text-section-title font-semibold", size: "16px", usage: "卡片分组 / 弹窗与抽屉标题" },
+  { level: "body", className: "text-body", size: "14px", usage: "标准正文与输入内容" },
+  { level: "label", className: "text-label font-medium", size: "13px", usage: "表单标签 / 按钮 / 导航项" },
+  { level: "caption", className: "text-caption", size: "12px", usage: "辅助说明 / 徽章 / 元数据" },
+  { level: "micro", className: "text-micro font-medium", size: "11px", usage: "微型角标 / 甘特刻度 / 紧凑列头" },
 ] as const;
 
 export const Z_INDEX_LADDER = [
@@ -86,7 +86,7 @@ export const Z_INDEX_LADDER = [
 
 export const RADIUS_SCALE = [
   { name: "control", value: "8px", utility: "rounded-control", usage: "按钮 / 输入框 / 选择器 / 下拉项" },
-  { name: "card", value: "12px", utility: "rounded-card", usage: "卡片 / 提示条 / 分组面板" },
-  { name: "modal", value: "16px", utility: "rounded-modal", usage: "模态弹窗 / 认证主卡片" },
+  { name: "card", value: "14px", utility: "rounded-card", usage: "卡片 / 提示条 / 分组面板" },
+  { name: "modal", value: "18px", utility: "rounded-modal", usage: "模态弹窗 / 认证主卡片" },
   { name: "pill", value: "9999px", utility: "rounded-pill", usage: "状态胶囊 / 头像 / 进度条" },
 ] as const;

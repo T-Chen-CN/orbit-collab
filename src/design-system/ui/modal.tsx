@@ -62,7 +62,7 @@ export function Modal({
         maxWidth
       )}
     >
-      <div className="flex shrink-0 items-start justify-between gap-3 border-b border-hairline px-5 py-4">
+      <div className="flex shrink-0 items-start justify-between gap-3 border-b border-hairline px-6 py-4">
         <div className="min-w-0">
           <Heading id={titleId} level="section" as="h3">
             {title}
@@ -83,7 +83,7 @@ export function Modal({
           <X className="h-4 w-4" aria-hidden="true" />
         </IconButton>
       </div>
-      <div className="min-h-0 flex-1 overflow-y-auto p-5">{children}</div>
+      <div className="min-h-0 flex-1 overflow-y-auto p-6">{children}</div>
     </ScaleDialog>
   );
 }

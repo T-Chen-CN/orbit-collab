@@ -54,7 +54,7 @@ export function SegmentedControl<T extends string>({
       role="radiogroup"
       aria-label={ariaLabel}
       className={cn(
-        "inline-flex items-center rounded-control border border-hairline bg-subtle p-0.5",
+        "inline-flex items-center rounded-control bg-subtle p-1",
         className
       )}
     >

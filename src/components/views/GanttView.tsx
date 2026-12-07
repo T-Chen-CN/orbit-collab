@@ -52,9 +52,9 @@ const ZOOM_PX: Record<ZoomMode, number> = {
   month: 12,
 };
 
-const LEFT_COL_W = 284;
-const ROW_HEIGHT = 40;
-const HEADER_HEIGHT = 48;
+const LEFT_COL_W = 312;
+const ROW_HEIGHT = 44;
+const HEADER_HEIGHT = 52;
 const UNASSIGNED_KEY = "__unassigned__";
 
 interface DragState {
@@ -1081,7 +1081,7 @@ export function GanttView({
   return (
     <div className="flex h-full flex-col">
       {/* Slim Single-Row Toolbar */}
-      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-hairline bg-canvas px-5 py-2">
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2.5 border-b border-hairline bg-canvas px-6 py-2.5">
         <div className="flex flex-wrap items-center gap-2.5">
           {/* Group Mode Switcher: By Module/WBS vs By Assignee */}
           <SegmentedControl

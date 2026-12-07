@@ -7,19 +7,19 @@ export const badgeVariants = cva(
   {
     variants: {
       tone: {
-        neutral: "border-hairline bg-subtle text-fg-secondary",
-        primary: "border-hairline bg-subtle text-fg",
-        accent: "border-accent-border bg-accent-soft text-accent",
-        success: "border-success-border bg-success-soft text-success",
-        warning: "border-warning-border bg-warning-soft text-warning",
-        danger: "border-danger-border bg-danger-soft text-danger",
-        info: "border-info-border bg-info-soft text-info",
+        neutral: "border-transparent bg-subtle text-fg-secondary",
+        primary: "border-transparent bg-subtle text-fg",
+        accent: "border-transparent bg-accent-soft text-accent",
+        success: "border-transparent bg-success-soft text-success",
+        warning: "border-transparent bg-warning-soft text-warning",
+        danger: "border-transparent bg-danger-soft text-danger",
+        info: "border-transparent bg-info-soft text-info",
       },
       size: {
         // Place leading-none AFTER text-* token so tailwind-merge v3 preserves line-height: 1
-        xs: "px-1.5 py-0.5 text-micro leading-none",
-        sm: "px-1.5 py-0.5 text-caption leading-none",
-        md: "px-2 py-1 text-caption leading-none",
+        xs: "px-1.5 py-1 text-micro leading-none",
+        sm: "px-2 py-1 text-caption leading-none",
+        md: "px-2.5 py-1.5 text-caption leading-none",
       },
       shape: {
         rounded: "rounded-md border",

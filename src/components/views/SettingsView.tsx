@@ -636,7 +636,7 @@ export function SettingsView({
   }
 
   return (
-    <FadeIn className="mx-auto max-w-[1100px] space-y-6 px-6 py-6">
+    <FadeIn className="mx-auto max-w-[1200px] space-y-8 px-6 py-8 md:px-8">
       <PageHeader
         title="个人安全、团队成员与工作流设置"
         description="成员角色同时作为网页端权限与个人 MCP Token 的最高权限上限；修改密码或停用账号会立即吊销既有登录会话。"

@@ -16,7 +16,6 @@ import { ApiClientError, authApi } from "@/client/api";
 import { OrbitLogoMark } from "@/components/domain";
 import {
   Alert,
-  Badge,
   Button,
   Card,
   FadeIn,
@@ -104,13 +103,13 @@ export function SetupView({
   }
 
   return (
-    <div className="orbit-dot-grid relative flex min-h-screen flex-col bg-canvas text-fg">
+    <div className="relative flex min-h-screen flex-col bg-canvas text-fg">
       {/* Integrated Top Bar */}
-      <header className="mx-auto flex w-full max-w-5xl items-center justify-between px-6 py-5">
+      <header className="mx-auto flex w-full max-w-5xl items-center justify-between px-6 py-6">
         <div className="flex items-center gap-2.5">
           <OrbitLogoMark size="md" />
           <div className="flex items-baseline gap-2">
-            <Text as="span" variant="label" className="font-semibold tracking-tight">
+            <Text as="span" variant="body" className="font-semibold tracking-tight">
               Orbit
             </Text>
             <Text as="span" variant="caption" tone="muted">
@@ -120,64 +119,64 @@ export function SetupView({
         </div>
 
         <Button
-          variant="secondary"
+          variant="subtle"
           size="sm"
           title="切换亮色/深色主题"
           onClick={() => setTheme(theme === "dark" ? "light" : "dark")}
         >
           {mounted && theme === "dark" ? (
             <>
-              <Sun className="h-3.5 w-3.5" />
+              <Sun className="h-4 w-4" />
               <span>浅色外观</span>
             </>
           ) : (
             <>
-              <Moon className="h-3.5 w-3.5" />
+              <Moon className="h-4 w-4" />
               <span>深色外观</span>
             </>
           )}
         </Button>
       </header>
 
-      <main className="mx-auto flex w-full max-w-5xl flex-1 items-center justify-center px-6 pb-12 pt-2">
-        <FadeIn y={10} className="w-full max-w-[900px]">
-          <Card className="grid grid-cols-1 overflow-hidden rounded-modal md:grid-cols-12">
+      <main className="mx-auto flex w-full max-w-5xl flex-1 items-center justify-center px-6 pb-16 pt-2">
+        <FadeIn y={10} className="w-full max-w-[920px]">
+          <Card className="grid grid-cols-1 overflow-hidden rounded-modal shadow-ds-sm md:grid-cols-12">
             {/* Left Guidance Panel */}
-            <div className="flex flex-col justify-between border-b border-hairline bg-sidebar p-8 md:col-span-6 md:border-b-0 md:border-r">
+            <div className="flex flex-col justify-between border-b border-hairline bg-sidebar p-9 md:col-span-6 md:border-b-0 md:border-r md:p-10">
               <div>
-                <Badge tone="neutral" shape="pill" size="md" className="bg-surface gap-1.5">
-                  <ShieldCheck className="h-3.5 w-3.5 text-accent" />
+                <div className="inline-flex items-center gap-1.5 text-caption font-medium text-accent">
+                  <ShieldCheck className="h-4 w-4" />
                   <span>空库检测 · 等待创建首位管理员</span>
-                </Badge>
+                </div>
 
-                <Heading level="display" as="h1" className="mt-4 leading-[1.3]">
+                <Heading level="display" as="h1" className="mt-3 leading-[1.22]">
                   初始化你的 Orbit 工作台
                 </Heading>
-                <Text variant="caption" tone="secondary" className="mt-2.5 leading-relaxed">
+                <Text variant="body" tone="secondary" className="mt-3">
                   当前数据库尚未创建任何账号。请在右侧设置首位系统管理员账号（ADMIN），无需在环境变量中明文存放密码。
                 </Text>
 
-                <Card elevation="flat" className="mt-6 divide-y divide-hairline overflow-hidden">
-                  <div className="flex items-start gap-3 p-3.5">
+                <div className="mt-7 divide-y divide-hairline border-t border-hairline">
+                  <div className="flex items-start gap-3 py-4">
                     <Lock className="mt-0.5 h-4 w-4 shrink-0 text-success" />
                     <div>
-                      <Text variant="label">一次性初始化，完成后永久锁定</Text>
-                      <Text variant="caption" tone="muted" className="mt-0.5 leading-relaxed">
+                      <Text variant="label" className="font-semibold">一次性初始化，完成后永久锁定</Text>
+                      <Text variant="caption" tone="muted" className="mt-1">
                         首位管理员创建成功后，初始化接口（/api/auth/setup）自动永久关闭，后续仅支持正常登录与后台增删成员。
                       </Text>
                     </div>
                   </div>
 
-                  <div className="flex items-start gap-3 p-3.5">
+                  <div className="flex items-start gap-3 py-4">
                     <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-accent" />
                     <div>
-                      <Text variant="label">创建后自动登录并进入工作台</Text>
-                      <Text variant="caption" tone="muted" className="mt-0.5 leading-relaxed">
+                      <Text variant="label" className="font-semibold">创建后自动登录并进入工作台</Text>
+                      <Text variant="caption" tone="muted" className="mt-1">
                         进入后即可创建研发项目、配置团队成员与工作流，并通过 OAuth 2.1 / PAT 接入 AI Agent MCP。
                       </Text>
                     </div>
                   </div>
-                </Card>
+                </div>
               </div>
 
               <Text variant="caption" tone="muted" className="mt-6 border-t border-hairline pt-4">
@@ -186,7 +185,7 @@ export function SetupView({
             </div>
 
             {/* Right Interactive Setup Form */}
-            <div className="flex flex-col justify-center bg-surface p-8 md:col-span-6">
+            <div className="flex flex-col justify-center bg-surface p-9 md:col-span-6 md:p-10">
               <Heading level="section" as="h2">
                 创建系统管理员账号
               </Heading>

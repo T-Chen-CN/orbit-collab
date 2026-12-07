@@ -1,4 +1,6 @@
 import type { Metadata } from "next";
+import "@fontsource-variable/inter";
+import "@fontsource-variable/jetbrains-mono";
 import { ThemeProvider } from "next-themes";
 import { MotionProvider } from "@/design-system/motion";
 import "./globals.css";
@@ -12,7 +14,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
   return (
     <html lang="zh-CN" suppressHydrationWarning>
       <body className="antialiased selection:bg-accent-soft selection:text-accent">
-        <ThemeProvider attribute="class" defaultTheme="dark" enableSystem={false}>
+        <ThemeProvider attribute="class" defaultTheme="light" enableSystem={false}>
           <MotionProvider>{children}</MotionProvider>
         </ThemeProvider>
       </body>

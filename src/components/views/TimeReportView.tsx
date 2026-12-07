@@ -173,7 +173,7 @@ export function TimeReportView({
         : "text-warning";
 
   return (
-    <FadeIn className="mx-auto max-w-[1200px] space-y-6 px-6 py-6">
+    <FadeIn className="mx-auto max-w-[1200px] space-y-8 px-6 py-8 md:px-8">
       <PageHeader
         title="工时复盘与效能报表"
         description="对比叶子任务预估工时与实际登记耗时，快速识别超支模块与个人负载偏差，支持导出 CSV。"

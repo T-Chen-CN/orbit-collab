@@ -55,7 +55,7 @@ export function BlockersView({
   }
 
   return (
-    <FadeIn className="mx-auto max-w-[1200px] space-y-6 px-6 py-6">
+    <FadeIn className="mx-auto max-w-[1200px] space-y-8 px-6 py-8 md:px-8">
       <PageHeader
         title="风险与阻塞预警"
         description="自动聚合所有被标记阻塞、已超期和 4 天内到期的未完成任务，快速协同解除卡点。"

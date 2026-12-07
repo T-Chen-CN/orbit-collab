@@ -603,7 +603,7 @@ export function TaskDetailDrawer({
                       setTitle(detail.title);
                     }
                   }}
-                  className="w-full rounded-control bg-transparent text-section-title font-semibold text-fg outline-none transition-shadow duration-[var(--duration-fast)] focus:ring-2 focus:ring-accent-soft disabled:opacity-70"
+                  className="w-full rounded-control bg-transparent text-page-title font-semibold text-fg outline-none transition-shadow duration-[var(--duration-fast)] focus:ring-2 focus:ring-accent-soft disabled:opacity-70"
                 />
                 <Textarea
                   disabled={!canEdit}
@@ -619,17 +619,17 @@ export function TaskDetailDrawer({
                     if (description !== detail.description) void patchField({ description });
                   }}
                   placeholder="补充任务需求背景、接口约定或验收标准..."
-                  className="resize-none text-caption leading-relaxed text-fg-secondary"
+                  className="resize-none text-body leading-relaxed text-fg-secondary"
                 />
               </div>
 
               {/* Blocker Callout Control */}
               <div
                 className={cn(
-                  "relative overflow-hidden rounded-card border p-3.5 transition-colors duration-[var(--duration-fast)]",
+                  "relative overflow-hidden rounded-card p-4 transition-colors duration-[var(--duration-fast)]",
                   detail.isBlocked
-                    ? "border-danger-border bg-danger-soft pl-4"
-                    : "border-hairline bg-sidebar"
+                    ? "bg-danger-soft pl-5"
+                    : "bg-subtle"
                 )}
               >
                 {detail.isBlocked && (
@@ -638,7 +638,7 @@ export function TaskDetailDrawer({
                 <div className="flex items-center justify-between gap-2">
                   <span className="flex items-center gap-2 text-label font-medium text-fg">
                     <AlertOctagon
-                      className={cn("h-3.5 w-3.5", detail.isBlocked ? "text-danger" : "text-fg-muted")}
+                      className={cn("h-4 w-4", detail.isBlocked ? "text-danger" : "text-fg-muted")}
                     />
                     独立阻塞标记（不改变当前阶段）
                   </span>
@@ -657,7 +657,7 @@ export function TaskDetailDrawer({
                   </Button>
                 </div>
                 <Collapse open={detail.isBlocked}>
-                  <div className="mt-2.5 flex gap-2">
+                  <div className="mt-3 flex gap-2">
                     <Input
                       size="sm"
                       disabled={!canEdit}
@@ -680,7 +680,7 @@ export function TaskDetailDrawer({
               </div>
 
               {/* Property Grid */}
-              <div className="grid grid-cols-2 gap-3 rounded-card border border-hairline bg-sidebar p-4">
+              <div className="grid grid-cols-2 gap-3.5 rounded-card bg-subtle p-5">
                 <Field label="工作流状态">
                   <Select
                     size="sm"

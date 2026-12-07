@@ -751,7 +751,7 @@ export function GitIntegrationView({
   }
 
   return (
-    <FadeIn className="mx-auto max-w-[1200px] space-y-6 px-6 py-6">
+    <FadeIn className="mx-auto max-w-[1200px] space-y-8 px-6 py-8 md:px-8">
       <PageHeader
         title="代码仓与全量 Git 动作追踪"
         description="通过 GitHub Webhook 与主动同步全量采集项目仓库的 Commit、PR、Branch、Tag、Release 等所有 Git 动作。系统不依赖正则猜测，也不自动修改任务状态；未归属任何任务的动作将显性标出，支持页面手动归属或通过 MCP 关联。"

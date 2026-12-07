@@ -20,7 +20,7 @@ export function Drawer({
   onClose,
   side = "right",
   disableEscape = false,
-  widthClass = "w-full max-w-[660px]",
+  widthClass = "w-full max-w-[700px]",
   className,
   ariaLabel = "详情抽屉",
   children,

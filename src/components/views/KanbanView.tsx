@@ -82,19 +82,19 @@ function KanbanCard({
       {...listeners}
       onClick={onClick}
       className={cn(
-        "group relative overflow-hidden rounded-control border border-hairline bg-surface px-3 py-2.5 shadow-ds-xs transition-[border-color,box-shadow,opacity] duration-[var(--duration-fast)] hover:border-strong",
+        "group relative overflow-hidden rounded-card border border-hairline bg-surface p-3.5 shadow-ds-xs transition-[border-color,box-shadow,opacity] duration-[var(--duration-fast)] hover:border-strong hover:shadow-ds-sm",
         canEdit ? "cursor-grab active:cursor-grabbing" : "cursor-pointer",
         isDragging && "opacity-40 ring-2 ring-accent"
       )}
     >
       {/* Left 2.5px semantic bar ONLY when blocked */}
       {task.isBlocked && (
-        <span className="absolute inset-y-0 left-0 w-[2.5px] bg-danger-solid" />
+        <span className="absolute inset-y-0 left-0 w-[3px] bg-danger-solid" />
       )}
 
       {/* Layer 1: Key + subtle markers + compact priority */}
       <div className="flex items-center justify-between gap-2">
-        <div className="flex min-w-0 items-center gap-1.5">
+        <div className="flex min-w-0 items-center gap-2">
           <Text as="span" variant="mono" tone="muted" className="font-medium">
             {task.key}
           </Text>
@@ -104,7 +104,7 @@ function KanbanCard({
             </Badge>
           )}
           {task.isBlocked && (
-            <span className="inline-flex items-center gap-0.5 text-micro font-medium text-danger">
+            <span className="inline-flex items-center gap-0.5 text-caption font-medium text-danger">
               <AlertOctagon className="h-3 w-3" />
               阻塞
             </span>
@@ -114,13 +114,13 @@ function KanbanCard({
       </div>
 
       {/* Layer 2: Crisp Title */}
-      <Text variant="label" className="mt-1.5 leading-snug">
+      <Text variant="body" className="mt-2 font-medium leading-snug">
         {task.title}
       </Text>
 
       {/* Single-line subtle blocker reason */}
       {task.isBlocked && task.blockReason && (
-        <div className="mt-1.5 truncate text-caption text-fg-secondary" title={task.blockReason}>
+        <div className="mt-2 truncate rounded-control bg-subtle px-2.5 py-1.5 text-caption text-fg-secondary" title={task.blockReason}>
           <span className="text-danger">卡点：</span>
           {task.blockReason}
         </div>
@@ -128,9 +128,9 @@ function KanbanCard({
 
       {/* Tags row */}
       {(moduleName || task.roleTag) && (
-        <div className="mt-2 flex flex-wrap items-center gap-1.5">
+        <div className="mt-2.5 flex flex-wrap items-center gap-2">
           {moduleName && (
-            <span className="inline-flex max-w-[130px] items-center gap-1 truncate text-caption text-fg-secondary">
+            <span className="inline-flex max-w-[150px] items-center gap-1.5 truncate text-caption text-fg-muted">
               <span
                 className="h-1.5 w-1.5 shrink-0 rounded-pill"
                 style={{ backgroundColor: moduleColor || "#71717a" }}
@@ -142,32 +142,32 @@ function KanbanCard({
         </div>
       )}
 
-      {/* Layer 3: Compact single-line metadata footer */}
-      <div className="mt-2.5 flex items-center justify-between gap-2 border-t border-hairline pt-2 text-caption text-fg-muted">
-        <div className="flex min-w-0 items-center gap-2 whitespace-nowrap tabular-nums">
+      {/* Layer 3: Quiet borderless metadata footer */}
+      <div className="mt-3 flex items-center justify-between gap-2 text-caption text-fg-muted">
+        <div className="flex min-w-0 items-center gap-2.5 whitespace-nowrap tabular-nums">
           {task.subtaskCount > 0 && (
-            <span className="inline-flex items-center gap-0.5 font-mono-code">
-              <CheckSquare className="h-3 w-3" />
+            <span className="inline-flex items-center gap-1 font-mono-code">
+              <CheckSquare className="h-3.5 w-3.5" />
               {task.progress.completed}/{task.progress.total}
             </span>
           )}
           {task.gitEventCount > 0 && (
             <span
-              className="inline-flex items-center gap-0.5 font-mono-code text-accent"
+              className="inline-flex items-center gap-1 font-mono-code text-accent"
               title={`已关联 ${task.gitEventCount} 条 Git 动作`}
             >
-              <GitCommitHorizontal className="h-3 w-3" />
+              <GitCommitHorizontal className="h-3.5 w-3.5" />
               {task.gitEventCount}
             </span>
           )}
           {task.dueDate && (
             <span
               className={cn(
-                "inline-flex items-center gap-0.5 font-mono-code",
+                "inline-flex items-center gap-1 font-mono-code",
                 task.isOverdue && "font-medium text-warning"
               )}
             >
-              <Calendar className="h-3 w-3" />
+              <Calendar className="h-3.5 w-3.5" />
               {task.dueDate.slice(5)}
             </span>
           )}
@@ -176,7 +176,7 @@ function KanbanCard({
           ) : null}
         </div>
         {task.assignee && (
-          <Avatar name={task.assignee.name} color={task.assignee.avatarColor} size="xs" />
+          <Avatar name={task.assignee.name} color={task.assignee.avatarColor} size="sm" />
         )}
       </div>
     </div>
@@ -228,12 +228,12 @@ function KanbanColumn({
     <div
       ref={setNodeRef}
       className={cn(
-        "flex h-full w-[268px] shrink-0 flex-col rounded-card transition-colors duration-[var(--duration-fast)]",
-        isOver ? "bg-accent-soft ring-1 ring-inset ring-accent-border" : "bg-sidebar/70"
+        "flex h-full w-[300px] shrink-0 flex-col rounded-card transition-colors duration-[var(--duration-fast)]",
+        isOver ? "bg-accent-soft ring-1 ring-inset ring-accent-border" : "bg-subtle"
       )}
     >
       {/* Column Header */}
-      <div className="flex items-center justify-between px-3 py-2.5">
+      <div className="flex items-center justify-between px-3.5 py-3">
         <div className="flex items-center gap-2">
           <span className="h-2 w-2 rounded-pill" style={{ backgroundColor: status.color }} />
           <Text as="span" variant="label" className="font-semibold">
@@ -245,13 +245,13 @@ function KanbanColumn({
         </div>
         {canWrite && (
           <IconButton size="xs" onClick={() => setAdding(true)} title="在该列快速创建任务">
-            <Plus className="h-3.5 w-3.5" />
+            <Plus className="h-4 w-4" />
           </IconButton>
         )}
       </div>
 
       {/* Cards List */}
-      <div className="flex-1 space-y-2 overflow-y-auto px-2 pb-2.5">
+      <div className="flex-1 space-y-2.5 overflow-y-auto px-2.5 pb-3">
         <SortableContext items={tasks.map((t) => t.id)} strategy={verticalListSortingStrategy}>
           {tasks.map((t) => {
             const mod = t.moduleId ? modulesMap.get(t.moduleId) : undefined;
@@ -546,7 +546,7 @@ export function KanbanView({
   return (
     <div className="flex h-full flex-col">
       {/* Slim Unified Filter Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-hairline bg-canvas px-5 py-2.5">
+      <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-hairline bg-canvas px-6 py-3">
         <div className="flex flex-wrap items-center gap-2">
           <div className="relative">
             <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-fg-muted" />
@@ -622,14 +622,14 @@ export function KanbanView({
       </div>
 
       {/* Horizontal Board Canvas */}
-      <div className="flex-1 overflow-x-auto p-4">
+      <div className="flex-1 overflow-x-auto p-6">
         <DndContext
           sensors={sensors}
           collisionDetection={closestCorners}
           onDragStart={handleDragStart}
           onDragEnd={handleDragEnd}
         >
-          <div className="flex h-full min-h-[540px] gap-3">
+          <div className="flex h-full min-h-[540px] gap-4">
             {statuses.map((st) => (
               <KanbanColumn
                 key={st.id}
@@ -648,12 +648,12 @@ export function KanbanView({
             {activeDragTask && (
               <Card
                 elevation="elevated"
-                className="w-[256px] rotate-[1deg] rounded-control border-accent-border p-3 shadow-ds-popover"
+                className="w-[292px] rotate-[1deg] rounded-card border-accent-border p-3.5 shadow-ds-popover"
               >
                 <Text variant="mono" tone="muted">
                   {activeDragTask.key}
                 </Text>
-                <Text variant="label" className="mt-1">
+                <Text variant="body" className="mt-1 font-medium">
                   {activeDragTask.title}
                 </Text>
               </Card>

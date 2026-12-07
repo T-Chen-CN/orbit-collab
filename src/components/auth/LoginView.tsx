@@ -60,13 +60,13 @@ export function LoginView({
   }
 
   return (
-    <div className="orbit-dot-grid relative flex min-h-screen flex-col bg-canvas text-fg">
+    <div className="relative flex min-h-screen flex-col bg-canvas text-fg">
       {/* Integrated Top Bar */}
-      <header className="mx-auto flex w-full max-w-5xl items-center justify-between px-6 py-5">
+      <header className="mx-auto flex w-full max-w-5xl items-center justify-between px-6 py-6">
         <div className="flex items-center gap-2.5">
           <OrbitLogoMark size="md" />
           <div className="flex items-baseline gap-2">
-            <Text as="span" variant="label" className="font-semibold tracking-tight">
+            <Text as="span" variant="body" className="font-semibold tracking-tight">
               Orbit
             </Text>
             <Text as="span" variant="caption" tone="muted">
@@ -76,19 +76,19 @@ export function LoginView({
         </div>
 
         <Button
-          variant="secondary"
+          variant="subtle"
           size="sm"
           title="切换亮色/深色主题"
           onClick={() => setTheme(theme === "dark" ? "light" : "dark")}
         >
           {mounted && theme === "dark" ? (
             <>
-              <Sun className="h-3.5 w-3.5" />
+              <Sun className="h-4 w-4" />
               <span>浅色外观</span>
             </>
           ) : (
             <>
-              <Moon className="h-3.5 w-3.5" />
+              <Moon className="h-4 w-4" />
               <span>深色外观</span>
             </>
           )}
@@ -96,23 +96,17 @@ export function LoginView({
       </header>
 
       {/* Main Centered Split Card */}
-      <main className="mx-auto flex w-full max-w-5xl flex-1 items-center justify-center px-6 pb-12 pt-2">
-        <FadeIn y={10} className="w-full max-w-[900px]">
-          <Card className="grid grid-cols-1 overflow-hidden rounded-modal md:grid-cols-12">
+      <main className="mx-auto flex w-full max-w-5xl flex-1 items-center justify-center px-6 pb-16 pt-2">
+        <FadeIn y={10} className="w-full max-w-[920px]">
+          <Card className="grid grid-cols-1 overflow-hidden rounded-modal shadow-ds-sm md:grid-cols-12">
             {/* Left: Editorial Intro & Quick Demo Switcher */}
-            <div className="flex flex-col justify-between border-b border-hairline bg-sidebar p-8 md:col-span-7 md:border-b-0 md:border-r">
+            <div className="flex flex-col justify-between border-b border-hairline bg-sidebar p-9 md:col-span-7 md:border-b-0 md:border-r md:p-10">
               <div>
-                <Badge
-                  tone="neutral"
-                  shape="pill"
-                  size="md"
-                  dotColor="var(--accent)"
-                  className="bg-surface gap-1.5"
-                >
+                <Text variant="caption" tone="accent" className="font-medium">
                   AI 原生研发项目协作平台
-                </Badge>
+                </Text>
 
-                <Heading level="display" as="h1" className="mt-4 leading-[1.3]">
+                <Heading level="display" as="h1" className="mt-3 leading-[1.22]">
                   排期、负载与 AI 协同，
                   <br />
                   在同一条轨道上清晰运转
@@ -120,66 +114,66 @@ export function LoginView({
 
                 {hasDemoUsers ? (
                   <>
-                    <Text variant="caption" tone="secondary" className="mt-2.5 leading-relaxed">
-                      当前处于本地演示模式，点击下方任意角色可一键体验对应权限视图：
+                    <Text variant="body" tone="secondary" className="mt-3.5">
+                      本地演示模式已就绪，点击任意角色快速进入：
                     </Text>
-                    <StaggerGroup className="mt-4 grid grid-cols-1 gap-2 sm:grid-cols-2">
+                    <StaggerGroup className="mt-5 grid grid-cols-1 gap-2.5 sm:grid-cols-2">
                       {demoUsers.map((u) => (
                         <StaggerItem key={u.id}>
                           <button
                             type="button"
                             disabled={loading}
                             onClick={() => doLogin(u.email, "orbit123")}
-                            className="group flex w-full items-center justify-between rounded-card border border-hairline bg-surface px-3 py-2.5 text-left transition-[border-color,box-shadow] duration-[var(--duration-fast)] ease-[var(--ease-standard)] hover:border-strong hover:shadow-ds-xs disabled:opacity-50"
+                            className="group flex w-full items-center justify-between rounded-card border border-hairline bg-surface px-3.5 py-3 text-left transition-[border-color,box-shadow] duration-[var(--duration-fast)] ease-[var(--ease-standard)] hover:border-strong hover:shadow-ds-xs disabled:opacity-50"
                           >
-                            <div className="flex min-w-0 items-center gap-2.5">
-                              <Avatar name={u.name} color={u.avatarColor} size="sm" />
+                            <div className="flex min-w-0 items-center gap-3">
+                              <Avatar name={u.name} color={u.avatarColor} size="md" />
                               <div className="min-w-0">
                                 <div className="flex items-center gap-1.5">
-                                  <Text as="span" variant="label" className="truncate">
+                                  <Text as="span" variant="label" className="truncate font-semibold">
                                     {u.name}
                                   </Text>
                                   <Badge tone="neutral" size="xs">
                                     {ROLE_LABEL[u.role] ?? u.role}
                                   </Badge>
                                 </div>
-                                <Text variant="caption" tone="muted" className="truncate">
+                                <Text variant="caption" tone="muted" className="mt-0.5 truncate">
                                   {u.title}
                                 </Text>
                               </div>
                             </div>
-                            <ArrowRight className="h-3.5 w-3.5 shrink-0 text-fg-muted opacity-0 transition-[opacity,transform] duration-[var(--duration-fast)] ease-[var(--ease-standard)] group-hover:translate-x-0.5 group-hover:opacity-100" />
+                            <ArrowRight className="h-4 w-4 shrink-0 text-fg-muted opacity-0 transition-[opacity,transform] duration-[var(--duration-fast)] ease-[var(--ease-standard)] group-hover:translate-x-0.5 group-hover:opacity-100" />
                           </button>
                         </StaggerItem>
                       ))}
                     </StaggerGroup>
                   </>
                 ) : (
-                  <Text variant="body" tone="secondary" className="mt-3 leading-relaxed">
+                  <Text variant="body" tone="secondary" className="mt-4">
                     使用工作邮箱登录 Orbit 工作台，统一管理 WBS 拆解、执行看板、DAG
                     依赖甘特图、成员产能矩阵与 OAuth 2.1 远程 MCP 接入。
                   </Text>
                 )}
               </div>
 
-              <div className="mt-7 grid grid-cols-3 gap-2 border-t border-hairline pt-5 text-caption text-fg-muted">
-                <div className="flex items-center gap-1.5">
-                  <CalendarRange className="h-3.5 w-3.5 shrink-0 text-fg-secondary" />
+              <div className="mt-8 grid grid-cols-3 gap-3 border-t border-hairline pt-5 text-caption text-fg-muted">
+                <div className="flex items-center gap-2">
+                  <CalendarRange className="h-4 w-4 shrink-0 text-fg-secondary" />
                   <span className="truncate">甘特级联排期</span>
                 </div>
-                <div className="flex items-center gap-1.5">
-                  <Bot className="h-3.5 w-3.5 shrink-0 text-fg-secondary" />
-                  <span className="truncate">标准 MCP 服务端</span>
+                <div className="flex items-center gap-2">
+                  <Bot className="h-4 w-4 shrink-0 text-fg-secondary" />
+                  <span className="truncate">标准 MCP 服务</span>
                 </div>
-                <div className="flex items-center gap-1.5">
-                  <ShieldCheck className="h-3.5 w-3.5 shrink-0 text-fg-secondary" />
+                <div className="flex items-center gap-2">
+                  <ShieldCheck className="h-4 w-4 shrink-0 text-fg-secondary" />
                   <span className="truncate">人机同权审计</span>
                 </div>
               </div>
             </div>
 
             {/* Right: Focused Login Form */}
-            <div className="flex flex-col justify-center bg-surface p-8 md:col-span-5">
+            <div className="flex flex-col justify-center bg-surface p-9 md:col-span-5 md:p-10">
               <div>
                 <Heading level="section" as="h2">
                   账号密码登录

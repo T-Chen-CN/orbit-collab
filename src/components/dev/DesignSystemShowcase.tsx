@@ -111,7 +111,7 @@ export function DesignSystemShowcase() {
                 </Badge>
               </div>
               <Text variant="caption" tone="muted">
-                Obsidian &amp; Paper 双主题单一数据源 · Tokens / Motion / UI Kit
+                Apple Clarity &amp; Obsidian 双主题单一数据源 · Tokens / Motion / UI Kit
               </Text>
             </div>
           </div>

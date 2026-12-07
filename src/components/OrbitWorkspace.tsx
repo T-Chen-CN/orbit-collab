@@ -31,7 +31,6 @@ import { TaskDetailDrawer } from "@/components/drawer/TaskDetailDrawer";
 import { OrbitLogoMark } from "@/components/domain";
 import {
   Avatar,
-  Badge,
   Button,
   Drawer,
   Field,
@@ -792,43 +791,41 @@ export function OrbitWorkspace() {
     {
       label: "规划与执行",
       items: [
-        { id: "overview", label: "项目总览", icon: <LayoutDashboard className="h-[15px] w-[15px]" /> },
-        { id: "hierarchy", label: "WBS 层级拆解", icon: <ListTree className="h-[15px] w-[15px]" /> },
-        { id: "kanban", label: "执行看板", icon: <Kanban className="h-[15px] w-[15px]" /> },
-        { id: "gantt", label: "甘特排期", icon: <CalendarRange className="h-[15px] w-[15px]" /> },
+        { id: "overview", label: "项目总览", icon: <LayoutDashboard className="h-4 w-4" /> },
+        { id: "hierarchy", label: "WBS 层级拆解", icon: <ListTree className="h-4 w-4" /> },
+        { id: "kanban", label: "执行看板", icon: <Kanban className="h-4 w-4" /> },
+        { id: "gantt", label: "甘特排期", icon: <CalendarRange className="h-4 w-4" /> },
       ],
     },
     {
       label: "人力与洞察",
       items: [
-        { id: "workload", label: "人员负载矩阵", icon: <Users className="h-[15px] w-[15px]" /> },
+        { id: "workload", label: "人员负载矩阵", icon: <Users className="h-4 w-4" /> },
         {
           id: "blockers",
           label: "风险与阻塞",
-          icon: <AlertOctagon className="h-[15px] w-[15px]" />,
+          icon: <AlertOctagon className="h-4 w-4" />,
           badge: riskBadgeCount > 0 ? riskBadgeCount : undefined,
           badgeTone: "bg-danger-soft text-danger",
         },
-        { id: "reports", label: "工时复盘报表", icon: <BarChart3 className="h-[15px] w-[15px]" /> },
+        { id: "reports", label: "工时复盘报表", icon: <BarChart3 className="h-4 w-4" /> },
       ],
     },
     {
       label: "集成与配置",
       items: [
-        { id: "git", label: "GitHub 代码联动", icon: <GitPullRequest className="h-[15px] w-[15px]" /> },
+        { id: "git", label: "GitHub 代码联动", icon: <GitPullRequest className="h-4 w-4" /> },
         {
           id: "mcp",
           label: "AI 插件中心",
-          icon: <Bot className="h-[15px] w-[15px]" />,
-          badge: "MCP",
-          badgeTone: "bg-subtle text-fg-muted border border-hairline",
+          icon: <Bot className="h-4 w-4" />,
         },
         {
           id: "settings",
           label: "团队与工作流",
-          icon: <Settings className="h-[15px] w-[15px]" />,
+          icon: <Settings className="h-4 w-4" />,
           badge: isAdmin && availableUpdateVersion ? `v${availableUpdateVersion}` : undefined,
-          badgeTone: "bg-accent-soft text-accent border border-accent-border",
+          badgeTone: "bg-accent-soft text-accent",
         },
       ],
     },
@@ -841,8 +838,8 @@ export function OrbitWorkspace() {
   const renderSidebarContent = (isMobileDrawer: boolean) => (
     <>
       {/* Brand + Theme Toggle */}
-      <div className="flex h-12 shrink-0 items-center justify-between px-3.5">
-        <div className="flex items-center gap-2">
+      <div className="flex h-14 shrink-0 items-center justify-between px-4">
+        <div className="flex items-center gap-2.5">
           <OrbitLogoMark size="sm" />
           <Text as="span" variant="body" className="font-semibold tracking-tight">
             Orbit
@@ -856,20 +853,21 @@ export function OrbitWorkspace() {
                   if (isMobileDrawer) setMobileNavOpen(false);
                 }}
                 title={`当前 v${appVersion.version}，发现新版本 v${availableUpdateVersion}，点击前往升级`}
-                className="inline-flex items-center gap-1 rounded-pill border border-accent-border bg-accent-soft px-1.5 py-0.5 font-mono-code text-micro font-medium text-accent transition-colors hover:bg-accent/15"
+                className="inline-flex items-center gap-1 rounded-pill bg-accent-soft px-2 py-0.5 font-mono-code text-micro font-medium text-accent transition-colors hover:bg-accent/15"
               >
                 <span className="h-1.5 w-1.5 rounded-pill bg-accent" />
                 <span>v{appVersion.version}</span>
               </button>
             ) : (
-              <Badge
-                tone="neutral"
-                size="xs"
+              <Text
+                as="span"
+                variant="micro"
+                tone="muted"
                 title={`Orbit v${appVersion.version} (${appVersion.commitSha})`}
                 className="font-mono-code"
               >
                 v{appVersion.version}
-              </Badge>
+              </Text>
             ))}
         </div>
 
@@ -879,19 +877,19 @@ export function OrbitWorkspace() {
           title={mounted && theme === "dark" ? "切换为浅色外观" : "切换为深色外观"}
         >
           {mounted && theme === "dark" ? (
-            <Sun className="h-3.5 w-3.5" />
+            <Sun className="h-4 w-4" />
           ) : (
-            <Moon className="h-3.5 w-3.5" />
+            <Moon className="h-4 w-4" />
           )}
         </IconButton>
       </div>
 
       {/* Compact Project Switcher Dropdown */}
-      <div ref={isMobileDrawer ? undefined : projectMenuRef} className="relative px-2.5 pb-2">
+      <div ref={isMobileDrawer ? undefined : projectMenuRef} className="relative px-3 pb-3">
         <button
           type="button"
           onClick={() => setProjectMenuOpen((v) => !v)}
-          className="flex w-full items-center justify-between gap-2 rounded-control border border-hairline bg-surface px-2.5 py-2 text-left shadow-ds-xs transition-colors duration-[var(--duration-fast)] hover:border-strong"
+          className="flex w-full items-center justify-between gap-2 rounded-control border border-hairline bg-surface px-3 py-2.5 text-left shadow-ds-xs transition-colors duration-[var(--duration-fast)] hover:border-strong"
         >
           {activeProject ? (
             <div className="flex min-w-0 items-center gap-2">
@@ -993,10 +991,10 @@ export function OrbitWorkspace() {
       </div>
 
       {/* Grouped Navigation Links */}
-      <nav aria-label="主导航" className="flex-1 space-y-4 overflow-y-auto px-2.5 py-2">
+      <nav aria-label="主导航" className="flex-1 space-y-5 overflow-y-auto px-3 py-2">
         {navGroups.map((group) => (
           <div key={group.label}>
-            <div className="mb-1 px-2 text-micro font-semibold tracking-wider text-fg-muted">
+            <div className="mb-1.5 px-2.5 text-caption font-medium text-fg-muted">
               {group.label}
             </div>
             <div className="space-y-0.5">
@@ -1012,23 +1010,23 @@ export function OrbitWorkspace() {
                       if (isMobileDrawer) setMobileNavOpen(false);
                     }}
                     className={cn(
-                      "group relative flex w-full items-center justify-between rounded-control px-2.5 py-1.5 text-label transition-colors duration-[var(--duration-fast)]",
+                      "group relative flex w-full items-center justify-between rounded-control px-2.5 py-2 text-label transition-colors duration-[var(--duration-fast)]",
                       active
-                        ? "bg-hover font-medium text-fg"
-                        : "text-fg-secondary hover:bg-hover/60 hover:text-fg"
+                        ? "font-medium text-fg"
+                        : "text-fg-secondary hover:bg-hover/70 hover:text-fg"
                     )}
                   >
                     {active && !isMobileDrawer && (
                       <TabIndicator
                         layoutId="orbit-sidebar-nav-indicator"
-                        className="absolute bottom-1.5 left-0 top-1.5 w-[2.5px] rounded-pill bg-accent"
+                        className="absolute inset-0 rounded-control bg-surface shadow-ds-xs dark:bg-hover dark:shadow-none"
                       />
                     )}
-                    <span className="flex items-center gap-2.5">
+                    <span className="relative z-10 flex items-center gap-2.5">
                       <span
                         className={cn(
                           "transition-colors duration-[var(--duration-fast)]",
-                          active ? "text-fg" : "text-fg-muted group-hover:text-fg-secondary"
+                          active ? "text-accent" : "text-fg-muted group-hover:text-fg-secondary"
                         )}
                       >
                         {item.icon}
@@ -1038,7 +1036,7 @@ export function OrbitWorkspace() {
                     {item.badge !== undefined && (
                       <span
                         className={cn(
-                          "rounded-md px-1.5 py-0.5 font-mono-code text-micro font-semibold leading-none tabular-nums",
+                          "relative z-10 rounded-pill px-2 py-0.5 font-mono-code text-micro font-semibold leading-none tabular-nums",
                           item.badgeTone
                         )}
                       >
@@ -1054,7 +1052,7 @@ export function OrbitWorkspace() {
       </nav>
 
       {/* Compact User Footer with subtle SSE live dot */}
-      <div className="border-t border-hairline px-3 py-2.5">
+      <div className="border-t border-hairline px-3.5 py-3">
         <div className="flex items-center justify-between gap-2">
           <div className="flex min-w-0 items-center gap-2.5">
             <div className="relative shrink-0">
@@ -1093,7 +1091,7 @@ export function OrbitWorkspace() {
   return (
     <div className="flex h-screen overflow-hidden bg-canvas text-fg">
       {/* Left Navigation Sidebar (Desktop) */}
-      <aside className="hidden w-[236px] shrink-0 flex-col border-r border-hairline bg-sidebar md:flex">
+      <aside className="hidden w-[248px] shrink-0 flex-col border-r border-hairline bg-sidebar md:flex">
         {renderSidebarContent(false)}
       </aside>
 
@@ -1102,7 +1100,7 @@ export function OrbitWorkspace() {
         open={mobileNavOpen}
         onClose={() => setMobileNavOpen(false)}
         side="left"
-        widthClass="w-[260px]"
+        widthClass="w-[272px]"
         ariaLabel="主导航菜单"
         className="bg-sidebar"
       >
@@ -1112,8 +1110,8 @@ export function OrbitWorkspace() {
       {/* Main Content Area */}
       <div className="flex min-w-0 flex-1 flex-col">
         {/* Clean Slim Top Header */}
-        <header className="relative z-dropdown isolate flex h-12 shrink-0 items-center justify-between border-b border-hairline bg-canvas px-4 md:px-5">
-          <div className="flex min-w-0 items-center gap-2 text-caption">
+        <header className="relative z-dropdown isolate flex h-14 shrink-0 items-center justify-between border-b border-hairline bg-canvas/85 px-5 backdrop-blur-md md:px-7">
+          <div className="flex min-w-0 items-center gap-2 text-label">
             <IconButton
               size="sm"
               onClick={() => setMobileNavOpen(true)}
@@ -1126,47 +1124,47 @@ export function OrbitWorkspace() {
             {workspace ? (
               <>
                 <span
-                  className="h-2 w-2 shrink-0 rounded-[2px]"
+                  className="h-2 w-2 shrink-0 rounded-[3px]"
                   style={{ backgroundColor: workspace.project.color }}
                 />
                 <Text as="span" variant="mono" tone="muted" className="font-medium">
                   {workspace.project.key}
                 </Text>
                 <span className="text-strong">/</span>
-                <Text as="span" variant="label" className="truncate font-semibold">
+                <Text as="span" variant="body" className="truncate font-semibold">
                   {allNavItems.find((n) => n.id === activeTab)?.label}
                 </Text>
               </>
             ) : (
-              <Text as="span" variant="label" className="font-semibold">
+              <Text as="span" variant="body" className="font-semibold">
                 {allNavItems.find((n) => n.id === activeTab)?.label}
               </Text>
             )}
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2.5">
             <Button
-              variant="secondary"
+              variant="subtle"
               size="sm"
               onClick={() => setCommandPaletteOpen(true)}
               title="打开全局命令面板 (Ctrl+K)"
-              className="gap-2 border-hairline px-2.5 text-fg-muted hover:not-disabled:border-strong hover:not-disabled:bg-surface hover:not-disabled:text-fg"
+              className="gap-2.5 px-3 text-fg-muted hover:not-disabled:text-fg"
             >
               <Search className="h-3.5 w-3.5" />
-              <span className="hidden md:inline">搜索任务或指令...</span>
-              <kbd className="rounded border border-hairline bg-subtle px-1.5 py-0.5 font-mono-code text-micro leading-none text-fg-muted">
+              <span className="hidden md:inline">搜索任务或指令</span>
+              <kbd className="rounded bg-surface px-1.5 py-0.5 font-mono-code text-micro leading-none text-fg-muted shadow-ds-xs">
                 ⌘K
               </kbd>
             </Button>
 
             {canWrite && workspace && (
               <Button
-                variant="primary"
+                variant="accent"
                 size="sm"
                 onClick={openNewTaskModal}
                 title="新建任务 (快捷键 C)"
               >
-                <Plus className="h-3.5 w-3.5" />
+                <Plus className="h-4 w-4" />
                 <span>新建任务</span>
               </Button>
             )}

@@ -448,7 +448,7 @@ export function McpCenterView({
   const visibleTokens = showInactive ? scopedTokens : activeScopedTokens;
 
   return (
-    <FadeIn className="mx-auto max-w-[1160px] space-y-6 px-6 py-6">
+    <FadeIn className="mx-auto max-w-[1200px] space-y-8 px-6 py-8 md:px-8">
       {/* Header + Current Orbit Server URL Pill */}
       <PageHeader
         title="AI 插件与接入中心"

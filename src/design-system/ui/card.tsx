@@ -9,16 +9,16 @@ export const cardVariants = cva("rounded-card border bg-surface", {
       flat: "border-hairline",
       raised: "border-hairline shadow-ds-xs",
       elevated: "border-hairline bg-elevated shadow-ds-sm",
-      subtle: "border-hairline bg-subtle",
+      subtle: "border-transparent bg-subtle",
     },
     padding: {
       none: "",
-      sm: "p-3.5",
+      sm: "p-4",
       md: "p-5",
       lg: "p-6",
     },
     interactive: {
-      true: "cursor-pointer transition-[border-color,background-color,box-shadow] duration-[var(--duration-fast)] ease-[var(--ease-standard)] hover:border-strong",
+      true: "cursor-pointer transition-[border-color,background-color,box-shadow] duration-[var(--duration-fast)] ease-[var(--ease-standard)] hover:border-strong hover:shadow-ds-sm",
       false: "",
     },
   },
@@ -125,18 +125,18 @@ export function PageHeader({
   className?: string;
 }) {
   return (
-    <div className={cn("flex flex-wrap items-end justify-between gap-3", className)}>
+    <div className={cn("flex flex-wrap items-end justify-between gap-4", className)}>
       <div className="min-w-0">
         <Heading level="page" as="h1">
           {title}
         </Heading>
         {description && (
-          <Text variant="caption" tone="secondary" className="mt-1">
+          <Text variant="body" tone="secondary" className="mt-1.5">
             {description}
           </Text>
         )}
       </div>
-      {actions && <div className="flex shrink-0 items-center gap-2">{actions}</div>}
+      {actions && <div className="flex shrink-0 items-center gap-2.5">{actions}</div>}
     </div>
   );
 }
@@ -157,9 +157,9 @@ export function Section({
   children: React.ReactNode;
 }) {
   return (
-    <section className={cn("space-y-3", className)}>
+    <section className={cn("space-y-3.5", className)}>
       <div className="flex items-center justify-between gap-2">
-        <div className="flex items-center gap-2 text-label font-semibold text-fg">
+        <div className="flex items-center gap-2 text-section-title font-semibold text-fg">
           {dotColor && (
             <span
               className="h-2 w-2 shrink-0 rounded-pill"
