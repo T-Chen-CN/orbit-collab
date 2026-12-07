@@ -153,7 +153,7 @@ docker compose -f docker-compose.prod.yml start orbit
 
 # 方式二（CLI 备选 / 源码级更新）：宿主机安全升级脚本（同步变更 Caddyfile / compose 时使用）
 ./deploy/upgrade.sh                                                     # 升级至最新 main
-./deploy/upgrade.sh v1.5.4                                              # 或升级至指定 GitHub Release 版本
+./deploy/upgrade.sh v1.5.5                                              # 或升级至指定 GitHub Release 版本
 ./deploy/upgrade.sh --rollback                                          # 仅回滚至上一健康版本镜像与 Git 引用
 ./deploy/upgrade.sh --rollback --restore-db ~/orbit-backups/pre-upgrade-.../orbit.dump  # 同时回滚数据库
 ```
