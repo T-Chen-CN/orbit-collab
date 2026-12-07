@@ -578,7 +578,7 @@ export function McpCenterView({
                         快捷方式：一键唤起 Cursor 挂载远程 MCP
                       </Text>
                       <Text as="div" variant="micro" tone="secondary" className="mt-0.5">
-                        点击直接唤起 Cursor 写入当前 Orbit 端点并走 OAuth 2.1 授权（如需同时装上 .mdc 规则与 Skills，请发送下方提示词）
+                        点击直接唤起 Cursor 写入当前 Orbit 端点并走 OAuth 2.1 授权，自动内置核心准则与官方 Skill 资源（如需同时装上本地 .mdc 规则与斜杠指令，可发送下方提示词）
                       </Text>
                     </div>
                     <a

@@ -3,10 +3,20 @@ import {
   CallToolRequestSchema,
   GetPromptRequestSchema,
   ListPromptsRequestSchema,
+  ListResourcesRequestSchema,
   ListToolsRequestSchema,
+  ReadResourceRequestSchema,
   type Prompt,
+  type ReadResourceResult,
+  type Resource,
   type Tool,
 } from "@modelcontextprotocol/sdk/types.js";
+import {
+  ORBIT_BRIDGE_MCP_INSTRUCTIONS,
+  ORBIT_SKILL_RESOURCE_URI,
+  ORBIT_SKILL_RESOURCES,
+  type OrbitSkillResourceDoc,
+} from "../../../src/shared/generated/orbit-skill";
 import {
   clearProfileCredentials,
   deriveProfileName,
@@ -26,6 +36,92 @@ import {
 } from "./oauth-client";
 
 const REFRESH_SKEW_MS = 5 * 60 * 1000; // Proactively refresh 5 minutes before expiry
+const PLUGINS_REPO_URL = "https://github.com/T-Chen-CN/orbit-plugins";
+const RELEASES_URL = "https://github.com/T-Chen-CN/orbit-collab/releases/latest";
+
+interface ParsedSemver {
+  major: number;
+  minor: number;
+  patch: number;
+  prerelease: string[];
+}
+
+function parseSemver(input: string): ParsedSemver | null {
+  const cleaned = input.trim().replace(/^v/i, "");
+  const match = cleaned.match(/^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/);
+  if (!match) return null;
+  return {
+    major: Number(match[1]),
+    minor: Number(match[2]),
+    patch: Number(match[3]),
+    prerelease: match[4] ? match[4].split(".") : [],
+  };
+}
+
+function isNewerSemver(latest: string, current: string): boolean {
+  const a = parseSemver(latest);
+  const b = parseSemver(current);
+  if (!a || !b) return false;
+
+  if (a.major !== b.major) return a.major > b.major;
+  if (a.minor !== b.minor) return a.minor > b.minor;
+  if (a.patch !== b.patch) return a.patch > b.patch;
+
+  if (a.prerelease.length === 0 && b.prerelease.length === 0) return false;
+  if (a.prerelease.length === 0) return true;
+  if (b.prerelease.length === 0) return false;
+
+  const len = Math.max(a.prerelease.length, b.prerelease.length);
+  for (let i = 0; i < len; i += 1) {
+    const idA = a.prerelease[i];
+    const idB = b.prerelease[i];
+    if (idA === undefined) return false;
+    if (idB === undefined) return true;
+    if (idA === idB) continue;
+
+    const numA = /^\d+$/.test(idA);
+    const numB = /^\d+$/.test(idB);
+    if (numA && numB) return Number(idA) > Number(idB);
+    if (numA !== numB) return !numA;
+    return idA > idB;
+  }
+  return false;
+}
+
+function extractServerVersion(account: unknown): string | null {
+  if (!account || typeof account !== "object") return null;
+  const raw = (account as Record<string, unknown>).serverVersion;
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim().replace(/^v/i, "");
+  return trimmed || null;
+}
+
+interface PluginUpdateNotice {
+  updateAvailable: true;
+  pluginVersion: string;
+  serverVersion: string;
+  pluginsRepoUrl: string;
+  releasesUrl: string;
+  updateHint: string;
+}
+
+function buildPluginUpdateNotice(
+  localVersion: string,
+  serverVersion: string | null
+): PluginUpdateNotice | null {
+  if (!serverVersion || !isNewerSemver(serverVersion, localVersion)) {
+    return null;
+  }
+  const normalizedLocal = localVersion.trim().replace(/^v/i, "");
+  return {
+    updateAvailable: true,
+    pluginVersion: normalizedLocal,
+    serverVersion,
+    pluginsRepoUrl: PLUGINS_REPO_URL,
+    releasesUrl: RELEASES_URL,
+    updateHint: `检测到 Orbit 服务端已升级至 v${serverVersion}（当前本地插件版本为 v${normalizedLocal}）。服务端最新版完整 Skill 已可通过 MCP Resource \`${ORBIT_SKILL_RESOURCE_URI}\` 实时读取；如需同步更新本地插件连接器、本地 SKILL.md 与斜杠指令，请提醒用户更新官方插件（${PLUGINS_REPO_URL}）或重新下载新版 .mcpb 安装包（${RELEASES_URL}）。`,
+  };
+}
 
 export interface OrbitBridgeOptions {
   version: string;
@@ -163,6 +259,32 @@ const LOCAL_TOOLS: Tool[] = [
 
 const LOCAL_TOOL_NAMES = new Set(LOCAL_TOOLS.map((t) => t.name));
 
+const BUNDLED_SKILL_RESOURCES: Resource[] = ORBIT_SKILL_RESOURCES.map(
+  ({ uri, name, title, description, mimeType }) => ({
+    uri,
+    name,
+    title,
+    description,
+    mimeType,
+  })
+);
+
+const BUNDLED_SKILL_BY_URI = new Map<string, OrbitSkillResourceDoc>(
+  ORBIT_SKILL_RESOURCES.map((doc) => [doc.uri, doc])
+);
+
+function bundledSkillReadResult(doc: OrbitSkillResourceDoc): ReadResourceResult {
+  return {
+    contents: [
+      {
+        uri: doc.uri,
+        mimeType: doc.mimeType,
+        text: doc.text,
+      },
+    ],
+  };
+}
+
 function textResult(data: unknown, isError = false) {
   return {
     ...(isError ? { isError: true } : {}),
@@ -218,7 +340,9 @@ export function createOrbitBridgeServer(options: OrbitBridgeOptions) {
       capabilities: {
         tools: { listChanged: true },
         prompts: { listChanged: true },
+        resources: { listChanged: true },
       },
+      instructions: ORBIT_BRIDGE_MCP_INSTRUCTIONS,
     }
   );
 
@@ -353,6 +477,7 @@ export function createOrbitBridgeServer(options: OrbitBridgeOptions) {
     await Promise.allSettled([
       server.sendToolListChanged(),
       server.sendPromptListChanged(),
+      server.sendResourceListChanged(),
     ]);
   }
 
@@ -403,6 +528,51 @@ export function createOrbitBridgeServer(options: OrbitBridgeOptions) {
       name: request.params.name,
       arguments: request.params.arguments ?? {},
     });
+  });
+
+  // ---- ListResources & ReadResource: expose modular official Skill docs (prefer remote when connected) ----
+  server.setRequestHandler(ListResourcesRequestSchema, async () => {
+    const profile = getActiveProfile();
+    if (!profile?.accessToken) {
+      return { resources: BUNDLED_SKILL_RESOURCES };
+    }
+    try {
+      const remote = await postRemoteRpc<{ resources?: Resource[] }>(profile, "resources/list", {});
+      const remoteResources = Array.isArray(remote?.resources) ? remote.resources : [];
+      const remoteUris = new Set(remoteResources.map((r) => r.uri));
+      const missingBundled = BUNDLED_SKILL_RESOURCES.filter((r) => !remoteUris.has(r.uri));
+      return {
+        resources: [...remoteResources, ...missingBundled],
+      };
+    } catch {
+      return { resources: BUNDLED_SKILL_RESOURCES };
+    }
+  });
+
+  server.setRequestHandler(ReadResourceRequestSchema, async (request) => {
+    const uri = request.params.uri;
+    const bundledDoc = BUNDLED_SKILL_BY_URI.get(uri);
+    const profile = getActiveProfile();
+    if (profile?.accessToken) {
+      try {
+        const remote = await postRemoteRpc<ReadResourceResult>(profile, "resources/read", { uri });
+        if (remote && Array.isArray(remote.contents) && remote.contents.length > 0) {
+          return remote;
+        }
+      } catch (err) {
+        if (!bundledDoc) {
+          throw err;
+        }
+      }
+    }
+
+    if (bundledDoc) {
+      return bundledSkillReadResult(bundledDoc);
+    }
+
+    throw new Error(
+      `未找到资源 ${uri}（未连接 Orbit 服务器时仅支持读取内置官方指南资源 ${ORBIT_SKILL_RESOURCE_URI} 及其专题文档）。`
+    );
   });
 
   // ---- CallTool: handle local orbit_* tools OR transparently proxy to remote Orbit ----
@@ -585,6 +755,9 @@ export function createOrbitBridgeServer(options: OrbitBridgeOptions) {
               }
             : null;
 
+        const serverVersion = extractServerVersion(account);
+        const pluginUpdate = buildPluginUpdateNotice(options.version, serverVersion);
+
         let hint: string | undefined;
         if (pendingSummary?.status === "pending") {
           hint =
@@ -592,10 +765,15 @@ export function createOrbitBridgeServer(options: OrbitBridgeOptions) {
         } else if (!active?.accessToken) {
           hint =
             "当前尚未登录 Orbit，请调用 orbit_connect 并传入你的服务器地址（例如 https://orbit.your-company.com）。";
+        } else if (pluginUpdate) {
+          hint = pluginUpdate.updateHint;
         }
 
         return textResult({
           configPath,
+          pluginVersion: options.version,
+          serverVersion,
+          pluginUpdate,
           activeProfile: active
             ? {
                 name: active.name,
@@ -659,13 +837,51 @@ export function createOrbitBridgeServer(options: OrbitBridgeOptions) {
         );
       }
 
-      return await postRemoteRpc<{
+      const remoteResult = await postRemoteRpc<{
         content: Array<{ type: "text"; text: string }>;
         isError?: boolean;
       }>(active, "tools/call", {
         name,
         arguments: args,
       });
+
+      if (
+        name === "whoami" &&
+        !remoteResult.isError &&
+        Array.isArray(remoteResult.content) &&
+        remoteResult.content[0]?.type === "text" &&
+        typeof remoteResult.content[0].text === "string"
+      ) {
+        try {
+          const parsed = JSON.parse(remoteResult.content[0].text) as Record<string, unknown>;
+          const serverVersion = extractServerVersion(parsed);
+          const pluginUpdate = buildPluginUpdateNotice(options.version, serverVersion);
+          if (pluginUpdate) {
+            return {
+              ...remoteResult,
+              content: [
+                {
+                  type: "text" as const,
+                  text: JSON.stringify(
+                    {
+                      ...parsed,
+                      pluginVersion: pluginUpdate.pluginVersion,
+                      pluginUpdateHint: pluginUpdate.updateHint,
+                    },
+                    null,
+                    2
+                  ),
+                },
+                ...remoteResult.content.slice(1),
+              ],
+            };
+          }
+        } catch {
+          // non-JSON whoami payload; pass through unchanged
+        }
+      }
+
+      return remoteResult;
     } catch (err) {
       return textResult(err instanceof Error ? err.message : String(err), true);
     }

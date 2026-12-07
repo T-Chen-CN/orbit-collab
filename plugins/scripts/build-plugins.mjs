@@ -133,6 +133,19 @@ function copyFile(src, dest) {
   fs.copyFileSync(src, dest);
 }
 
+function copyDirRecursive(srcDir, destDir) {
+  fs.mkdirSync(destDir, { recursive: true });
+  for (const entry of fs.readdirSync(srcDir, { withFileTypes: true })) {
+    const srcPath = path.join(srcDir, entry.name);
+    const destPath = path.join(destDir, entry.name);
+    if (entry.isDirectory()) {
+      copyDirRecursive(srcPath, destPath);
+    } else if (entry.isFile()) {
+      fs.copyFileSync(srcPath, destPath);
+    }
+  }
+}
+
 // Clean output directory
 fs.rmSync(distRoot, { recursive: true, force: true });
 fs.mkdirSync(pluginRepoDir, { recursive: true });
@@ -140,14 +153,14 @@ fs.mkdirSync(pluginRepoDir, { recursive: true });
 // Read single-source assets
 const bridgeCode = fs.readFileSync(bridgeBundlePath);
 const logoSvg = fs.readFileSync(path.join(sourceDir, "assets", "logo.svg"), "utf8");
-const skillMd = fs.readFileSync(path.join(sourceDir, "skills", "orbit", "SKILL.md"), "utf8");
+const skillSourceDir = path.join(sourceDir, "skills", "orbit");
 const agentsRulesMd = fs.readFileSync(path.join(sourceDir, "rules", "AGENTS.md"), "utf8");
 const commandFiles = ["standup.md", "sync-git.md", "review-time.md"];
 
 // 1. Copy shared core bundle & assets into plugins/dist/orbit-plugins/
 copyFile(bridgeBundlePath, path.join(pluginRepoDir, "dist", "orbit-mcp.mjs"));
 writeText(path.join(pluginRepoDir, "assets", "logo.svg"), logoSvg);
-writeText(path.join(pluginRepoDir, "skills", "orbit", "SKILL.md"), skillMd);
+copyDirRecursive(skillSourceDir, path.join(pluginRepoDir, "skills", "orbit"));
 writeText(path.join(pluginRepoDir, "rules", "AGENTS.md"), agentsRulesMd);
 for (const cmdFile of commandFiles) {
   copyFile(
@@ -174,7 +187,7 @@ const geminiMd = [
   "",
   "## 快速连接",
   "- 首次使用时调用 `orbit_connect` 并传入你的 Orbit 服务器地址（例如 `https://orbit.your-company.com`），将返回的授权链接直接交给用户在系统浏览器中打开并同意 OAuth 2.1 授权（严禁使用内置浏览器代开）。",
-  "- 完整 33 个工具分类与协作 SOP 见 `skills/orbit/SKILL.md`。",
+  "- 完整 33 个工具分类与协作 SOP 总纲见 `skills/orbit/SKILL.md`（按场景拆分在 `skills/orbit/references/*.md`，也可直接读取 MCP Resource `orbit://docs/skill` 及各专题资源）。",
   "",
 ].join("\n");
 writeText(path.join(pluginRepoDir, "GEMINI.md"), geminiMd);
@@ -483,12 +496,23 @@ for (const rel of requiredJsonFiles) {
   JSON.parse(fs.readFileSync(full, "utf8"));
 }
 
+if (!fs.existsSync(path.join(pluginRepoDir, "skills", "orbit", "SKILL.md"))) {
+  throw new Error("Missing built skills/orbit/SKILL.md in plugins/dist/orbit-plugins.");
+}
+const builtRefDir = path.join(pluginRepoDir, "skills", "orbit", "references");
+const builtRefs = fs.existsSync(builtRefDir)
+  ? fs.readdirSync(builtRefDir).filter((f) => f.endsWith(".md"))
+  : [];
+if (builtRefs.length === 0) {
+  throw new Error("Expected modular Skill reference files under skills/orbit/references/.");
+}
+
 if (mcpbBuffer.readUInt32LE(0) !== 0x04034b50) {
   throw new Error("Generated .mcpb archive does not start with valid ZIP local file header.");
 }
 
 console.log(
-  `[orbit-plugins] Built multi-harness repo at ${path.relative(repoRoot, pluginRepoDir)} (${requiredJsonFiles.length} manifests verified)`
+  `[orbit-plugins] Built multi-harness repo at ${path.relative(repoRoot, pluginRepoDir)} (${requiredJsonFiles.length} manifests, ${builtRefs.length} skill references verified)`
 );
 console.log(
   `[orbit-plugins] Built Claude Desktop bundle ${path.relative(repoRoot, mcpbPath)} (${(mcpbBuffer.length / 1024).toFixed(1)} KB)`

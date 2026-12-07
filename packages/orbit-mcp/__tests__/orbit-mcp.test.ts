@@ -9,6 +9,11 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { afterEach, describe, expect, it } from "vitest";
 import { createOrbitBridgeServer } from "../src/bridge-server";
 import {
+  ORBIT_SKILL_MARKDOWN,
+  ORBIT_SKILL_RESOURCES,
+  ORBIT_SKILL_RESOURCE_URI,
+} from "../../../src/shared/generated/orbit-skill";
+import {
   clearProfileCredentials,
   deriveProfileName,
   loadConfig,
@@ -242,6 +247,48 @@ describe("orbit-mcp bridge E2E: OAuth 2.1 PKCE login, dynamic tools, refresh rot
           return;
         }
 
+        if (rpc.method === "resources/list") {
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(
+            JSON.stringify({
+              jsonrpc: "2.0",
+              id: rpc.id,
+              result: {
+                resources: [
+                  {
+                    uri: ORBIT_SKILL_RESOURCE_URI,
+                    name: "orbit-skill",
+                    title: "Orbit Remote Skill",
+                    mimeType: "text/markdown",
+                  },
+                ],
+              },
+            })
+          );
+          return;
+        }
+
+        if (rpc.method === "resources/read") {
+          const uri = rpc.params?.uri;
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(
+            JSON.stringify({
+              jsonrpc: "2.0",
+              id: rpc.id,
+              result: {
+                contents: [
+                  {
+                    uri,
+                    mimeType: "text/markdown",
+                    text: "# Remote Updated Orbit Skill\n\nServer-side latest SOP.",
+                  },
+                ],
+              },
+            })
+          );
+          return;
+        }
+
         if (rpc.method === "tools/call") {
           const toolName = rpc.params?.name;
           res.writeHead(200, { "Content-Type": "application/json" });
@@ -255,7 +302,7 @@ describe("orbit-mcp bridge E2E: OAuth 2.1 PKCE login, dynamic tools, refresh rot
                     type: "text",
                     text: JSON.stringify(
                       toolName === "whoami"
-                        ? { name: "测试研发", role: "MEMBER" }
+                        ? { name: "测试研发", role: "MEMBER", serverVersion: "1.6.0" }
                         : { projects: [{ key: "CORE", name: "核心系统" }] }
                     ),
                   },
@@ -310,7 +357,27 @@ describe("orbit-mcp bridge E2E: OAuth 2.1 PKCE login, dynamic tools, refresh rot
         mcpClient.connect(clientTransport),
       ]);
 
-      // 1. Before login: only 4 local orbit_* tools are exposed (zero startup errors, no orbit_invoke)
+      // 1. Before login: protocol instructions + bundled Skill resource + 4 local orbit_* tools
+      const bridgeInstructions = mcpClient.getInstructions();
+      expect(bridgeInstructions).toContain("orbit_connect");
+      expect(bridgeInstructions).toContain(ORBIT_SKILL_RESOURCE_URI);
+
+      const initialResources = await mcpClient.listResources();
+      expect(initialResources.resources.map((r) => r.uri)).toEqual(
+        ORBIT_SKILL_RESOURCES.map((r) => r.uri)
+      );
+      const initialSkill = await mcpClient.readResource({ uri: ORBIT_SKILL_RESOURCE_URI });
+      expect(initialSkill.contents[0]).toMatchObject({
+        uri: ORBIT_SKILL_RESOURCE_URI,
+        mimeType: "text/markdown",
+        text: ORBIT_SKILL_MARKDOWN,
+      });
+      const initialGitDoc = await mcpClient.readResource({ uri: "orbit://docs/git-attribution" });
+      expect(initialGitDoc.contents[0]).toMatchObject({
+        uri: "orbit://docs/git-attribution",
+        mimeType: "text/markdown",
+      });
+
       const initialTools = await mcpClient.listTools();
       expect(initialTools.tools.map((t) => t.name).sort()).toEqual([
         "orbit_connect",
@@ -383,6 +450,19 @@ describe("orbit-mcp bridge E2E: OAuth 2.1 PKCE login, dynamic tools, refresh rot
       const prompts = await mcpClient.listPrompts();
       expect(prompts.prompts.map((p) => p.name)).toEqual(["daily_standup"]);
 
+      // After login: bridge proxies remote resources/read so server-side Skill updates propagate automatically,
+      // while merging any bundled topic resources missing from the remote list.
+      const connectedResources = await mcpClient.listResources();
+      expect(connectedResources.resources.map((r) => r.uri)).toEqual(
+        expect.arrayContaining(ORBIT_SKILL_RESOURCES.map((r) => r.uri))
+      );
+      const remoteSkill = await mcpClient.readResource({ uri: ORBIT_SKILL_RESOURCE_URI });
+      expect(remoteSkill.contents[0]).toMatchObject({
+        uri: ORBIT_SKILL_RESOURCE_URI,
+        mimeType: "text/markdown",
+        text: "# Remote Updated Orbit Skill\n\nServer-side latest SOP.",
+      });
+
       // 4. Simulate server-side access_token expiry -> bridge catches 401, rotates refresh token & retries transparently!
       currentAccessToken = "orb_oat_force_expired_on_server";
       const projRes = await mcpClient.callTool({
@@ -397,7 +477,7 @@ describe("orbit-mcp bridge E2E: OAuth 2.1 PKCE login, dynamic tools, refresh rot
       // Rotated token was persisted to config file
       expect(loadConfig(configPath).profiles.company.accessToken).toBe("orb_oat_rotated_1");
 
-      // 5. Status check & logout
+      // 5. Status check & version comparison notice (mock server 1.6.0 > local plugin 1.5.2)
       const statusRes = await mcpClient.callTool({ name: "orbit_connection_status", arguments: {} });
       const statusJson = JSON.parse(
         (statusRes.content as Array<{ type: string; text: string }>)[0].text
@@ -405,6 +485,20 @@ describe("orbit-mcp bridge E2E: OAuth 2.1 PKCE login, dynamic tools, refresh rot
       expect(statusJson.activeProfile.authenticated).toBe(true);
       expect(statusJson.pendingAuthorization).toBeNull();
       expect(statusJson.account.name).toBe("测试研发");
+      expect(statusJson.pluginVersion).toBe("1.5.2");
+      expect(statusJson.serverVersion).toBe("1.6.0");
+      expect(statusJson.pluginUpdate?.updateAvailable).toBe(true);
+      expect(statusJson.hint).toContain("v1.6.0");
+      expect(statusJson.hint).toContain("orbit://docs/skill");
+
+      // Proxied whoami also surfaces pluginUpdateHint when local plugin lags behind server
+      const whoamiRes = await mcpClient.callTool({ name: "whoami", arguments: {} });
+      const whoamiJson = JSON.parse(
+        (whoamiRes.content as Array<{ type: string; text: string }>)[0].text
+      );
+      expect(whoamiJson.serverVersion).toBe("1.6.0");
+      expect(whoamiJson.pluginVersion).toBe("1.5.2");
+      expect(whoamiJson.pluginUpdateHint).toContain("v1.6.0");
 
       await mcpClient.callTool({ name: "orbit_logout", arguments: {} });
       const afterLogoutTools = await mcpClient.listTools();
@@ -414,6 +508,138 @@ describe("orbit-mcp bridge E2E: OAuth 2.1 PKCE login, dynamic tools, refresh rot
       await bridgeServer.close();
     } finally {
       await new Promise<void>((resolve) => mockOrbit.close(() => resolve()));
+    }
+  });
+
+  it("falls back to bundled Skill resource when connected to an older Orbit server without resources support", async () => {
+    const configPath = makeTempConfigPath();
+    const legacyOrbit = http.createServer(async (req, res) => {
+      const chunks: Buffer[] = [];
+      for await (const chunk of req) {
+        chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+      }
+      const rpc = JSON.parse(Buffer.concat(chunks).toString("utf8")) as { id: number; method: string };
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(
+        JSON.stringify({
+          jsonrpc: "2.0",
+          id: rpc.id,
+          error: { code: -32601, message: `Method not found: ${rpc.method}` },
+        })
+      );
+    });
+
+    await new Promise<void>((resolve) => legacyOrbit.listen(0, "127.0.0.1", () => resolve()));
+    const legacyOrigin = `http://127.0.0.1:${(legacyOrbit.address() as AddressInfo).port}`;
+
+    try {
+      upsertProfile(
+        {
+          name: "legacy",
+          serverUrl: legacyOrigin,
+          accessToken: "orb_oat_legacy",
+          updatedAt: new Date().toISOString(),
+        },
+        { setActive: true, configPath }
+      );
+
+      const bridgeServer = createOrbitBridgeServer({
+        version: "1.5.2",
+        configPath,
+        env: {},
+      });
+      const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+      const mcpClient = new Client({ name: "legacy-test", version: "1.0.0" });
+
+      await Promise.all([
+        bridgeServer.connect(serverTransport),
+        mcpClient.connect(clientTransport),
+      ]);
+
+      try {
+        const listed = await mcpClient.listResources();
+        expect(listed.resources.map((r) => r.uri)).toContain(ORBIT_SKILL_RESOURCE_URI);
+
+        const skill = await mcpClient.readResource({ uri: ORBIT_SKILL_RESOURCE_URI });
+        expect(skill.contents[0]).toMatchObject({
+          uri: ORBIT_SKILL_RESOURCE_URI,
+          mimeType: "text/markdown",
+          text: ORBIT_SKILL_MARKDOWN,
+        });
+      } finally {
+        await mcpClient.close();
+        await bridgeServer.close();
+      }
+    } finally {
+      await new Promise<void>((resolve) => legacyOrbit.close(() => resolve()));
+    }
+  });
+
+  it("omits pluginUpdateHint when local plugin version matches or exceeds serverVersion", async () => {
+    const configPath = makeTempConfigPath();
+    const sameVersionOrbit = http.createServer(async (req, res) => {
+      const chunks: Buffer[] = [];
+      for await (const chunk of req) {
+        chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+      }
+      const rpc = JSON.parse(Buffer.concat(chunks).toString("utf8")) as { id: number; method: string };
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(
+        JSON.stringify({
+          jsonrpc: "2.0",
+          id: rpc.id,
+          result: {
+            content: [
+              {
+                type: "text",
+                text: JSON.stringify({ name: "同步用户", role: "ADMIN", serverVersion: "1.5.2" }),
+              },
+            ],
+          },
+        })
+      );
+    });
+
+    await new Promise<void>((resolve) => sameVersionOrbit.listen(0, "127.0.0.1", () => resolve()));
+    const origin = `http://127.0.0.1:${(sameVersionOrbit.address() as AddressInfo).port}`;
+
+    try {
+      upsertProfile(
+        {
+          name: "current",
+          serverUrl: origin,
+          accessToken: "orb_oat_current",
+          updatedAt: new Date().toISOString(),
+        },
+        { setActive: true, configPath }
+      );
+
+      const bridgeServer = createOrbitBridgeServer({
+        version: "1.5.2",
+        configPath,
+        env: {},
+      });
+      const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+      const mcpClient = new Client({ name: "same-version-test", version: "1.0.0" });
+
+      await Promise.all([
+        bridgeServer.connect(serverTransport),
+        mcpClient.connect(clientTransport),
+      ]);
+
+      try {
+        const whoamiRes = await mcpClient.callTool({ name: "whoami", arguments: {} });
+        const whoamiJson = JSON.parse(
+          (whoamiRes.content as Array<{ type: string; text: string }>)[0].text
+        );
+        expect(whoamiJson.serverVersion).toBe("1.5.2");
+        expect(whoamiJson.pluginUpdateHint).toBeUndefined();
+      } finally {
+        await mcpClient.close();
+        await bridgeServer.close();
+      }
+    } finally {
+      await new Promise<void>((resolve) => sameVersionOrbit.close(() => resolve()));
     }
   });
 });

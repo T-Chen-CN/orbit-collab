@@ -10,6 +10,7 @@
     "lint": "eslint .",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
+    "skill:sync": "node plugins/scripts/sync-skill.mjs",
     "mcp:build": "node packages/orbit-mcp/build.mjs",
     "plugin:build": "node packages/orbit-mcp/build.mjs && node plugins/scripts/build-plugins.mjs",
     "db:up": "docker compose -f docker-compose.dev.yml up -d --wait",

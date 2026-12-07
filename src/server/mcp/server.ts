@@ -9,6 +9,10 @@ import * as reportService from "@/server/services/report.service";
 import * as taskService from "@/server/services/task.service";
 import * as userService from "@/server/services/user.service";
 import { getAppVersionInfo } from "@/server/version";
+import {
+  ORBIT_REMOTE_MCP_INSTRUCTIONS,
+  ORBIT_SKILL_RESOURCES,
+} from "@/shared/generated/orbit-skill";
 
 const READ_ANNOTATIONS: ToolAnnotations = {
   readOnlyHint: true,
@@ -86,7 +90,9 @@ export interface OrbitMcpServerOptions {
  * - Registers tools dynamically according to the token's effective permission scopes
  *   (read: 13 tools, write: +11 tools, admin: +9 tools; total 33 tools), with full
  *   MCP ToolAnnotations (`readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`).
- * - Registers 3 workflow prompts (`daily_standup`, `attribute_git_events`, `sprint_health_check`).
+ * - Registers 3 workflow prompts (`daily_standup`, `attribute_git_events`, `sprint_health_check`),
+ *   protocol-level MCP `instructions`, and the full official Skill resource (`orbit://docs/skill`)
+ *   so every MCP integration method receives core behavioral rules and on-demand full SOPs.
  * - Every tool calls the exact same unified Domain Services used by the Web UI,
  *   guaranteeing identical RBAC, onlyAssignedToSelf, allowedProjectIds, cascade shift,
  *   explicit Git event attribution, activity auditing (actorType = "AGENT"), and real-time SSE broadcasting.
@@ -101,10 +107,15 @@ export function createOrbitMcpServer(
     ""
   );
 
-  const server = new McpServer({
-    name: "orbit-collab",
-    version,
-  });
+  const server = new McpServer(
+    {
+      name: "orbit-collab",
+      version,
+    },
+    {
+      instructions: ORBIT_REMOTE_MCP_INSTRUCTIONS,
+    }
+  );
 
   // =========================================================================
   // READ TOOLS (13 tools — available to VIEWER / MEMBER / ADMIN with "read" scope)
@@ -130,6 +141,7 @@ export function createOrbitMcpServer(
         scopes: actor.scopes,
         onlyAssignedToSelf: actor.onlyAssignedToSelf,
         allowedProjectIds: actor.allowedProjectIds,
+        serverVersion: version,
       }))
   );
 
@@ -1038,6 +1050,31 @@ export function createOrbitMcpServer(
       ],
     })
   );
+
+  // =========================================================================
+  // OFFICIAL SKILL RESOURCES (root index + modular topic references for all roles)
+  // =========================================================================
+
+  for (const doc of ORBIT_SKILL_RESOURCES) {
+    server.registerResource(
+      doc.name,
+      doc.uri,
+      {
+        title: doc.title,
+        description: doc.description,
+        mimeType: doc.mimeType,
+      },
+      async (uri) => ({
+        contents: [
+          {
+            uri: uri.href,
+            mimeType: doc.mimeType,
+            text: doc.text,
+          },
+        ],
+      })
+    );
+  }
 
   return server;
 }

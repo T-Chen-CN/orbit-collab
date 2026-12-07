@@ -46,6 +46,10 @@ import {
 } from "@/server/auth/session";
 import { ActorContext, AppError, PermissionError } from "@/server/auth/types";
 import { createOrbitMcpServer } from "@/server/mcp/server";
+import {
+  ORBIT_SKILL_MARKDOWN,
+  ORBIT_SKILL_RESOURCE_URI,
+} from "@/shared/generated/orbit-skill";
 import { prisma } from "@/server/prisma";
 import {
   computeGitHubSignature,
@@ -995,6 +999,19 @@ describe("PostgreSQL Integration: MCP Server Protocol & Role-Scoped Tools", () =
       viewerServer.connect(viewerServerTransport),
       viewerClient.connect(viewerClientTransport),
     ]);
+    const viewerInstructions = viewerClient.getInstructions();
+    expect(viewerInstructions).toContain(ORBIT_SKILL_RESOURCE_URI);
+    expect(viewerInstructions).toContain("estimatedHours");
+    expect(viewerInstructions).not.toContain("orbit_connect");
+    const viewerResources = await viewerClient.listResources();
+    expect(viewerResources.resources.map((r) => r.uri)).toContain(ORBIT_SKILL_RESOURCE_URI);
+    const viewerSkill = await viewerClient.readResource({ uri: ORBIT_SKILL_RESOURCE_URI });
+    expect(viewerSkill.contents[0]).toMatchObject({
+      uri: ORBIT_SKILL_RESOURCE_URI,
+      mimeType: "text/markdown",
+      text: ORBIT_SKILL_MARKDOWN,
+    });
+
     const viewerTools = await viewerClient.listTools();
     const viewerToolNames = viewerTools.tools.map((t) => t.name);
     expect(viewerToolNames).toHaveLength(13);
@@ -1031,6 +1048,14 @@ describe("PostgreSQL Integration: MCP Server Protocol & Role-Scoped Tools", () =
       memberServer.connect(memberServerTransport),
       memberClient.connect(memberClientTransport),
     ]);
+
+    expect(memberClient.getInstructions()).toContain(ORBIT_SKILL_RESOURCE_URI);
+    const memberSkill = await memberClient.readResource({ uri: ORBIT_SKILL_RESOURCE_URI });
+    expect(memberSkill.contents[0]).toMatchObject({
+      uri: ORBIT_SKILL_RESOURCE_URI,
+      mimeType: "text/markdown",
+      text: ORBIT_SKILL_MARKDOWN,
+    });
 
     const memberTools = await memberClient.listTools();
     const memberToolNames = memberTools.tools.map((t) => t.name);
