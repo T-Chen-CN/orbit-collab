@@ -59,6 +59,7 @@ export function OAuthConsentCard({
 
   // Request metadata (strictly validated on server before enabling Approve/Deny redirect)
   const [clientName, setClientName] = useState("Orbit MCP 插件");
+  const [customName, setCustomName] = useState("");
   const [pkceValidationChecked, setPkceValidationChecked] = useState(false);
   const [pkceBlockReason, setPkceBlockReason] = useState<string | null>(null);
   const [verifiedRedirectUri, setVerifiedRedirectUri] = useState<string | null>(null);
@@ -153,6 +154,7 @@ export function OAuthConsentCard({
         if (controller.signal.aborted) return;
         if (res.client && res.redirectUriValid) {
           setClientName(res.client.clientName);
+          setCustomName(res.client.clientName);
           setVerifiedRedirectUri(pkceParams.redirectUri);
           setIsExternalHttpsRedirect(Boolean(res.isExternalHttps));
           setPkceBlockReason(null);
@@ -243,6 +245,7 @@ export function OAuthConsentCard({
         scopes,
         onlyAssignedToSelf: effectiveSelfOnly,
         allowedProjectIds: selectedProjectIds.length > 0 ? selectedProjectIds : null,
+        customName: customName.trim() || null,
       });
       if (!isSafeRedirectTarget(res.redirectUrl, verifiedRedirectUri)) {
         throw new Error("回调地址协议异常，已中止重定向。");
@@ -487,6 +490,17 @@ export function OAuthConsentCard({
                     </div>
                   )}
                 </div>
+
+                {/* Optional Custom Device/Client Label */}
+                <Field label="设备 / 客户端名称（便于在已授权列表中识别）">
+                  <Input
+                    size="sm"
+                    maxLength={80}
+                    value={customName}
+                    onChange={(e) => setCustomName(e.target.value)}
+                    placeholder={clientName}
+                  />
+                </Field>
 
                 {isExternalHttpsRedirect && verifiedRedirectOrigin && (
                   <Alert tone="warning">

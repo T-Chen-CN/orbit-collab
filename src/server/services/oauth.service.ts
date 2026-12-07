@@ -374,6 +374,7 @@ export async function approveAuthorizationCode(
     scopes: string[];
     onlyAssignedToSelf?: boolean;
     allowedProjectIds?: string[] | null;
+    customName?: string | null;
   }
 ) {
   if (actor.actorType !== "HUMAN") {
@@ -410,7 +411,8 @@ export async function approveAuthorizationCode(
     );
   }
 
-  const clientName = client.clientName;
+  const customTrimmed = typeof input.customName === "string" ? input.customName.trim() : "";
+  const clientName = (customTrimmed || client.clientName).slice(0, 80);
   const effectiveScopes = normalizeTokenScopes(actor.role, input.scopes);
   const effectiveOnlyAssignedToSelf = actor.role !== "ADMIN";
   const allowedIds =
@@ -564,7 +566,7 @@ export async function exchangeAuthorizationCode(input: {
   const now = Date.now();
   const expiresAt = new Date(now + ACCESS_TOKEN_TTL_SECONDS * 1000);
   const refreshExpiresAt = new Date(now + REFRESH_TOKEN_SLIDING_TTL_MS);
-  const tokenName = `${record.clientName} (OAuth)`;
+  const tokenName = record.clientName;
 
   let concurrentReplay = false;
   await prisma.$transaction(async (tx) => {

@@ -19,6 +19,13 @@ export const mcpApi = {
     }>("/api/mcp-tokens", { signal: options?.signal });
   },
 
+  renameToken(tokenId: string, name: string) {
+    return apiFetch<{ token: McpTokenItem }>(`/api/mcp-tokens/${enc(tokenId)}`, {
+      method: "PATCH",
+      body: JSON.stringify({ name }),
+    });
+  },
+
   revokeToken(tokenId: string) {
     return apiFetch<{ ok: boolean }>(`/api/mcp-tokens/${enc(tokenId)}`, {
       method: "DELETE",

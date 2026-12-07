@@ -29,6 +29,7 @@ export const oauthApi = {
     scopes: ("read" | "write" | "admin")[];
     onlyAssignedToSelf: boolean;
     allowedProjectIds: string[] | null;
+    customName?: string | null;
   }) {
     return apiFetch<{ redirectUrl: string }>("/api/oauth/authorize", {
       method: "POST",

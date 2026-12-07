@@ -11,7 +11,10 @@ import {
   Copy,
   Download,
   ExternalLink,
+  Eye,
+  EyeOff,
   MessageSquareText,
+  Pencil,
   PlugZap,
   RefreshCw,
   ShieldCheck,
@@ -19,6 +22,7 @@ import {
   Terminal,
   Trash2,
   Users,
+  X,
   XCircle,
 } from "lucide-react";
 import { AgentBadge } from "@/components/domain";
@@ -33,6 +37,7 @@ import {
   EmptyState,
   FadeIn,
   IconButton,
+  Input,
   PageHeader,
   SegmentedControl,
   Spinner,
@@ -212,6 +217,10 @@ export function McpCenterView({
   const [tokens, setTokens] = useState<McpTokenItem[]>([]);
   const [teamTokens, setTeamTokens] = useState<McpTokenItem[]>([]);
   const [tokenViewMode, setTokenViewMode] = useState<"mine" | "team">("mine");
+  const [showInactive, setShowInactive] = useState(false);
+  const [editingTokenId, setEditingTokenId] = useState<string | null>(null);
+  const [editingName, setEditingName] = useState("");
+  const [savingRename, setSavingRename] = useState(false);
   const [agentLogs, setAgentLogs] = useState<ActivityItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [revokeTarget, setRevokeTarget] = useState<McpTokenItem | null>(null);
@@ -308,12 +317,49 @@ export function McpCenterView({
     }
   }
 
+  function startRename(token: McpTokenItem) {
+    setEditingTokenId(token.id);
+    setEditingName(token.name);
+  }
+
+  function cancelRename() {
+    setEditingTokenId(null);
+    setEditingName("");
+  }
+
+  async function submitRename(token: McpTokenItem) {
+    if (savingRename) return;
+    const trimmed = editingName.trim();
+    if (!trimmed) {
+      onToast({ title: "客户端名称不能为空", variant: "warning" });
+      return;
+    }
+    if (trimmed === token.name) {
+      cancelRename();
+      return;
+    }
+    setSavingRename(true);
+    try {
+      await mcpApi.renameToken(token.id, trimmed);
+      cancelRename();
+      onToast({ title: `已重命名为「${trimmed}」`, variant: "success" });
+      await loadData(true);
+    } catch (err) {
+      onToast({ title: err instanceof Error ? err.message : "重命名失败", variant: "error" });
+    } finally {
+      setSavingRename(false);
+    }
+  }
+
   async function confirmRevoke() {
     if (!revokeTarget || revoking) return;
     const target = revokeTarget;
     setRevoking(true);
     try {
       await mcpApi.revokeToken(target.id);
+      if (editingTokenId === target.id) {
+        cancelRename();
+      }
       setRevokeTarget(null);
       onToast({ title: `已吊销客户端授权「${target.name}」`, variant: "success" });
       await loadData(true);
@@ -395,7 +441,11 @@ export function McpCenterView({
   const manualCli = useMemo(() => getManualCliCommand(selectedHarness), [selectedHarness]);
 
   const activeMyTokenCount = tokens.filter((t) => t.isActive).length;
-  const visibleTokens = isAdmin && tokenViewMode === "team" ? teamTokens : tokens;
+  const activeTeamTokenCount = teamTokens.filter((t) => t.isActive).length;
+  const scopedTokens = isAdmin && tokenViewMode === "team" ? teamTokens : tokens;
+  const activeScopedTokens = scopedTokens.filter((t) => t.isActive);
+  const inactiveScopedCount = scopedTokens.length - activeScopedTokens.length;
+  const visibleTokens = showInactive ? scopedTokens : activeScopedTokens;
 
   return (
     <FadeIn className="mx-auto max-w-[1160px] space-y-6 px-6 py-6">
@@ -735,24 +785,47 @@ export function McpCenterView({
             <div className="flex flex-wrap items-center justify-between gap-2">
               <Text variant="label" className="font-semibold">
                 {isAdmin && tokenViewMode === "team"
-                  ? `团队已授权 AI 客户端审计 (${teamTokens.length})`
-                  : `我已授权的 AI 客户端 (${tokens.length})`}
+                  ? `团队活跃 AI 客户端 (${activeTeamTokenCount})`
+                  : `我已授权的 AI 客户端 (${activeMyTokenCount})`}
               </Text>
-              {isAdmin && (
-                <SegmentedControl
-                  size="xs"
-                  value={tokenViewMode}
-                  onChange={setTokenViewMode}
-                  options={[
-                    { value: "mine", label: `我的 (${tokens.length})` },
-                    {
-                      value: "team",
-                      label: `团队审计 (${teamTokens.filter((t) => t.isActive).length} 活跃)`,
-                      icon: <Users className="h-3 w-3" />,
-                    },
-                  ]}
-                />
-              )}
+              <div className="flex flex-wrap items-center gap-2">
+                {inactiveScopedCount > 0 && (
+                  <Button
+                    variant="ghost"
+                    size="xs"
+                    onClick={() => setShowInactive((prev) => !prev)}
+                  >
+                    {showInactive ? (
+                      <EyeOff className="h-3.5 w-3.5" />
+                    ) : (
+                      <Eye className="h-3.5 w-3.5" />
+                    )}
+                    <span>
+                      {showInactive
+                        ? `隐藏已失效 (${inactiveScopedCount})`
+                        : `显示已失效 (${inactiveScopedCount})`}
+                    </span>
+                  </Button>
+                )}
+                {isAdmin && (
+                  <SegmentedControl
+                    size="xs"
+                    value={tokenViewMode}
+                    onChange={(mode) => {
+                      setTokenViewMode(mode);
+                      cancelRename();
+                    }}
+                    options={[
+                      { value: "mine", label: `我的 (${activeMyTokenCount})` },
+                      {
+                        value: "team",
+                        label: `团队审计 (${activeTeamTokenCount})`,
+                        icon: <Users className="h-3 w-3" />,
+                      },
+                    ]}
+                  />
+                )}
+              </div>
             </div>
 
             <div className="mt-3.5">
@@ -763,83 +836,162 @@ export function McpCenterView({
                 </div>
               ) : visibleTokens.length === 0 ? (
                 <EmptyState
-                  title="暂无已授权的 AI 客户端"
-                  description="安装官方插件并完成 OAuth 2.1 浏览器登录后，所有活跃会话都会集中显示在此，支持随时一键吊销。"
+                  title={
+                    inactiveScopedCount > 0
+                      ? "当前暂无活跃的 AI 客户端"
+                      : "暂无已授权的 AI 客户端"
+                  }
+                  description={
+                    inactiveScopedCount > 0
+                      ? `已自动隐藏 ${inactiveScopedCount} 条已吊销或过期的历史记录，如需回溯可点击下方按钮查看。`
+                      : "安装官方插件并完成 OAuth 2.1 浏览器登录后，所有活跃会话都会集中显示在此，支持自定义命名与随时吊销。"
+                  }
+                  action={
+                    inactiveScopedCount > 0 ? (
+                      <Button variant="secondary" size="xs" onClick={() => setShowInactive(true)}>
+                        <Eye className="h-3.5 w-3.5" />
+                        <span>查看已失效记录 ({inactiveScopedCount})</span>
+                      </Button>
+                    ) : undefined
+                  }
                   className="border-dashed border-strong"
                 />
               ) : (
                 <Card elevation="flat" className="divide-y divide-hairline overflow-hidden bg-sidebar">
-                  {visibleTokens.map((t) => (
-                    <div
-                      key={t.id}
-                      className={cn(
-                        "flex items-center justify-between gap-3 px-3.5 py-3",
-                        !t.isActive && "opacity-55"
-                      )}
-                    >
-                      <div className="min-w-0">
-                        <div className="flex flex-wrap items-center gap-2">
-                          {t.owner && tokenViewMode === "team" && (
-                            <span className="inline-flex items-center gap-1.5 rounded-md bg-surface px-1.5 py-0.5 text-caption font-medium text-fg">
-                              <Avatar name={t.owner.name} color={t.owner.avatarColor} size="xs" />
-                              <span>{t.owner.name}</span>
-                              {t.owner.isDisabled && (
-                                <span className="text-micro text-danger">(已停用)</span>
-                              )}
-                            </span>
-                          )}
-                          <Text as="span" variant="label" className="font-semibold">
-                            {t.name}
-                          </Text>
-                          <Badge tone="accent" size="xs">
-                            OAuth 2.1
-                          </Badge>
-                          <code className="rounded bg-surface px-1.5 py-0.5 font-mono-code text-caption text-fg-secondary">
-                            {t.tokenPrefix}••••
-                          </code>
-                          {!t.isActive && (
-                            <Badge tone="danger" size="xs">
-                              已失效
-                            </Badge>
-                          )}
-                        </div>
-                        <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
-                          {t.scopes.map((s) => (
-                            <Badge key={s} tone="neutral" size="xs" className="bg-surface font-mono-code">
-                              {s}
-                            </Badge>
-                          ))}
-                          {t.onlyAssignedToSelf && (
-                            <Badge tone="warning" size="xs">
-                              仅限本人任务
-                            </Badge>
-                          )}
-                          {t.allowedProjectIds && (
+                  {visibleTokens.map((t) => {
+                    const isEditing = editingTokenId === t.id;
+                    return (
+                      <div
+                        key={t.id}
+                        className={cn(
+                          "flex items-center justify-between gap-3 px-3.5 py-3",
+                          !t.isActive && "opacity-55"
+                        )}
+                      >
+                        <div className="min-w-0 flex-1">
+                          <div className="flex flex-wrap items-center gap-2">
+                            {t.owner && tokenViewMode === "team" && (
+                              <span className="inline-flex items-center gap-1.5 rounded-md bg-surface px-1.5 py-0.5 text-caption font-medium text-fg">
+                                <Avatar name={t.owner.name} color={t.owner.avatarColor} size="xs" />
+                                <span>{t.owner.name}</span>
+                                {t.owner.isDisabled && (
+                                  <span className="text-micro text-danger">(已停用)</span>
+                                )}
+                              </span>
+                            )}
+                            {isEditing ? (
+                              <form
+                                onSubmit={(e) => {
+                                  e.preventDefault();
+                                  void submitRename(t);
+                                }}
+                                className="flex flex-1 items-center gap-1.5"
+                              >
+                                <Input
+                                  size="sm"
+                                  autoFocus
+                                  maxLength={80}
+                                  value={editingName}
+                                  onChange={(e) => setEditingName(e.target.value)}
+                                  onKeyDown={(e) => {
+                                    if (e.key === "Escape") {
+                                      e.preventDefault();
+                                      cancelRename();
+                                    }
+                                  }}
+                                  placeholder="输入自定义设备/客户端名称"
+                                  className="h-7 max-w-xs text-caption"
+                                />
+                                <IconButton
+                                  type="submit"
+                                  size="xs"
+                                  variant="secondary"
+                                  disabled={savingRename}
+                                  title="保存名称"
+                                  aria-label="保存名称"
+                                >
+                                  <Check className="h-3.5 w-3.5 text-success" />
+                                </IconButton>
+                                <IconButton
+                                  type="button"
+                                  size="xs"
+                                  variant="ghost"
+                                  disabled={savingRename}
+                                  onClick={cancelRename}
+                                  title="取消编辑"
+                                  aria-label="取消编辑"
+                                >
+                                  <X className="h-3.5 w-3.5" />
+                                </IconButton>
+                              </form>
+                            ) : (
+                              <>
+                                <Text as="span" variant="label" className="font-semibold">
+                                  {t.name}
+                                </Text>
+                                {t.isActive && (
+                                  <IconButton
+                                    size="xs"
+                                    variant="ghost"
+                                    onClick={() => startRename(t)}
+                                    title="自定义客户端名称"
+                                    aria-label={`重命名 ${t.name}`}
+                                  >
+                                    <Pencil className="h-3 w-3" />
+                                  </IconButton>
+                                )}
+                              </>
+                            )}
                             <Badge tone="accent" size="xs">
-                              限定 {t.allowedProjectIds.length} 项目
+                              OAuth 2.1
                             </Badge>
-                          )}
-                          {t.lastUsedAt && (
-                            <Text as="span" variant="micro" tone="muted">
-                              最近调用：{new Date(t.lastUsedAt).toLocaleString("zh-CN")}
-                            </Text>
-                          )}
+                            <code className="rounded bg-surface px-1.5 py-0.5 font-mono-code text-caption text-fg-secondary">
+                              {t.tokenPrefix}••••
+                            </code>
+                            {!t.isActive && (
+                              <Badge tone="danger" size="xs">
+                                已失效
+                              </Badge>
+                            )}
+                          </div>
+                          <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                            {t.scopes.map((s) => (
+                              <Badge key={s} tone="neutral" size="xs" className="bg-surface font-mono-code">
+                                {s}
+                              </Badge>
+                            ))}
+                            {t.onlyAssignedToSelf && (
+                              <Badge tone="warning" size="xs">
+                                仅限本人任务
+                              </Badge>
+                            )}
+                            {t.allowedProjectIds && (
+                              <Badge tone="accent" size="xs">
+                                限定 {t.allowedProjectIds.length} 项目
+                              </Badge>
+                            )}
+                            {t.lastUsedAt && (
+                              <Text as="span" variant="micro" tone="muted">
+                                最近调用：{new Date(t.lastUsedAt).toLocaleString("zh-CN")}
+                              </Text>
+                            )}
+                          </div>
                         </div>
-                      </div>
 
-                      {t.isActive && (
-                        <Button
-                          variant="secondary"
-                          size="xs"
-                          onClick={() => setRevokeTarget(t)}
-                          className="border-hairline text-danger hover:border-danger-border hover:bg-danger-soft"
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                          <span>吊销</span>
-                        </Button>
-                      )}
-                    </div>
-                  ))}
+                        {t.isActive && !isEditing && (
+                          <Button
+                            variant="secondary"
+                            size="xs"
+                            onClick={() => setRevokeTarget(t)}
+                            className="shrink-0 border-hairline text-danger hover:border-danger-border hover:bg-danger-soft"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                            <span>吊销</span>
+                          </Button>
+                        )}
+                      </div>
+                    );
+                  })}
                 </Card>
               )}
             </div>

@@ -18,6 +18,7 @@ const approveSchema = z.object({
   scopes: z.array(z.enum(["read", "write", "admin"])).min(1),
   onlyAssignedToSelf: z.boolean().optional().default(false),
   allowedProjectIds: z.array(z.string().min(1)).max(100).nullable().optional(),
+  customName: z.string().trim().max(80).nullable().optional(),
 });
 
 export async function GET(request: Request) {

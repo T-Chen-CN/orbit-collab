@@ -59,6 +59,7 @@ import {
 } from "@/server/services/git-webhook.service";
 import {
   listTeamMcpTokens,
+  renameMcpToken,
   revokeMcpToken,
 } from "@/server/services/mcp-token.service";
 import {
@@ -650,6 +651,57 @@ describe("PostgreSQL Integration: OAuth 2.1, Atomic Refresh Rotation & Resource 
     await expect(resolveActorFromBearerToken(issued.rawToken)).rejects.toThrow(PermissionError);
     await expect(refreshOAuthToken(issued.refreshToken, issued.clientId)).rejects.toThrow(
       OAuthProtocolError
+    );
+  });
+
+  it("supports custom naming during OAuth consent and inline renaming with RBAC guards", async () => {
+    const { adminActor, memberAActor, memberBActor } = await seedBaseUsers();
+    const redirectUri = "http://127.0.0.1:45680/callback";
+    const client = await registerOAuthClient({
+      client_name: "Orbit Official Plugin",
+      redirect_uris: [redirectUri],
+    });
+    const verifier = `orbit_rename_pkce_verifier_${"b".repeat(28)}`;
+    const challenge = computePkceS256Challenge(verifier);
+
+    const { redirectUrl } = await approveAuthorizationCode(memberAActor, {
+      clientId: client.client_id,
+      redirectUri,
+      codeChallenge: challenge,
+      codeChallengeMethod: "S256",
+      scopes: ["read", "write"],
+      customName: "公司 MacBook · Antigravity",
+    });
+    const code = new URL(redirectUrl).searchParams.get("code")!;
+    const issued = await exchangeAuthorizationCode({
+      code,
+      codeVerifier: verifier,
+      clientId: client.client_id,
+      redirectUri,
+    });
+
+    const agent = await resolveActorFromBearerToken(issued.access_token);
+    expect(agent.tokenName).toBe("公司 MacBook · Antigravity");
+
+    // Owner can rename; Agent & other MEMBER cannot
+    await expect(renameMcpToken(agent, agent.tokenId!, "Agent篡改")).rejects.toThrow(PermissionError);
+    await expect(renameMcpToken(memberBActor, agent.tokenId!, "他人篡改")).rejects.toThrow(
+      PermissionError
+    );
+    await expect(renameMcpToken(memberAActor, agent.tokenId!, "   ")).rejects.toThrow(AppError);
+
+    const renamed = await renameMcpToken(memberAActor, agent.tokenId!, "家里台式机 · Claude Code");
+    expect(renamed.name).toBe("家里台式机 · Claude Code");
+    const agentAfterRename = await resolveActorFromBearerToken(issued.access_token);
+    expect(agentAfterRename.tokenName).toBe("家里台式机 · Claude Code");
+
+    // Admin can rename team token; revoking blocks further renaming
+    const adminRenamed = await renameMcpToken(adminActor, agent.tokenId!, "团队统一命名 · 终端");
+    expect(adminRenamed.name).toBe("团队统一命名 · 终端");
+
+    await revokeMcpToken(memberAActor, agent.tokenId!);
+    await expect(renameMcpToken(memberAActor, agent.tokenId!, "已吊销改名")).rejects.toThrow(
+      AppError
     );
   });
 });

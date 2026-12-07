@@ -93,6 +93,63 @@ export async function listTeamMcpTokens(actor: ActorContext) {
   }));
 }
 
+export async function renameMcpToken(actor: ActorContext, tokenId: string, rawName: string) {
+  if (actor.actorType === "AGENT") {
+    throw new PermissionError("禁止由 Agent 修改 MCP 客户端名称。", 403);
+  }
+
+  const name = rawName.trim();
+  if (!name) {
+    throw new AppError("客户端名称不能为空。", 400);
+  }
+  if (name.length > 80) {
+    throw new AppError("客户端名称不能超过 80 个字符。", 400);
+  }
+
+  const existing = await prisma.mcpToken.findUnique({
+    where: { id: tokenId },
+    include: {
+      user: {
+        select: { role: true, disabledAt: true },
+      },
+    },
+  });
+  if (!existing) throw new AppError("授权记录不存在。", 404);
+  if (existing.userId !== actor.userId && actor.role !== "ADMIN") {
+    throw new PermissionError("无权修改其他成员的客户端名称。", 403);
+  }
+  if (existing.revokedAt) {
+    throw new AppError("已吊销的授权记录不支持重命名。", 400);
+  }
+
+  if (existing.name === name) {
+    return serializeMcpToken(
+      existing,
+      (existing.user.role as UserRole) || "VIEWER",
+      Boolean(existing.user.disabledAt)
+    );
+  }
+
+  const updated = await prisma.mcpToken.update({
+    where: { id: tokenId },
+    data: { name },
+  });
+
+  await recordActivity(prisma, actor, {
+    targetUserId: existing.userId,
+    includeAdmins: true,
+    action: "MCP_TOKEN_RENAMED",
+    summary: `将 AI 客户端「${existing.name}」重命名为「${name}」`,
+    realtimeType: "MCP_TOKEN_UPDATED",
+  });
+
+  return serializeMcpToken(
+    updated,
+    (existing.user.role as UserRole) || "VIEWER",
+    Boolean(existing.user.disabledAt)
+  );
+}
+
 export async function revokeMcpToken(actor: ActorContext, tokenId: string) {
   if (actor.actorType === "AGENT") {
     throw new PermissionError("禁止由 Agent 吊销 MCP Token。", 403);
