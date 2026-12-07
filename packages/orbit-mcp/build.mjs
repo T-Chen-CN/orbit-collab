@@ -6,7 +6,7 @@ import { build } from "esbuild";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, "..", "..");
 const rootPkg = JSON.parse(fs.readFileSync(path.join(repoRoot, "package.json"), "utf8"));
-const version = rootPkg.version || "1.5.1";
+const version = rootPkg.version || "1.5.2";
 
 const outDir = path.join(__dirname, "dist");
 fs.mkdirSync(outDir, { recursive: true });
