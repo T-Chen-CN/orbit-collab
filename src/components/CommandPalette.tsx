@@ -18,6 +18,7 @@ import {
   Settings,
   Sun,
   Users,
+  Workflow,
   X,
 } from "lucide-react";
 import { PriorityBadge, StatusPill } from "@/components/domain";
@@ -53,6 +54,7 @@ const VIEW_ENTRIES: {
   { id: "hierarchy", label: "WBS 层级拆解", keywords: "wbs hierarchy 里程碑 模块 子任务 拆解", icon: <ListTree className="h-4 w-4" /> },
   { id: "kanban", label: "执行看板", keywords: "kanban board 拖拽 列", icon: <Kanban className="h-4 w-4" /> },
   { id: "gantt", label: "甘特排期", keywords: "gantt timeline 排期 依赖 顺延", icon: <CalendarRange className="h-4 w-4" /> },
+  { id: "graph", label: "关联画布", keywords: "graph canvas dependency dag 画布 关联 依赖 拓扑 上下游 链路", icon: <Workflow className="h-4 w-4" /> },
   { id: "workload", label: "人员负载矩阵", keywords: "workload 负荷 负载 人力 日历", icon: <Users className="h-4 w-4" /> },
   { id: "blockers", label: "风险与阻塞", keywords: "blockers risk 阻塞 风险 延期", icon: <AlertOctagon className="h-4 w-4" /> },
   { id: "reports", label: "工时复盘报表", keywords: "reports time csv 工时 复盘 报表 导出", icon: <BarChart3 className="h-4 w-4" /> },

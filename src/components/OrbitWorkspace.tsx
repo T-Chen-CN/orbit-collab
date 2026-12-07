@@ -23,6 +23,7 @@ import {
   Settings,
   Sun,
   Users,
+  Workflow,
 } from "lucide-react";
 import { LoginView } from "@/components/auth/LoginView";
 import { SetupView } from "@/components/auth/SetupView";
@@ -47,6 +48,7 @@ import {
   ToastStack,
 } from "@/design-system";
 import { BlockersView } from "@/components/views/BlockersView";
+import { DependencyGraphView } from "@/components/views/DependencyGraphView";
 import { GanttNavTarget, GanttView } from "@/components/views/GanttView";
 import { GitIntegrationView } from "@/components/views/GitIntegrationView";
 import { HierarchyView } from "@/components/views/HierarchyView";
@@ -795,6 +797,7 @@ export function OrbitWorkspace() {
         { id: "hierarchy", label: "WBS 层级拆解", icon: <ListTree className="h-4 w-4" /> },
         { id: "kanban", label: "执行看板", icon: <Kanban className="h-4 w-4" /> },
         { id: "gantt", label: "甘特排期", icon: <CalendarRange className="h-4 w-4" /> },
+        { id: "graph", label: "关联画布", icon: <Workflow className="h-4 w-4" /> },
       ],
     },
     {
@@ -1257,6 +1260,12 @@ export function OrbitWorkspace() {
                 onOpenWorkloadForMember={handleOpenWorkloadForMember}
                 onRefresh={refreshAll}
                 onToast={pushToast}
+              />
+            ) : activeTab === "graph" ? (
+              <DependencyGraphView
+                key={workspace.project.id}
+                workspace={workspace}
+                onSelectTask={setSelectedTaskId}
               />
             ) : activeTab === "workload" ? (
               <WorkloadView

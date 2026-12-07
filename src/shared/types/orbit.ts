@@ -451,6 +451,7 @@ export type ActiveTab =
   | "hierarchy"
   | "kanban"
   | "gantt"
+  | "graph"
   | "workload"
   | "blockers"
   | "reports"

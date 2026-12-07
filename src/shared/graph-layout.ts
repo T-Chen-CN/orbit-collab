@@ -1,0 +1,642 @@
+import type { DependencyItem, TaskItem } from "./types/orbit";
+
+export const GRAPH_NODE_WIDTH = 268;
+export const GRAPH_NODE_HEIGHT = 104;
+export const GRAPH_DUMMY_HEIGHT = 36;
+export const GRAPH_COL_GAP = 84;
+export const GRAPH_ROW_GAP = 22;
+export const GRAPH_COMPONENT_GAP = 64;
+export const GRAPH_PADDING = 56;
+export const GRAPH_ISOLATED_COLS = 4;
+
+export interface GraphPoint {
+  x: number;
+  y: number;
+}
+
+export interface GraphNodePosition {
+  id: string;
+  x: number;
+  y: number;
+  layer: number;
+  componentIndex: number;
+  isIsolated: boolean;
+}
+
+export interface GraphBounds {
+  minX: number;
+  minY: number;
+  maxX: number;
+  maxY: number;
+  width: number;
+  height: number;
+}
+
+export interface DependencyGraphLayout {
+  nodes: Map<string, GraphNodePosition>;
+  orderedNodeIds: string[];
+  edges: DependencyItem[];
+  /** Intermediate horizontal-corridor waypoints for skip-layer edges (layerSpan > 1) */
+  edgeWaypoints: Map<string, GraphPoint[]>;
+  linkedCount: number;
+  isolatedCount: number;
+  isolatedSectionY: number | null;
+  bounds: GraphBounds;
+}
+
+export interface DependencyChainTrace {
+  focusId: string;
+  ancestors: Set<string>;
+  descendants: Set<string>;
+  chainNodes: Set<string>;
+  upstreamEdgeIds: Set<string>;
+  downstreamEdgeIds: Set<string>;
+}
+
+export interface BlockerImpactResult {
+  impactedTaskIds: Set<string>;
+  blockerEdgeIds: Set<string>;
+}
+
+export interface GraphScopeFilterResult {
+  visibleTasks: TaskItem[];
+  contextOnlyIds: Set<string>;
+}
+
+function compareTaskKeys(a: TaskItem, b: TaskItem): number {
+  const numA = Number(a.key.split("-").pop() ?? 0);
+  const numB = Number(b.key.split("-").pop() ?? 0);
+  if (Number.isFinite(numA) && Number.isFinite(numB) && numA !== numB) {
+    return numA - numB;
+  }
+  return a.key.localeCompare(b.key);
+}
+
+interface LayoutVertex {
+  id: string;
+  isDummy: boolean;
+  edgeId?: string;
+  height: number;
+  sortHint: number;
+}
+
+/**
+ * Pure deterministic Sugiyama Left-to-Right DAG Topological Layered Layout:
+ * - Separates weakly connected components vertically so independent chains never interleave.
+ * - Places every predecessor strictly to the left of its successors (longest-path layering).
+ * - Inserts virtual dummy waypoints on skip-layer edges (layer(v) - layer(u) > 1) so long edges
+ *   participate in crossing minimization and route through dedicated open corridors without
+ *   ever cutting behind intermediate task cards.
+ * - Runs multi-pass barycenter crossing reduction (forward + backward).
+ * - Vertically centers each layer within its component using actual item heights.
+ */
+export function computeDependencyGraphLayout(
+  tasks: TaskItem[],
+  dependencies: DependencyItem[],
+  options: { includeIsolated?: boolean } = {}
+): DependencyGraphLayout {
+  const includeIsolated = options.includeIsolated ?? false;
+  const taskMap = new Map<string, TaskItem>();
+  for (const t of tasks) taskMap.set(t.id, t);
+
+  const validEdges = dependencies.filter(
+    (d) =>
+      d.predecessorId !== d.successorId &&
+      taskMap.has(d.predecessorId) &&
+      taskMap.has(d.successorId)
+  );
+
+  const outgoing = new Map<string, string[]>();
+  const incoming = new Map<string, string[]>();
+  const undirected = new Map<string, Set<string>>();
+
+  for (const t of tasks) {
+    outgoing.set(t.id, []);
+    incoming.set(t.id, []);
+    undirected.set(t.id, new Set());
+  }
+
+  for (const e of validEdges) {
+    outgoing.get(e.predecessorId)!.push(e.successorId);
+    incoming.get(e.successorId)!.push(e.predecessorId);
+    undirected.get(e.predecessorId)!.add(e.successorId);
+    undirected.get(e.successorId)!.add(e.predecessorId);
+  }
+
+  const linkedTaskIds = new Set<string>();
+  for (const e of validEdges) {
+    linkedTaskIds.add(e.predecessorId);
+    linkedTaskIds.add(e.successorId);
+  }
+
+  const isolatedTasks = tasks
+    .filter((t) => !linkedTaskIds.has(t.id))
+    .sort(compareTaskKeys);
+
+  // 1. Extract Weakly Connected Components among linked tasks
+  const visited = new Set<string>();
+  const components: string[][] = [];
+
+  for (const id of linkedTaskIds) {
+    if (visited.has(id)) continue;
+    const comp: string[] = [];
+    const queue: string[] = [id];
+    visited.add(id);
+    while (queue.length > 0) {
+      const cur = queue.shift()!;
+      comp.push(cur);
+      for (const nb of undirected.get(cur) ?? []) {
+        if (!visited.has(nb)) {
+          visited.add(nb);
+          queue.push(nb);
+        }
+      }
+    }
+    comp.sort((a, b) => compareTaskKeys(taskMap.get(a)!, taskMap.get(b)!));
+    components.push(comp);
+  }
+
+  components.sort((a, b) => {
+    if (b.length !== a.length) return b.length - a.length;
+    return compareTaskKeys(taskMap.get(a[0])!, taskMap.get(b[0])!);
+  });
+
+  const nodes = new Map<string, GraphNodePosition>();
+  const orderedNodeIds: string[] = [];
+  const edgeWaypoints = new Map<string, GraphPoint[]>();
+  let cursorY = GRAPH_PADDING;
+
+  // 2. Layout each component Left -> Right with Sugiyama virtual dummy nodes
+  components.forEach((comp, compIdx) => {
+    const compSet = new Set(comp);
+    const inDeg = new Map<string, number>();
+    const layer = new Map<string, number>();
+
+    for (const id of comp) {
+      const preds = (incoming.get(id) ?? []).filter((p) => compSet.has(p));
+      inDeg.set(id, preds.length);
+      layer.set(id, 0);
+    }
+
+    // Longest-path topological layering (cycle-safe)
+    const topo: string[] = [];
+    const ready = comp.filter((id) => (inDeg.get(id) ?? 0) === 0);
+
+    while (ready.length > 0) {
+      const u = ready.shift()!;
+      topo.push(u);
+      const uLayer = layer.get(u) ?? 0;
+      for (const v of outgoing.get(u) ?? []) {
+        if (!compSet.has(v)) continue;
+        if ((layer.get(v) ?? 0) < uLayer + 1) {
+          layer.set(v, uLayer + 1);
+        }
+        const nextDeg = (inDeg.get(v) ?? 1) - 1;
+        inDeg.set(v, nextDeg);
+        if (nextDeg === 0) ready.push(v);
+      }
+    }
+
+    if (topo.length < comp.length) {
+      for (const id of comp) {
+        if (!topo.includes(id)) topo.push(id);
+      }
+    }
+
+    const maxLayer = Math.max(0, ...comp.map((id) => layer.get(id) ?? 0));
+    const columns: LayoutVertex[][] = Array.from({ length: maxLayer + 1 }, () => []);
+    const augOut = new Map<string, string[]>();
+    const augIn = new Map<string, string[]>();
+
+    const ensureAdj = (vid: string) => {
+      if (!augOut.has(vid)) augOut.set(vid, []);
+      if (!augIn.has(vid)) augIn.set(vid, []);
+    };
+
+    const taskOrderRank = new Map<string, number>();
+    comp.forEach((id, idx) => {
+      taskOrderRank.set(id, idx);
+      ensureAdj(id);
+    });
+
+    for (const id of topo) {
+      const c = layer.get(id) ?? 0;
+      columns[c].push({
+        id,
+        isDummy: false,
+        height: GRAPH_NODE_HEIGHT,
+        sortHint: taskOrderRank.get(id) ?? 0,
+      });
+    }
+
+    // Build augmented adjacency with dummy nodes for every skip-layer edge
+    const compEdges = validEdges.filter(
+      (e) => compSet.has(e.predecessorId) && compSet.has(e.successorId)
+    );
+    const edgeDummyIds = new Map<string, string[]>();
+
+    for (const e of compEdges) {
+      const srcL = layer.get(e.predecessorId) ?? 0;
+      const dstL = layer.get(e.successorId) ?? 0;
+
+      if (dstL - srcL <= 1) {
+        augOut.get(e.predecessorId)!.push(e.successorId);
+        augIn.get(e.successorId)!.push(e.predecessorId);
+        continue;
+      }
+
+      let prevId = e.predecessorId;
+      const dummies: string[] = [];
+      for (let c = srcL + 1; c < dstL; c++) {
+        const dummyId = `__dummy__${e.id}__${c}`;
+        ensureAdj(dummyId);
+        columns[c].push({
+          id: dummyId,
+          isDummy: true,
+          edgeId: e.id,
+          height: GRAPH_DUMMY_HEIGHT,
+          sortHint: (taskOrderRank.get(e.predecessorId) ?? 0) + 0.5,
+        });
+        augOut.get(prevId)!.push(dummyId);
+        augIn.get(dummyId)!.push(prevId);
+        dummies.push(dummyId);
+        prevId = dummyId;
+      }
+      augOut.get(prevId)!.push(e.successorId);
+      augIn.get(e.successorId)!.push(prevId);
+      edgeDummyIds.set(e.id, dummies);
+    }
+
+    // 4-pass barycenter crossing reduction (forward & backward) across real + dummy vertices
+    for (let pass = 0; pass < 4; pass++) {
+      for (let c = 1; c <= maxLayer; c++) {
+        const prevIndex = new Map<string, number>();
+        columns[c - 1].forEach((v, idx) => prevIndex.set(v.id, idx));
+        columns[c].sort((a, b) => {
+          const score = (vid: string) => {
+            const preds = (augIn.get(vid) ?? []).filter((p) => prevIndex.has(p));
+            if (preds.length === 0) return Number.MAX_SAFE_INTEGER;
+            return preds.reduce((sum, p) => sum + prevIndex.get(p)!, 0) / preds.length;
+          };
+          const diff = score(a.id) - score(b.id);
+          if (Math.abs(diff) > 1e-6) return diff;
+          return a.sortHint - b.sortHint;
+        });
+      }
+
+      for (let c = maxLayer - 1; c >= 0; c--) {
+        const nextIndex = new Map<string, number>();
+        columns[c + 1].forEach((v, idx) => nextIndex.set(v.id, idx));
+        columns[c].sort((a, b) => {
+          const score = (vid: string) => {
+            const succs = (augOut.get(vid) ?? []).filter((s) => nextIndex.has(s));
+            if (succs.length === 0) return Number.MAX_SAFE_INTEGER;
+            return succs.reduce((sum, s) => sum + nextIndex.get(s)!, 0) / succs.length;
+          };
+          const diff = score(a.id) - score(b.id);
+          if (Math.abs(diff) > 1e-6) return diff;
+          return a.sortHint - b.sortHint;
+        });
+      }
+    }
+
+    // Compute exact per-column heights accounting for real cards + slimmer dummy corridors
+    const colHeights = columns.map((col) => {
+      if (col.length === 0) return 0;
+      const itemsH = col.reduce((sum, v) => sum + v.height, 0);
+      return itemsH + (col.length - 1) * GRAPH_ROW_GAP;
+    });
+    const compHeight = Math.max(GRAPH_NODE_HEIGHT, ...colHeights);
+
+    const dummyCenterPos = new Map<string, GraphPoint>();
+
+    columns.forEach((col, c) => {
+      const colH = colHeights[c];
+      let y = cursorY + Math.round((compHeight - colH) / 2);
+      const x = GRAPH_PADDING + c * (GRAPH_NODE_WIDTH + GRAPH_COL_GAP);
+
+      for (const v of col) {
+        if (v.isDummy) {
+          // Record corridor center across the column so multi-segment splines pass cleanly through open space
+          dummyCenterPos.set(v.id, {
+            x: x + GRAPH_NODE_WIDTH / 2,
+            y: y + v.height / 2,
+          });
+        } else {
+          nodes.set(v.id, {
+            id: v.id,
+            x,
+            y,
+            layer: c,
+            componentIndex: compIdx,
+            isIsolated: false,
+          });
+          orderedNodeIds.push(v.id);
+        }
+        y += v.height + GRAPH_ROW_GAP;
+      }
+    });
+
+    // Save ordered waypoints for each skip-layer edge
+    for (const [edgeId, dummies] of edgeDummyIds.entries()) {
+      const pts: GraphPoint[] = [];
+      for (const dId of dummies) {
+        const pt = dummyCenterPos.get(dId);
+        if (pt) pts.push(pt);
+      }
+      if (pts.length > 0) {
+        edgeWaypoints.set(edgeId, pts);
+      }
+    }
+
+    cursorY += compHeight + GRAPH_COMPONENT_GAP;
+  });
+
+  // 3. Optional isolated tasks grid underneath linked chains
+  let isolatedSectionY: number | null = null;
+  if (includeIsolated && isolatedTasks.length > 0) {
+    if (components.length > 0) {
+      isolatedSectionY = cursorY - 12;
+      cursorY += 32;
+    } else {
+      isolatedSectionY = GRAPH_PADDING - 28;
+    }
+
+    isolatedTasks.forEach((t, idx) => {
+      const col = idx % GRAPH_ISOLATED_COLS;
+      const row = Math.floor(idx / GRAPH_ISOLATED_COLS);
+      const x = GRAPH_PADDING + col * (GRAPH_NODE_WIDTH + 32);
+      const y = cursorY + row * (GRAPH_NODE_HEIGHT + GRAPH_ROW_GAP);
+      nodes.set(t.id, {
+        id: t.id,
+        x,
+        y,
+        layer: 0,
+        componentIndex: -1,
+        isIsolated: true,
+      });
+      orderedNodeIds.push(t.id);
+    });
+  }
+
+  // 4. Compute bounding box
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+
+  for (const pos of nodes.values()) {
+    if (pos.x < minX) minX = pos.x;
+    if (pos.y < minY) minY = pos.y;
+    if (pos.x + GRAPH_NODE_WIDTH > maxX) maxX = pos.x + GRAPH_NODE_WIDTH;
+    if (pos.y + GRAPH_NODE_HEIGHT > maxY) maxY = pos.y + GRAPH_NODE_HEIGHT;
+  }
+
+  if (!Number.isFinite(minX)) {
+    minX = 0;
+    minY = 0;
+    maxX = 800;
+    maxY = 480;
+  }
+
+  return {
+    nodes,
+    orderedNodeIds,
+    edges: validEdges,
+    edgeWaypoints,
+    linkedCount: linkedTaskIds.size,
+    isolatedCount: isolatedTasks.length,
+    isolatedSectionY,
+    bounds: {
+      minX,
+      minY,
+      maxX,
+      maxY,
+      width: Math.max(1, maxX - minX),
+      height: Math.max(1, maxY - minY),
+    },
+  };
+}
+
+/**
+ * Traces all upstream predecessors and downstream successors of `focusId`.
+ */
+export function traceDependencyChain(
+  focusId: string,
+  edges: DependencyItem[]
+): DependencyChainTrace {
+  const byPred = new Map<string, DependencyItem[]>();
+  const bySucc = new Map<string, DependencyItem[]>();
+
+  for (const e of edges) {
+    const outList = byPred.get(e.predecessorId);
+    if (outList) outList.push(e);
+    else byPred.set(e.predecessorId, [e]);
+
+    const inList = bySucc.get(e.successorId);
+    if (inList) inList.push(e);
+    else bySucc.set(e.successorId, [e]);
+  }
+
+  const ancestors = new Set<string>();
+  const upstreamEdgeIds = new Set<string>();
+  const upQueue: string[] = [focusId];
+  const upSeen = new Set<string>([focusId]);
+
+  while (upQueue.length > 0) {
+    const cur = upQueue.shift()!;
+    for (const e of bySucc.get(cur) ?? []) {
+      upstreamEdgeIds.add(e.id);
+      if (!upSeen.has(e.predecessorId)) {
+        upSeen.add(e.predecessorId);
+        ancestors.add(e.predecessorId);
+        upQueue.push(e.predecessorId);
+      }
+    }
+  }
+
+  const descendants = new Set<string>();
+  const downstreamEdgeIds = new Set<string>();
+  const downQueue: string[] = [focusId];
+  const downSeen = new Set<string>([focusId]);
+
+  while (downQueue.length > 0) {
+    const cur = downQueue.shift()!;
+    for (const e of byPred.get(cur) ?? []) {
+      downstreamEdgeIds.add(e.id);
+      if (!downSeen.has(e.successorId)) {
+        downSeen.add(e.successorId);
+        descendants.add(e.successorId);
+        downQueue.push(e.successorId);
+      }
+    }
+  }
+
+  const chainNodes = new Set<string>([focusId, ...ancestors, ...descendants]);
+  return {
+    focusId,
+    ancestors,
+    descendants,
+    chainNodes,
+    upstreamEdgeIds,
+    downstreamEdgeIds,
+  };
+}
+
+/**
+ * Identifies downstream unfinished tasks and dependency edges affected by any active blocked task.
+ */
+export function computeBlockerImpact(
+  tasks: TaskItem[],
+  edges: DependencyItem[]
+): BlockerImpactResult {
+  const taskMap = new Map<string, TaskItem>();
+  for (const t of tasks) taskMap.set(t.id, t);
+
+  const byPred = new Map<string, DependencyItem[]>();
+  for (const e of edges) {
+    const list = byPred.get(e.predecessorId);
+    if (list) list.push(e);
+    else byPred.set(e.predecessorId, [e]);
+  }
+
+  const impactedTaskIds = new Set<string>();
+  const blockerEdgeIds = new Set<string>();
+  const queue: string[] = [];
+  const visited = new Set<string>();
+
+  for (const t of tasks) {
+    if (t.isBlocked && t.status.category !== "DONE") {
+      queue.push(t.id);
+      visited.add(t.id);
+    }
+  }
+
+  while (queue.length > 0) {
+    const cur = queue.shift()!;
+    for (const e of byPred.get(cur) ?? []) {
+      const target = taskMap.get(e.successorId);
+      if (!target || target.status.category === "DONE") continue;
+      blockerEdgeIds.add(e.id);
+      impactedTaskIds.add(target.id);
+      if (!visited.has(target.id)) {
+        visited.add(target.id);
+        queue.push(target.id);
+      }
+    }
+  }
+
+  return { impactedTaskIds, blockerEdgeIds };
+}
+
+/**
+ * Filters tasks for the dependency graph while preserving structural integrity:
+ * - Excludes pure WBS parent containers (subtaskCount > 0 with no direct dependency edges)
+ *   so they never appear as misleading "isolated" tasks.
+ * - When filtering by module or blocker chain, preserves 1-hop connected neighbor tasks
+ *   as dimmed context nodes (`contextOnlyIds`) so cross-module chains are never silently severed.
+ */
+export function filterGraphScopeTasks(
+  tasks: TaskItem[],
+  dependencies: DependencyItem[],
+  options: {
+    moduleId?: string;
+    onlyBlockerChain?: boolean;
+    blockerChainNodeIds?: Set<string>;
+  } = {}
+): GraphScopeFilterResult {
+  const directDepNodeIds = new Set<string>();
+  const neighbors = new Map<string, Set<string>>();
+
+  for (const d of dependencies) {
+    if (d.predecessorId === d.successorId) continue;
+    directDepNodeIds.add(d.predecessorId);
+    directDepNodeIds.add(d.successorId);
+    let a = neighbors.get(d.predecessorId);
+    if (!a) {
+      a = new Set();
+      neighbors.set(d.predecessorId, a);
+    }
+    a.add(d.successorId);
+
+    let b = neighbors.get(d.successorId);
+    if (!b) {
+      b = new Set();
+      neighbors.set(d.successorId, b);
+    }
+    b.add(d.predecessorId);
+  }
+
+  const eligibleTasks = tasks.filter(
+    (t) => t.subtaskCount === 0 || directDepNodeIds.has(t.id)
+  );
+  const eligibleMap = new Map<string, TaskItem>();
+  for (const t of eligibleTasks) eligibleMap.set(t.id, t);
+
+  const hasModuleFilter = Boolean(options.moduleId);
+  const hasBlockerFilter = Boolean(options.onlyBlockerChain);
+
+  if (!hasModuleFilter && !hasBlockerFilter) {
+    return { visibleTasks: eligibleTasks, contextOnlyIds: new Set() };
+  }
+
+  const primaryIds = new Set<string>();
+  for (const t of eligibleTasks) {
+    if (hasModuleFilter && t.moduleId !== options.moduleId) continue;
+    if (hasBlockerFilter && !options.blockerChainNodeIds?.has(t.id)) continue;
+    primaryIds.add(t.id);
+  }
+
+  const contextOnlyIds = new Set<string>();
+  for (const id of primaryIds) {
+    for (const nb of neighbors.get(id) ?? []) {
+      if (!primaryIds.has(nb) && eligibleMap.has(nb)) {
+        contextOnlyIds.add(nb);
+      }
+    }
+  }
+
+  const visibleTasks = eligibleTasks.filter(
+    (t) => primaryIds.has(t.id) || contextOnlyIds.has(t.id)
+  );
+  return { visibleTasks, contextOnlyIds };
+}
+
+/**
+ * Generates a crisp C1-continuous cubic Bézier SVG path connecting source right port -> target left port,
+ * optionally routing smoothly through intermediate horizontal corridor waypoints for skip-layer edges.
+ */
+export function buildDependencyEdgePath(
+  srcX: number,
+  srcY: number,
+  dstX: number,
+  dstY: number,
+  waypoints?: GraphPoint[]
+): string {
+  // Multi-segment horizontal-tangent spline through reserved open corridor waypoints
+  if (waypoints && waypoints.length > 0 && dstX > srcX + 40) {
+    const pts: GraphPoint[] = [{ x: srcX, y: srcY }, ...waypoints, { x: dstX, y: dstY }];
+    let path = `M ${pts[0].x} ${pts[0].y}`;
+    for (let i = 0; i < pts.length - 1; i++) {
+      const p0 = pts[i];
+      const p1 = pts[i + 1];
+      const segDx = p1.x - p0.x;
+      const cp = Math.min(110, Math.max(36, Math.abs(segDx) * 0.45));
+      path += ` C ${p0.x + cp} ${p0.y}, ${p1.x - cp} ${p1.y}, ${p1.x} ${p1.y}`;
+    }
+    return path;
+  }
+
+  const dx = dstX - srcX;
+  const dy = dstY - srcY;
+
+  if (dx >= 28) {
+    const cp = Math.min(140, Math.max(40, dx * 0.48));
+    return `M ${srcX} ${srcY} C ${srcX + cp} ${srcY}, ${dstX - cp} ${dstY}, ${dstX} ${dstY}`;
+  }
+
+  // Graceful wrap-around curve when user drags a downstream card left of its predecessor
+  const loopOut = Math.max(64, Math.min(120, Math.abs(dx) * 0.35 + 56));
+  const midY = srcY + (Math.abs(dy) < 36 ? 76 : dy * 0.5);
+  return `M ${srcX} ${srcY} C ${srcX + loopOut} ${srcY}, ${srcX + loopOut} ${midY}, ${(srcX + dstX) / 2} ${midY} S ${dstX - loopOut} ${dstY}, ${dstX} ${dstY}`;
+}

@@ -86,6 +86,17 @@
   /* Canvas Grid / Misc */
   --weekend-bg: rgba(0, 0, 0, 0.022);
   --grid-dot: rgba(0, 0, 0, 0.06);
+
+  /* Dependency Graph Semantic Card & Edge Tokens (Light) */
+  --graph-edge: #8e8e93;
+  --graph-blocked-root-bg: #b91c1c;
+  --graph-blocked-root-border: #991b1b;
+  --graph-blocked-chain-bg: #fff1f2;
+  --graph-blocked-chain-border: rgba(215, 0, 21, 0.34);
+  --graph-done-bg: #eefaf2;
+  --graph-done-border: rgba(36, 138, 61, 0.32);
+  --graph-active-bg: #eef6ff;
+  --graph-active-border: rgba(0, 113, 227, 0.34);
 }
 
 .dark {
@@ -154,6 +165,17 @@
   /* Canvas Grid / Misc */
   --weekend-bg: rgba(255, 255, 255, 0.025);
   --grid-dot: rgba(255, 255, 255, 0.06);
+
+  /* Dependency Graph Semantic Card & Edge Tokens (Dark) */
+  --graph-edge: #6e6e73;
+  --graph-blocked-root-bg: #991b1b;
+  --graph-blocked-root-border: #dc2626;
+  --graph-blocked-chain-bg: rgba(239, 68, 68, 0.16);
+  --graph-blocked-chain-border: rgba(255, 105, 97, 0.42);
+  --graph-done-bg: rgba(48, 209, 88, 0.13);
+  --graph-done-border: rgba(50, 215, 75, 0.34);
+  --graph-active-bg: rgba(41, 151, 255, 0.14);
+  --graph-active-border: rgba(41, 151, 255, 0.38);
 }
 
 /* ============================================================================
@@ -212,6 +234,17 @@
   --color-info-solid: var(--status-info-solid);
   --color-info-soft: var(--status-info-soft);
   --color-info-border: var(--status-info-border);
+
+  /* Dependency Graph Semantic Utilities */
+  --color-graph-edge: var(--graph-edge);
+  --color-graph-blocked-root: var(--graph-blocked-root-bg);
+  --color-graph-blocked-root-border: var(--graph-blocked-root-border);
+  --color-graph-blocked-chain: var(--graph-blocked-chain-bg);
+  --color-graph-blocked-chain-border: var(--graph-blocked-chain-border);
+  --color-graph-done: var(--graph-done-bg);
+  --color-graph-done-border: var(--graph-done-border);
+  --color-graph-active: var(--graph-active-bg);
+  --color-graph-active-border: var(--graph-active-border);
 
   /* Typography Scale (7 Crisp Integer Pixel Levels — CJK-Optimized) */
   --text-display: 2rem; /* 32px */
