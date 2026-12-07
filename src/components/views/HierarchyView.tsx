@@ -1,15 +1,23 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
+  AlertOctagon,
+  Check,
   ChevronDown,
   ChevronRight,
+  ChevronsDownUp,
+  ChevronsUpDown,
   Flag,
   FolderPlus,
   GitCommitHorizontal,
   GitFork,
+  ListFilter,
   Plus,
+  RotateCcw,
+  Search,
   Sparkles,
+  X,
 } from "lucide-react";
 import { projectsApi, tasksApi } from "@/client/api";
 import { BlockerBadge, PriorityBadge, RoleTagBadge, StatusPill } from "@/components/domain";
@@ -27,9 +35,64 @@ import {
   ProgressBar,
   Select,
   Text,
+  registerOverlay,
 } from "@/design-system";
-import type { ProjectWorkspaceData, TaskItem, UserSummary } from "@/shared/types/orbit";
-import { canRoleEditTask } from "@/shared/utils";
+import type {
+  Priority,
+  ProjectWorkspaceData,
+  TaskItem,
+  UserSummary,
+} from "@/shared/types/orbit";
+import { canRoleEditTask, cn } from "@/shared/utils";
+
+type CompletionBucket = "not_started" | "in_progress" | "done";
+
+const ALL_COMPLETION_BUCKETS: CompletionBucket[] = ["not_started", "in_progress", "done"];
+
+const COMPLETION_BUCKET_OPTIONS: {
+  value: CompletionBucket;
+  label: string;
+  dotClass: string;
+}[] = [
+  { value: "not_started", label: "未开始", dotClass: "border border-strong bg-subtle" },
+  { value: "in_progress", label: "进行中", dotClass: "bg-accent" },
+  { value: "done", label: "已完成", dotClass: "bg-success-solid" },
+];
+
+const PRIORITY_FILTER_OPTIONS: { value: "" | Priority; label: string }[] = [
+  { value: "", label: "全部" },
+  { value: "URGENT", label: "紧急" },
+  { value: "HIGH", label: "高" },
+  { value: "MEDIUM", label: "中" },
+  { value: "LOW", label: "低" },
+];
+
+function getTaskCompletionBucket(task: TaskItem): CompletionBucket {
+  if (task.status.category === "DONE") return "done";
+  if (task.status.category === "IN_PROGRESS" || task.status.category === "REVIEW") {
+    return "in_progress";
+  }
+  return "not_started";
+}
+
+function ToggleSwitch({ checked }: { checked: boolean }) {
+  return (
+    <span
+      aria-hidden="true"
+      className={cn(
+        "relative inline-flex h-5 w-9 shrink-0 items-center rounded-pill transition-colors duration-[var(--duration-fast)]",
+        checked ? "bg-accent" : "bg-active"
+      )}
+    >
+      <span
+        className={cn(
+          "inline-block h-3.5 w-3.5 rounded-pill bg-surface shadow-ds-xs transition-transform duration-[var(--duration-fast)] ease-[var(--ease-standard)]",
+          checked ? "translate-x-[18px]" : "translate-x-[3px]"
+        )}
+      />
+    </span>
+  );
+}
 
 export function HierarchyView({
   workspace,
@@ -52,7 +115,19 @@ export function HierarchyView({
   const isMember = currentUser.role === "MEMBER";
   const hasCurrentUserInList = users.some((u) => u.id === currentUser.id);
 
-  const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
+  // User manual expand/collapse overrides; unset 100%-completed milestones, modules, and parent tasks default to collapsed
+  const [collapsedOverrides, setCollapsedOverrides] = useState<Record<string, boolean>>({});
+  const [search, setSearch] = useState("");
+  const [selectedBuckets, setSelectedBuckets] = useState<CompletionBucket[]>(
+    () => ALL_COMPLETION_BUCKETS
+  );
+  const [filterAssignee, setFilterAssignee] = useState("");
+  const [filterPriority, setFilterPriority] = useState<"" | Priority>("");
+  const [onlyBlocked, setOnlyBlocked] = useState(false);
+  const [filterOpen, setFilterOpen] = useState(false);
+  const filterTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const filterPanelRef = useRef<HTMLDivElement | null>(null);
+
   const [newMilestoneOpen, setNewMilestoneOpen] = useState(false);
   const [newModuleOpen, setNewModuleOpen] = useState(false);
   const [quickTaskTarget, setQuickTaskTarget] = useState<{
@@ -95,7 +170,170 @@ export function HierarchyView({
     ];
   });
 
-  const toggle = (key: string) => setCollapsed((prev) => ({ ...prev, [key]: !prev[key] }));
+  useEffect(() => {
+    setCollapsedOverrides({});
+    setSearch("");
+    setSelectedBuckets(ALL_COMPLETION_BUCKETS);
+    setFilterAssignee("");
+    setFilterPriority("");
+    setOnlyBlocked(false);
+    setFilterOpen(false);
+  }, [project.id]);
+
+  useEffect(() => {
+    if (!filterOpen) return;
+    const releaseOverlay = registerOverlay({
+      id: "wbs-filter-popover",
+      onEscape: () => setFilterOpen(false),
+      lockScroll: false,
+    });
+    const onPointerDown = (e: MouseEvent) => {
+      const target = e.target as Node | null;
+      if (!target) return;
+      if (filterTriggerRef.current?.contains(target) || filterPanelRef.current?.contains(target)) {
+        return;
+      }
+      if (target instanceof Element && target.closest('[role="listbox"]')) {
+        return;
+      }
+      setFilterOpen(false);
+    };
+    document.addEventListener("mousedown", onPointerDown);
+    return () => {
+      releaseOverlay();
+      document.removeEventListener("mousedown", onPointerDown);
+    };
+  }, [filterOpen]);
+
+  const toggle = (key: string, currentCollapsed: boolean) =>
+    setCollapsedOverrides((prev) => ({ ...prev, [key]: !currentCollapsed }));
+
+  const selectedBucketSet = useMemo(() => new Set(selectedBuckets), [selectedBuckets]);
+  const isCompletionFiltered = selectedBucketSet.size < ALL_COMPLETION_BUCKETS.length;
+  const isDoneOnlyFilter = selectedBucketSet.size === 1 && selectedBucketSet.has("done");
+  const normalizedSearch = search.trim().toLowerCase();
+
+  const activeFilterCount =
+    (isCompletionFiltered ? 1 : 0) +
+    (filterAssignee ? 1 : 0) +
+    (filterPriority ? 1 : 0) +
+    (onlyBlocked ? 1 : 0);
+  const hasAnyFilter = activeFilterCount > 0 || normalizedSearch.length > 0;
+  // Auto-collapse 100%-completed groups unless explicitly viewing Done-only or actively searching
+  const autoCollapseDone = !isDoneOnlyFilter && normalizedSearch.length === 0;
+
+  const subtasksByParentId = useMemo(() => {
+    const map = new Map<string, TaskItem[]>();
+    for (const t of tasks) {
+      if (!t.parentId) continue;
+      const list = map.get(t.parentId);
+      if (list) list.push(t);
+      else map.set(t.parentId, [t]);
+    }
+    return map;
+  }, [tasks]);
+
+  const completionCounts = useMemo(() => {
+    const counts: Record<CompletionBucket, number> = {
+      not_started: 0,
+      in_progress: 0,
+      done: 0,
+    };
+    for (const t of tasks) {
+      if (t.subtaskCount > 0) continue;
+      counts[getTaskCompletionBucket(t)] += 1;
+    }
+    return counts;
+  }, [tasks]);
+
+  const matchesLeafTask = useMemo(() => {
+    return (t: TaskItem, skipSearch = false): boolean => {
+      if (isCompletionFiltered && !selectedBucketSet.has(getTaskCompletionBucket(t))) {
+        return false;
+      }
+      if (filterAssignee && t.assigneeId !== filterAssignee) return false;
+      if (filterPriority && t.priority !== filterPriority) return false;
+      if (onlyBlocked && !t.isBlocked) return false;
+      if (!skipSearch && normalizedSearch) {
+        if (
+          !t.title.toLowerCase().includes(normalizedSearch) &&
+          !t.key.toLowerCase().includes(normalizedSearch)
+        ) {
+          return false;
+        }
+      }
+      return true;
+    };
+  }, [
+    filterAssignee,
+    filterPriority,
+    isCompletionFiltered,
+    normalizedSearch,
+    onlyBlocked,
+    selectedBucketSet,
+  ]);
+
+  const visibleSubtasksMap = useMemo(() => {
+    const map = new Map<string, TaskItem[]>();
+    for (const [parentId, subs] of subtasksByParentId.entries()) {
+      if (!hasAnyFilter) {
+        map.set(parentId, subs);
+        continue;
+      }
+      const parent = tasks.find((t) => t.id === parentId);
+      const parentMatchesSearch =
+        Boolean(normalizedSearch) &&
+        Boolean(
+          parent &&
+            (parent.title.toLowerCase().includes(normalizedSearch) ||
+              parent.key.toLowerCase().includes(normalizedSearch))
+        );
+      map.set(
+        parentId,
+        subs.filter((s) => matchesLeafTask(s, parentMatchesSearch))
+      );
+    }
+    return map;
+  }, [hasAnyFilter, matchesLeafTask, normalizedSearch, subtasksByParentId, tasks]);
+
+  const isTopTaskVisible = useMemo(() => {
+    return (t: TaskItem): boolean => {
+      const allSubs = subtasksByParentId.get(t.id);
+      if (allSubs && allSubs.length > 0) {
+        const matchedSubs = visibleSubtasksMap.get(t.id) ?? [];
+        return hasAnyFilter ? matchedSubs.length > 0 : true;
+      }
+      return hasAnyFilter ? matchesLeafTask(t) : true;
+    };
+  }, [hasAnyFilter, matchesLeafTask, subtasksByParentId, visibleSubtasksMap]);
+
+  function applySelectedBuckets(next: CompletionBucket[]) {
+    setSelectedBuckets(next);
+    setCollapsedOverrides({});
+  }
+
+  function toggleCompletionBucket(bucket: CompletionBucket) {
+    const next = selectedBucketSet.has(bucket)
+      ? selectedBuckets.filter((b) => b !== bucket)
+      : ALL_COMPLETION_BUCKETS.filter((b) => b === bucket || selectedBucketSet.has(b));
+    applySelectedBuckets(next);
+  }
+
+  function resetAllFilters() {
+    setSearch("");
+    setSelectedBuckets(ALL_COMPLETION_BUCKETS);
+    setFilterAssignee("");
+    setFilterPriority("");
+    setOnlyBlocked(false);
+    setCollapsedOverrides({});
+  }
+
+  const activeAssigneeName = filterAssignee
+    ? users.find((u) => u.id === filterAssignee)?.name
+    : undefined;
+  const activePriorityLabel = filterPriority
+    ? PRIORITY_FILTER_OPTIONS.find((p) => p.value === filterPriority)?.label
+    : undefined;
 
   function openQuickTaskModal(target: {
     moduleId: string | null;
@@ -227,10 +465,16 @@ export function HierarchyView({
     }
   }
 
+  function isNodeCollapsed(key: string, isDone100: boolean): boolean {
+    return collapsedOverrides[key] ?? (autoCollapseDone && isDone100);
+  }
+
   function renderTaskRow(task: TaskItem, depth: number) {
-    const subtasks = tasks.filter((t) => t.parentId === task.id);
-    const hasSubs = subtasks.length > 0;
-    const isCollapsed = collapsed[`task:${task.id}`];
+    const allSubs = subtasksByParentId.get(task.id) ?? [];
+    const subtasks = visibleSubtasksMap.get(task.id) ?? [];
+    const hasSubs = allSubs.length > 0;
+    const isParentDone = hasSubs && task.progress.total > 0 && task.progress.percent >= 100;
+    const isCollapsed = hasSubs ? isNodeCollapsed(`task:${task.id}`, isParentDone) : false;
     const canEditParent = canRoleEditTask(currentUser.role, currentUser.id, task.assigneeId);
 
     return (
@@ -242,7 +486,7 @@ export function HierarchyView({
           {hasSubs ? (
             <button
               type="button"
-              onClick={() => toggle(`task:${task.id}`)}
+              onClick={() => toggle(`task:${task.id}`, isCollapsed)}
               className="rounded p-0.5 text-fg-muted hover:text-fg"
             >
               {isCollapsed ? (
@@ -391,12 +635,123 @@ export function HierarchyView({
     );
   }
 
-  const unassignedModules = modules.filter((m) => !m.milestoneId);
-  const unassignedModuleTasks = tasks.filter((t) => !t.moduleId && !t.parentId);
+  const visibleMilestones = milestones
+    .map((ms) => {
+      const msMods = modules
+        .filter((m) => m.milestoneId === ms.id)
+        .map((mod) => {
+          const modTasks = tasks.filter(
+            (t) => t.moduleId === mod.id && !t.parentId && isTopTaskVisible(t)
+          );
+          return { mod, modTasks };
+        })
+        .filter(({ modTasks }) => !hasAnyFilter || modTasks.length > 0);
+      return { ms, msMods };
+    })
+    .filter(({ msMods }) => !hasAnyFilter || msMods.length > 0);
+
+  const visibleUnassignedModules = modules
+    .filter((m) => !m.milestoneId)
+    .map((mod) => {
+      const modTasks = tasks.filter(
+        (t) => t.moduleId === mod.id && !t.parentId && isTopTaskVisible(t)
+      );
+      return { mod, modTasks };
+    })
+    .filter(({ modTasks }) => !hasAnyFilter || modTasks.length > 0);
+
+  const visibleUnassignedModuleTasks = tasks.filter(
+    (t) => !t.moduleId && !t.parentId && isTopTaskVisible(t)
+  );
+
+  const matchedLeafCount = useMemo(() => {
+    let total = 0;
+    const countTop = (t: TaskItem) => {
+      const allSubs = subtasksByParentId.get(t.id);
+      if (allSubs && allSubs.length > 0) {
+        total += (visibleSubtasksMap.get(t.id) ?? []).length;
+      } else {
+        total += 1;
+      }
+    };
+    for (const { msMods } of visibleMilestones) {
+      for (const { modTasks } of msMods) {
+        for (const t of modTasks) countTop(t);
+      }
+    }
+    for (const { modTasks } of visibleUnassignedModules) {
+      for (const t of modTasks) countTop(t);
+    }
+    for (const t of visibleUnassignedModuleTasks) countTop(t);
+    return total;
+  }, [
+    subtasksByParentId,
+    visibleMilestones,
+    visibleSubtasksMap,
+    visibleUnassignedModuleTasks,
+    visibleUnassignedModules,
+  ]);
+
+  const collapsibleTopKeys = useMemo(() => {
+    const keys: { key: string; collapsed: boolean }[] = [];
+    for (const { ms } of visibleMilestones) {
+      const isDone = ms.progress.total > 0 && ms.progress.percent >= 100;
+      keys.push({
+        key: `ms:${ms.id}`,
+        collapsed: collapsedOverrides[`ms:${ms.id}`] ?? (autoCollapseDone && isDone),
+      });
+    }
+    for (const { mod } of visibleUnassignedModules) {
+      const isDone = mod.progress.total > 0 && mod.progress.percent >= 100;
+      keys.push({
+        key: `mod:${mod.id}`,
+        collapsed: collapsedOverrides[`mod:${mod.id}`] ?? (autoCollapseDone && isDone),
+      });
+    }
+    return keys;
+  }, [autoCollapseDone, collapsedOverrides, visibleMilestones, visibleUnassignedModules]);
+
+  const isAllCollapsed =
+    collapsibleTopKeys.length > 0 && collapsibleTopKeys.every((item) => item.collapsed);
+
+  function handleToggleAllTree() {
+    const next: Record<string, boolean> = {};
+    if (isAllCollapsed) {
+      for (const { ms, msMods } of visibleMilestones) {
+        next[`ms:${ms.id}`] = false;
+        for (const { mod, modTasks } of msMods) {
+          next[`mod:${mod.id}`] = false;
+          for (const t of modTasks) {
+            if ((subtasksByParentId.get(t.id)?.length ?? 0) > 0) {
+              next[`task:${t.id}`] = false;
+            }
+          }
+        }
+      }
+      for (const { mod, modTasks } of visibleUnassignedModules) {
+        next[`mod:${mod.id}`] = false;
+        for (const t of modTasks) {
+          if ((subtasksByParentId.get(t.id)?.length ?? 0) > 0) {
+            next[`task:${t.id}`] = false;
+          }
+        }
+      }
+    } else {
+      for (const { key } of collapsibleTopKeys) {
+        next[key] = true;
+      }
+    }
+    setCollapsedOverrides(next);
+  }
+
   const isEmptyProject = milestones.length === 0 && modules.length === 0 && tasks.length === 0;
+  const hasVisibleContent =
+    visibleMilestones.length > 0 ||
+    visibleUnassignedModules.length > 0 ||
+    visibleUnassignedModuleTasks.length > 0;
 
   return (
-    <FadeIn className="mx-auto max-w-[1200px] space-y-8 px-6 py-8 md:px-8">
+    <FadeIn className="mx-auto max-w-[1200px] space-y-6 px-6 py-8 md:px-8">
       <PageHeader
         title="WBS 层级拆解与进度汇总"
         description="里程碑 → 功能模块 → 父任务 / 子任务，所有进度自动按已完成叶子任务占比向上汇总。"
@@ -422,6 +777,310 @@ export function HierarchyView({
           )
         }
       />
+
+      {/* Unified Filter & Expand/Collapse Bar */}
+      {!isEmptyProject && (
+        <div className="relative z-dropdown flex flex-wrap items-center justify-between gap-2.5">
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="relative">
+              <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-fg-muted" />
+              <Input
+                size="sm"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="搜索任务标题或编号..."
+                className="w-48 pl-8 pr-7"
+              />
+              {search && (
+                <button
+                  type="button"
+                  aria-label="清空搜索"
+                  onClick={() => setSearch("")}
+                  className="absolute right-2 top-2 text-fg-muted transition-colors hover:text-fg"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              )}
+            </div>
+
+            <div className="relative flex items-center gap-1.5">
+              <Button
+                ref={filterTriggerRef}
+                variant={activeFilterCount > 0 || filterOpen ? "subtle" : "secondary"}
+                size="sm"
+                aria-expanded={filterOpen}
+                aria-haspopup="dialog"
+                onClick={() => setFilterOpen((v) => !v)}
+                className={cn(
+                  activeFilterCount > 0
+                    ? "border-accent-border bg-accent-soft text-accent hover:bg-accent-soft"
+                    : filterOpen
+                      ? "border-strong text-fg"
+                      : "border-hairline text-fg-secondary"
+                )}
+              >
+                <ListFilter className="h-3.5 w-3.5" />
+                <span>筛选</span>
+                {activeFilterCount > 0 && (
+                  <span className="ml-0.5 inline-flex h-4 min-w-4 items-center justify-center rounded-pill bg-accent px-1 font-mono-code text-micro font-semibold text-fg-inverse">
+                    {activeFilterCount}
+                  </span>
+                )}
+              </Button>
+
+              {filterOpen && (
+                <div
+                  ref={filterPanelRef}
+                  role="dialog"
+                  aria-label="WBS 筛选条件"
+                  className="z-dropdown absolute left-0 top-full mt-2 w-[328px] max-w-[calc(100vw-3rem)] rounded-card border border-hairline bg-elevated shadow-ds-popover"
+                >
+                  <div className="flex items-center justify-between border-b border-hairline px-4 py-2.5">
+                    <Text as="span" variant="label" className="font-semibold">
+                      筛选条件
+                    </Text>
+                    {activeFilterCount > 0 && (
+                      <button
+                        type="button"
+                        onClick={resetAllFilters}
+                        className="inline-flex items-center gap-1 text-caption text-fg-muted transition-colors hover:text-fg"
+                      >
+                        <RotateCcw className="h-3 w-3" />
+                        <span>重置</span>
+                      </button>
+                    )}
+                  </div>
+
+                  {/* Section 1: Multi-select Completion State */}
+                  <div className="space-y-2 px-4 py-3">
+                    <div className="flex items-center justify-between">
+                      <Text variant="caption" tone="secondary">
+                        完成情况 ({selectedBucketSet.size}/{ALL_COMPLETION_BUCKETS.length})
+                      </Text>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => applySelectedBuckets(["not_started", "in_progress"])}
+                          className="text-caption text-fg-muted transition-colors hover:text-accent"
+                        >
+                          仅未完成
+                        </button>
+                        {isCompletionFiltered && (
+                          <button
+                            type="button"
+                            onClick={() => applySelectedBuckets(ALL_COMPLETION_BUCKETS)}
+                            className="text-caption text-accent transition-colors hover:text-accent-hover"
+                          >
+                            全选
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="space-y-0.5">
+                      {COMPLETION_BUCKET_OPTIONS.map((opt) => {
+                        const checked = selectedBucketSet.has(opt.value);
+                        return (
+                          <button
+                            key={opt.value}
+                            type="button"
+                            role="checkbox"
+                            aria-checked={checked}
+                            onClick={() => toggleCompletionBucket(opt.value)}
+                            className={cn(
+                              "flex w-full items-center justify-between rounded-control px-2 py-1.5 text-left transition-colors duration-[var(--duration-fast)] hover:bg-hover/70",
+                              checked ? "text-fg" : "text-fg-muted"
+                            )}
+                          >
+                            <span className="flex min-w-0 items-center gap-2">
+                              <span
+                                className={cn(
+                                  "h-2 w-2 shrink-0 rounded-pill transition-opacity",
+                                  opt.dotClass,
+                                  !checked && "opacity-35"
+                                )}
+                              />
+                              <span className="truncate text-label">{opt.label}</span>
+                              <span className="font-mono-code text-caption text-fg-muted">
+                                {completionCounts[opt.value]}
+                              </span>
+                            </span>
+                            <span
+                              className={cn(
+                                "flex h-4 w-4 shrink-0 items-center justify-center rounded-pill border transition-colors",
+                                checked
+                                  ? "border-accent bg-accent text-fg-inverse"
+                                  : "border-strong bg-transparent"
+                              )}
+                            >
+                              {checked && <Check className="h-3 w-3" />}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {/* Section 2: Member, Priority & Blocked */}
+                  <div className="space-y-3 border-t border-hairline px-4 py-3.5">
+                    <div className="space-y-1">
+                      <Text variant="caption" tone="secondary">
+                        成员
+                      </Text>
+                      <Select
+                        size="sm"
+                        aria-label="按成员筛选"
+                        value={filterAssignee}
+                        onChange={(e) => setFilterAssignee(e.target.value)}
+                      >
+                        <option value="">全部成员</option>
+                        {users.map((u) => (
+                          <option key={u.id} value={u.id}>
+                            {u.name}
+                          </option>
+                        ))}
+                      </Select>
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <Text variant="caption" tone="secondary">
+                        优先级
+                      </Text>
+                      <div className="grid grid-cols-5 gap-1 rounded-control bg-subtle p-1">
+                        {PRIORITY_FILTER_OPTIONS.map((opt) => {
+                          const selected = filterPriority === opt.value;
+                          return (
+                            <button
+                              key={opt.label}
+                              type="button"
+                              onClick={() => setFilterPriority(opt.value)}
+                              className={cn(
+                                "rounded-control py-1 text-caption transition-colors duration-[var(--duration-fast)]",
+                                selected
+                                  ? "bg-surface font-medium text-fg shadow-ds-xs"
+                                  : "text-fg-muted hover:text-fg"
+                              )}
+                            >
+                              {opt.label}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={onlyBlocked}
+                      onClick={() => setOnlyBlocked((v) => !v)}
+                      className="flex w-full items-center justify-between rounded-control px-1 py-1 text-left transition-colors hover:bg-hover/60"
+                    >
+                      <span className="inline-flex items-center gap-2 text-label text-fg">
+                        <AlertOctagon
+                          className={cn(
+                            "h-3.5 w-3.5",
+                            onlyBlocked ? "text-danger" : "text-fg-muted"
+                          )}
+                        />
+                        <span>仅看阻塞任务</span>
+                      </span>
+                      <ToggleSwitch checked={onlyBlocked} />
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {activeFilterCount > 0 && (
+              <div className="flex flex-wrap items-center gap-1.5">
+                {isCompletionFiltered && (
+                  <button
+                    type="button"
+                    onClick={() => applySelectedBuckets(ALL_COMPLETION_BUCKETS)}
+                    className="inline-flex items-center gap-1 rounded-pill border border-hairline bg-subtle px-2.5 py-1 text-caption text-fg-secondary transition-colors hover:border-strong hover:text-fg"
+                  >
+                    <span>
+                      状态:{" "}
+                      {selectedBuckets.length === 0
+                        ? "未选"
+                        : selectedBuckets
+                            .map(
+                              (b) =>
+                                COMPLETION_BUCKET_OPTIONS.find((o) => o.value === b)?.label ?? b
+                            )
+                            .join(" / ")}
+                    </span>
+                    <X className="h-3 w-3 text-fg-muted" />
+                  </button>
+                )}
+                {activeAssigneeName && (
+                  <button
+                    type="button"
+                    onClick={() => setFilterAssignee("")}
+                    className="inline-flex items-center gap-1 rounded-pill border border-hairline bg-subtle px-2.5 py-1 text-caption text-fg-secondary transition-colors hover:border-strong hover:text-fg"
+                  >
+                    <span>成员: {activeAssigneeName}</span>
+                    <X className="h-3 w-3 text-fg-muted" />
+                  </button>
+                )}
+                {activePriorityLabel && (
+                  <button
+                    type="button"
+                    onClick={() => setFilterPriority("")}
+                    className="inline-flex items-center gap-1 rounded-pill border border-hairline bg-subtle px-2.5 py-1 text-caption text-fg-secondary transition-colors hover:border-strong hover:text-fg"
+                  >
+                    <span>优先级: {activePriorityLabel}</span>
+                    <X className="h-3 w-3 text-fg-muted" />
+                  </button>
+                )}
+                {onlyBlocked && (
+                  <button
+                    type="button"
+                    onClick={() => setOnlyBlocked(false)}
+                    className="inline-flex items-center gap-1 rounded-pill border border-danger-border bg-danger-soft px-2.5 py-1 text-caption text-danger transition-colors hover:opacity-85"
+                  >
+                    <span>仅看阻塞</span>
+                    <X className="h-3 w-3" />
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={resetAllFilters}
+                  className="px-1 text-caption text-fg-muted transition-colors hover:text-fg"
+                >
+                  重置
+                </button>
+              </div>
+            )}
+          </div>
+
+          <div className="flex items-center gap-2">
+            <Text as="span" variant="mono" tone="muted">
+              {matchedLeafCount} 项执行任务
+            </Text>
+            {collapsibleTopKeys.length > 0 && (
+              <Button
+                variant="secondary"
+                size="xs"
+                onClick={handleToggleAllTree}
+                className="border-hairline text-fg-secondary"
+              >
+                {isAllCollapsed ? (
+                  <>
+                    <ChevronsUpDown className="h-3.5 w-3.5" />
+                    <span>全部展开</span>
+                  </>
+                ) : (
+                  <>
+                    <ChevronsDownUp className="h-3.5 w-3.5" />
+                    <span>全部收起</span>
+                  </>
+                )}
+              </Button>
+            )}
+          </div>
+        </div>
+      )}
 
       {/* Tree Container */}
       {isEmptyProject ? (
@@ -472,19 +1131,37 @@ export function HierarchyView({
             ) : undefined
           }
         />
+      ) : !hasVisibleContent ? (
+        <EmptyState
+          title="当前筛选条件下暂无任务"
+          description="可调整上方「筛选」条件或清空搜索词，恢复查看完整 WBS 结构。"
+          action={
+            <Button variant="secondary" size="sm" onClick={resetAllFilters}>
+              重置筛选
+            </Button>
+          }
+        />
       ) : (
       <Card className="overflow-hidden">
-        {milestones.map((ms) => {
-          const msMods = modules.filter((m) => m.milestoneId === ms.id);
-          const msCollapsed = collapsed[`ms:${ms.id}`];
+        {visibleMilestones.map(({ ms, msMods }) => {
+          const isMsDone = ms.progress.total > 0 && ms.progress.percent >= 100;
+          const msCollapsed = isNodeCollapsed(`ms:${ms.id}`, isMsDone);
 
           return (
             <div key={ms.id} className="border-b border-hairline last:border-b-0">
               {/* Milestone Row */}
-              <div className="flex items-center justify-between gap-3 bg-sidebar px-4 py-2.5">
+              <div
+                className={cn(
+                  "flex items-center justify-between gap-3 px-4 py-2.5 transition-colors duration-[var(--duration-fast)]",
+                  isMsDone
+                    ? "bg-gradient-to-b from-success-soft via-success-soft/45 to-success-soft/20"
+                    : "bg-sidebar"
+                )}
+              >
                 <button
                   type="button"
-                  onClick={() => toggle(`ms:${ms.id}`)}
+                  aria-expanded={!msCollapsed}
+                  onClick={() => toggle(`ms:${ms.id}`, msCollapsed)}
                   className="flex items-center gap-2 text-left"
                 >
                   {msCollapsed ? (
@@ -492,7 +1169,7 @@ export function HierarchyView({
                   ) : (
                     <ChevronDown className="h-4 w-4 text-fg-muted" />
                   )}
-                  <Flag className="h-3.5 w-3.5 text-fg-muted" />
+                  <Flag className={cn("h-3.5 w-3.5", isMsDone ? "text-success" : "text-fg-muted")} />
                   <Text as="span" variant="label" className="font-semibold">
                     {ms.name}
                   </Text>
@@ -504,8 +1181,17 @@ export function HierarchyView({
                 </button>
 
                 <div className="flex items-center gap-3 tabular-nums">
-                  <ProgressBar percent={ms.progress.percent} color="var(--accent)" className="w-24" />
-                  <Text as="span" variant="mono" className="w-24 text-right font-medium">
+                  <ProgressBar
+                    percent={ms.progress.percent}
+                    color={isMsDone ? "var(--status-success-solid)" : "var(--accent)"}
+                    className="w-24"
+                  />
+                  <Text
+                    as="span"
+                    variant="mono"
+                    tone={isMsDone ? "success" : "primary"}
+                    className="w-24 text-right font-medium"
+                  >
                     {ms.progress.percent}% ({ms.progress.completed}/{ms.progress.total})
                   </Text>
                 </div>
@@ -513,16 +1199,22 @@ export function HierarchyView({
 
               {/* Modules inside Milestone */}
               {!msCollapsed &&
-                msMods.map((mod) => {
-                  const modTasks = tasks.filter((t) => t.moduleId === mod.id && !t.parentId);
-                  const modCollapsed = collapsed[`mod:${mod.id}`];
+                msMods.map(({ mod, modTasks }) => {
+                  const isModDone = mod.progress.total > 0 && mod.progress.percent >= 100;
+                  const modCollapsed = isNodeCollapsed(`mod:${mod.id}`, isModDone);
 
                   return (
                     <div key={mod.id}>
-                      <div className="flex items-center justify-between gap-3 border-t border-hairline bg-subtle/45 px-4 py-2 pl-8">
+                      <div
+                        className={cn(
+                          "flex items-center justify-between gap-3 border-t border-hairline px-4 py-2 pl-8 transition-colors duration-[var(--duration-fast)]",
+                          isModDone ? "bg-success-soft/40" : "bg-subtle/45"
+                        )}
+                      >
                         <button
                           type="button"
-                          onClick={() => toggle(`mod:${mod.id}`)}
+                          aria-expanded={!modCollapsed}
+                          onClick={() => toggle(`mod:${mod.id}`, modCollapsed)}
                           className="flex items-center gap-2 text-left"
                         >
                           {modCollapsed ? (
@@ -558,8 +1250,18 @@ export function HierarchyView({
                             </Button>
                           )}
                           <div className="flex items-center gap-2 tabular-nums">
-                            <ProgressBar percent={mod.progress.percent} height="h-1" className="w-20" />
-                            <Text as="span" variant="mono" tone="secondary" className="w-20 text-right">
+                            <ProgressBar
+                              percent={mod.progress.percent}
+                              color={isModDone ? "var(--status-success-solid)" : undefined}
+                              height="h-1"
+                              className="w-20"
+                            />
+                            <Text
+                              as="span"
+                              variant="mono"
+                              tone={isModDone ? "success" : "secondary"}
+                              className="w-20 text-right"
+                            >
                               {mod.progress.completed}/{mod.progress.total} ({mod.progress.percent}%)
                             </Text>
                           </div>
@@ -581,15 +1283,21 @@ export function HierarchyView({
           );
         })}
 
-        {unassignedModules.map((mod) => {
-          const modTasks = tasks.filter((t) => t.moduleId === mod.id && !t.parentId);
-          const modCollapsed = collapsed[`mod:${mod.id}`];
+        {visibleUnassignedModules.map(({ mod, modTasks }) => {
+          const isModDone = mod.progress.total > 0 && mod.progress.percent >= 100;
+          const modCollapsed = isNodeCollapsed(`mod:${mod.id}`, isModDone);
           return (
             <div key={mod.id} className="border-t border-hairline">
-              <div className="flex items-center justify-between gap-3 bg-subtle/45 px-4 py-2">
+              <div
+                className={cn(
+                  "flex items-center justify-between gap-3 px-4 py-2 transition-colors duration-[var(--duration-fast)]",
+                  isModDone ? "bg-success-soft/40" : "bg-subtle/45"
+                )}
+              >
                 <button
                   type="button"
-                  onClick={() => toggle(`mod:${mod.id}`)}
+                  aria-expanded={!modCollapsed}
+                  onClick={() => toggle(`mod:${mod.id}`, modCollapsed)}
                   className="flex items-center gap-2 text-left"
                 >
                   {modCollapsed ? (
@@ -623,7 +1331,11 @@ export function HierarchyView({
                       <span>加任务</span>
                     </Button>
                   )}
-                  <Text as="span" variant="mono" tone="secondary">
+                  <Text
+                    as="span"
+                    variant="mono"
+                    tone={isModDone ? "success" : "secondary"}
+                  >
                     {mod.progress.completed}/{mod.progress.total} ({mod.progress.percent}%)
                   </Text>
                 </div>
@@ -640,14 +1352,14 @@ export function HierarchyView({
           );
         })}
 
-        {unassignedModuleTasks.length > 0 && (
+        {visibleUnassignedModuleTasks.length > 0 && (
           <div className="border-t border-hairline">
             <div className="flex items-center justify-between bg-subtle/45 px-4 py-2">
               <Text variant="label" className="font-semibold">
-                未归属模块任务 ({unassignedModuleTasks.length})
+                未归属模块任务 ({visibleUnassignedModuleTasks.length})
               </Text>
             </div>
-            {unassignedModuleTasks.map((t) => renderTaskRow(t, 0))}
+            {visibleUnassignedModuleTasks.map((t) => renderTaskRow(t, 0))}
           </div>
         )}
       </Card>
