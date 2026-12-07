@@ -6,6 +6,12 @@ on:
   pull_request:
     branches: [main]
   workflow_call:
+    inputs:
+      skip_heavy_build:
+        description: "Skip duplicate host next build and throwaway Docker smoke-build when called from release.yml"
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -90,6 +96,7 @@ jobs:
         run: pnpm test
 
       - name: Production Next.js build
+        if: ${{ !inputs.skip_heavy_build }}
         run: pnpm build
 
       - name: Build & verify multi-harness official plugins
@@ -113,6 +120,9 @@ jobs:
           docker compose -f docker-compose.prod.yml config -q
 
       - name: Smoke-build production Docker images
+        if: ${{ !inputs.skip_heavy_build }}
+        env:
+          DOCKER_BUILDKIT: "1"
         run: |
           docker build --target runner -t orbit-ci:smoke .
           docker build -t orbit-updater-ci:smoke ./deploy/updater
