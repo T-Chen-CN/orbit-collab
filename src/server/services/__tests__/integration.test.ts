@@ -66,6 +66,7 @@ import {
   approveAuthorizationCode,
   computePkceS256Challenge,
   exchangeAuthorizationCode,
+  matchesRegisteredRedirectUri,
   OAuthProtocolError,
   refreshOAuthToken,
   registerOAuthClient,
@@ -553,6 +554,43 @@ describe("PostgreSQL Integration: OAuth 2.1, Atomic Refresh Rotation & Resource 
       "http://127.0.0.1:45678/callback"
     );
     expect(validReq.redirectUriValid).toBe(true);
+
+    // RFC 8252 §7.3: Loopback dynamic port + localhost/127.0.0.1 equivalence allowed for matching path,
+    // while path tampering and external HTTPS port/host changes stay strictly blocked.
+    expect(
+      matchesRegisteredRedirectUri(
+        ["http://127.0.0.1:45678/callback"],
+        "http://127.0.0.1:59999/callback"
+      )
+    ).toBe(true);
+    expect(
+      matchesRegisteredRedirectUri(
+        ["http://127.0.0.1:45678/callback"],
+        "http://localhost:59999/callback/"
+      )
+    ).toBe(true);
+    expect(
+      matchesRegisteredRedirectUri(
+        ["http://127.0.0.1:45678/callback"],
+        "http://127.0.0.1:59999/evil"
+      )
+    ).toBe(false);
+    expect(
+      matchesRegisteredRedirectUri(
+        ["https://client.example.com/callback"],
+        "https://client.example.com:8443/callback"
+      )
+    ).toBe(false);
+    const dynamicPortReq = await validateAuthorizationRequest(
+      client.client_id,
+      "http://127.0.0.1:59999/callback"
+    );
+    expect(dynamicPortReq.redirectUriValid).toBe(true);
+    const wrongLoopbackPathReq = await validateAuthorizationRequest(
+      client.client_id,
+      "http://127.0.0.1:59999/evil"
+    );
+    expect(wrongLoopbackPathReq.redirectUriValid).toBe(false);
 
     // Approve authorization code
     const verifier = "orbit-pkce-verifier-0123456789abcdefghijklmnopqrstuvwxyz";

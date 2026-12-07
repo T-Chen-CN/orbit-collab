@@ -13,9 +13,12 @@ description: >-
 
 ## 1. 首次连接与多实例管理
 
-- **首次连接**：当尚未绑定 Orbit 实例时，调用 `orbit_connect` 并传入用户的 Orbit 服务器地址（例如 `https://orbit.your-company.com`）。连接器会自动拉起浏览器完成 OAuth 2.1 登录授权并记住该实例。
+- **首次连接**：当尚未绑定 Orbit 实例时，调用 `orbit_connect` 并传入用户的 Orbit 服务器地址（例如 `https://orbit.your-company.com`）。
+  - `orbit_connect` 会立即返回一条一次性 OAuth 2.1 授权链接（`authUrl`），同时在后台静默监听本地回调。
+  - **关键规则**：必须直接把 `authUrl` 发给用户，请用户在**自己的系统浏览器（Chrome / Edge / Safari）**中打开并点击「同意授权并连接」。**严禁使用 Agent 内置浏览器或自动化浏览器代开该链接！**
+  - 用户在系统浏览器点击同意后，本地连接器会自动完成换码、写入凭据并推送工具列表更新通知；随后可调用 `orbit_connection_status` 确认或直接使用 Orbit 工具。
   - 若当前桌面端客户端未自动刷新工具列表（例如部分版本 Cursor），请提醒用户刷新/重载一次 Orbit MCP 服务，之后每次启动都将自动加载完整权限工具集。
-- **状态检查**：调用 `orbit_connection_status` 查看当前活跃实例、登录状态、已保存的多实例配置档与连通性。
+- **状态检查**：调用 `orbit_connection_status` 查看当前活跃实例、登录状态、待完成的授权链接、已保存的多实例配置档与连通性。
 - **切换/退出**：使用 `orbit_switch_server` 在多个公司/环境实例间切换；使用 `orbit_logout` 清除本地凭据。
 
 ## 2. 权限与安全边界（严格遵守）

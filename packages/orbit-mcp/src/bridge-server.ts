@@ -20,8 +20,9 @@ import {
 } from "./config-store";
 import {
   discoverOAuthMetadata,
-  performOAuthLogin,
+  OAuthSessionCancelledError,
   refreshOAuthAccessToken,
+  startOAuthLoginSession,
 } from "./oauth-client";
 
 const REFRESH_SKEW_MS = 5 * 60 * 1000; // Proactively refresh 5 minutes before expiry
@@ -33,6 +34,22 @@ export interface OrbitBridgeOptions {
   fetchImpl?: typeof fetch;
   openBrowserImpl?: (url: string) => Promise<boolean>;
   clientName?: string;
+  authTimeoutMs?: number;
+}
+
+interface PendingAuthorization {
+  id: number;
+  profileName: string;
+  serverUrl: string;
+  scope: string;
+  authUrl: string;
+  expiresAt: number;
+  status: "pending" | "completed" | "failed";
+  error?: string;
+  completedAt?: string;
+  account?: unknown;
+  remoteToolCount?: number;
+  cancel: () => Promise<void>;
 }
 
 interface JsonRpcResponse {
@@ -53,7 +70,7 @@ const LOCAL_TOOLS: Tool[] = [
   {
     name: "orbit_connect",
     description:
-      "连接并登录到指定的 Orbit 研发协作平台实例（自动拉起浏览器完成 OAuth 2.1 授权并记住服务器地址）。首次使用、登录失效或添加新公司/环境实例时调用。",
+      "发起 Orbit 研发协作平台 OAuth 2.1 授权并立即返回一次性授权链接（authUrl），同时在后台监听本地回调。AI 必须直接把 authUrl 发给用户，由用户在自己的系统浏览器（Chrome/Edge/Safari）中打开并同意授权，严禁使用 AI 内置浏览器代开该链接。首次使用、登录失效或添加新实例时调用。",
     inputSchema: {
       type: "object",
       properties: {
@@ -70,10 +87,15 @@ const LOCAL_TOOLS: Tool[] = [
           type: "string",
           description: "可选：请求的权限范围，默认 \"read write\"（管理员可传 \"read write admin\"）",
         },
+        openBrowser: {
+          type: "boolean",
+          description:
+            "可选：是否尝试自动拉起本地系统浏览器，默认 false（推荐保持 false，直接将 authUrl 交给用户自行打开）",
+        },
       },
     },
     annotations: {
-      title: "连接并授权 Orbit 实例",
+      title: "生成 Orbit 授权链接并连接",
       readOnlyHint: false,
       destructiveHint: false,
       idempotentHint: true,
@@ -184,6 +206,8 @@ export function createOrbitBridgeServer(options: OrbitBridgeOptions) {
 
   const inFlightRefresh = new Map<string, Promise<OrbitProfile>>();
   let rpcSeq = 1;
+  let pendingAuth: PendingAuthorization | null = null;
+  let pendingAuthSeq = 0;
 
   const server = new Server(
     {
@@ -197,6 +221,14 @@ export function createOrbitBridgeServer(options: OrbitBridgeOptions) {
       },
     }
   );
+
+  server.onclose = () => {
+    if (pendingAuth?.status === "pending") {
+      const toCancel = pendingAuth;
+      pendingAuth = null;
+      void toCancel.cancel().catch(() => {});
+    }
+  };
 
   function getActiveProfile(): OrbitProfile | null {
     const config = loadConfig(configPath);
@@ -400,62 +432,113 @@ export function createOrbitBridgeServer(options: OrbitBridgeOptions) {
             : deriveProfileName(serverUrl);
         const scope =
           typeof args.scope === "string" && args.scope.trim() ? args.scope.trim() : "read write";
+        const shouldOpenBrowser = args.openBrowser === true;
 
-        const bundle = await performOAuthLogin({
+        // Cancel any previous pending login listener cleanly before starting a fresh one
+        if (pendingAuth?.status === "pending") {
+          const prev = pendingAuth;
+          pendingAuth = null;
+          await prev.cancel().catch(() => {});
+        }
+
+        const session = await startOAuthLoginSession({
           serverUrl,
           clientName,
           scope,
+          timeoutMs: options.authTimeoutMs,
+          openBrowser: shouldOpenBrowser,
           fetchImpl,
           openBrowserImpl,
         });
 
-        const savedProfile: OrbitProfile = {
-          name: profileName,
+        const currentId = ++pendingAuthSeq;
+        const authRecord: PendingAuthorization = {
+          id: currentId,
+          profileName,
           serverUrl,
-          clientId: bundle.clientId,
-          accessToken: bundle.accessToken,
-          refreshToken: bundle.refreshToken,
-          expiresAt: bundle.expiresAt,
-          scope: bundle.scope,
-          updatedAt: new Date().toISOString(),
+          scope,
+          authUrl: session.authUrl,
+          expiresAt: session.expiresAt,
+          status: "pending",
+          cancel: session.cancel,
         };
-        upsertProfile(savedProfile, { setActive: true, configPath });
+        pendingAuth = authRecord;
 
-        let remoteToolCount = 0;
-        let whoamiInfo: unknown = null;
-        try {
-          const [toolList, whoamiRes] = await Promise.all([
-            postRemoteRpc<{ tools?: Tool[] }>(savedProfile, "tools/list", {}),
-            postRemoteRpc<{ content?: Array<{ type: string; text?: string }> }>(
-              savedProfile,
-              "tools/call",
-              { name: "whoami", arguments: {} }
-            ),
-          ]);
-          remoteToolCount = Array.isArray(toolList?.tools) ? toolList.tools.length : 0;
-          const firstText = whoamiRes?.content?.[0]?.text;
-          if (firstText) {
+        // Complete token exchange & persistence asynchronously once user approves in system browser
+        void session.waitForToken
+          .then(async (bundle) => {
+            const savedProfile: OrbitProfile = {
+              name: profileName,
+              serverUrl,
+              clientId: bundle.clientId,
+              accessToken: bundle.accessToken,
+              refreshToken: bundle.refreshToken,
+              expiresAt: bundle.expiresAt,
+              scope: bundle.scope,
+              updatedAt: new Date().toISOString(),
+            };
+            upsertProfile(savedProfile, { setActive: true, configPath });
+
+            let remoteToolCount = 0;
+            let whoamiInfo: unknown = null;
             try {
-              whoamiInfo = JSON.parse(firstText);
+              const [toolList, whoamiRes] = await Promise.all([
+                postRemoteRpc<{ tools?: Tool[] }>(savedProfile, "tools/list", {}),
+                postRemoteRpc<{ content?: Array<{ type: string; text?: string }> }>(
+                  savedProfile,
+                  "tools/call",
+                  { name: "whoami", arguments: {} }
+                ),
+              ]);
+              remoteToolCount = Array.isArray(toolList?.tools) ? toolList.tools.length : 0;
+              const firstText = whoamiRes?.content?.[0]?.text;
+              if (firstText) {
+                try {
+                  whoamiInfo = JSON.parse(firstText);
+                } catch {
+                  whoamiInfo = firstText;
+                }
+              }
             } catch {
-              whoamiInfo = firstText;
+              // non-fatal; credentials are saved
             }
-          }
-        } catch {
-          // non-fatal; credentials are saved
-        }
 
-        await notifyCapabilitiesChanged();
+            if (pendingAuth?.id === currentId) {
+              pendingAuth = {
+                ...authRecord,
+                status: "completed",
+                completedAt: new Date().toISOString(),
+                account: whoamiInfo,
+                remoteToolCount,
+              };
+            }
+
+            await notifyCapabilitiesChanged();
+          })
+          .catch((err) => {
+            if (err instanceof OAuthSessionCancelledError) {
+              return;
+            }
+            if (pendingAuth?.id === currentId) {
+              pendingAuth = {
+                ...authRecord,
+                status: "failed",
+                error: err instanceof Error ? err.message : String(err),
+              };
+            }
+          });
 
         return textResult({
-          connected: true,
+          status: "awaiting_user_authorization",
+          connected: false,
           profile: profileName,
           serverUrl,
-          scope: savedProfile.scope,
-          remoteToolCount,
-          account: whoamiInfo,
-          nextStep:
-            "已成功完成 OAuth 2.1 授权并推送工具列表更新通知。如果当前桌面端客户端未自动刷新工具列表（例如部分版本 Cursor），请刷新/重载一次 Orbit MCP 服务，之后每次启动都将自动加载完整工具集。",
+          scope,
+          authUrl: session.authUrl,
+          expiresAt: new Date(session.expiresAt).toISOString(),
+          browserOpened: session.browserOpened,
+          instructions:
+            "请直接把 authUrl 发给用户，请用户在自己的系统浏览器（Chrome / Edge / Safari）中打开并点击「同意授权并连接」。严禁使用 Agent 内置浏览器或自动化浏览器代开该链接！用户在系统浏览器同意授权后，本地连接器会在后台自动完成换码、写入凭据并推送工具列表更新通知；用户完成授权后调用 orbit_connection_status 确认或直接使用 Orbit 工具即可。",
         });
       }
 
@@ -490,6 +573,27 @@ export function createOrbitBridgeServer(options: OrbitBridgeOptions) {
           }
         }
 
+        const pendingSummary =
+          pendingAuth && pendingAuth.status !== "completed"
+            ? {
+                status: pendingAuth.status,
+                profile: pendingAuth.profileName,
+                serverUrl: pendingAuth.serverUrl,
+                authUrl: pendingAuth.status === "pending" ? pendingAuth.authUrl : undefined,
+                expiresAt: new Date(pendingAuth.expiresAt).toISOString(),
+                error: pendingAuth.error,
+              }
+            : null;
+
+        let hint: string | undefined;
+        if (pendingSummary?.status === "pending") {
+          hint =
+            "当前有一笔待完成的浏览器授权，请直接将 pendingAuthorization.authUrl 发给用户在系统浏览器中打开并同意授权（不要用内置浏览器代开）。";
+        } else if (!active?.accessToken) {
+          hint =
+            "当前尚未登录 Orbit，请调用 orbit_connect 并传入你的服务器地址（例如 https://orbit.your-company.com）。";
+        }
+
         return textResult({
           configPath,
           activeProfile: active
@@ -504,6 +608,7 @@ export function createOrbitBridgeServer(options: OrbitBridgeOptions) {
               }
             : null,
           account,
+          pendingAuthorization: pendingSummary,
           savedProfiles: Object.values(config.profiles).map((p) => ({
             name: p.name,
             serverUrl: p.serverUrl,
@@ -512,9 +617,7 @@ export function createOrbitBridgeServer(options: OrbitBridgeOptions) {
             updatedAt: p.updatedAt,
           })),
           diagnostic,
-          hint: !active?.accessToken
-            ? "当前尚未登录 Orbit，请调用 orbit_connect 并传入你的服务器地址（例如 https://orbit.your-company.com）。"
-            : undefined,
+          hint,
         });
       }
 
@@ -532,6 +635,11 @@ export function createOrbitBridgeServer(options: OrbitBridgeOptions) {
       }
 
       if (name === "orbit_logout") {
+        if (pendingAuth?.status === "pending") {
+          const prev = pendingAuth;
+          pendingAuth = null;
+          await prev.cancel().catch(() => {});
+        }
         const target = typeof args.profile === "string" ? args.profile : undefined;
         const result = clearProfileCredentials(target, configPath);
         await notifyCapabilitiesChanged();

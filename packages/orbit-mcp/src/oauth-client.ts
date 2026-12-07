@@ -20,14 +20,35 @@ export interface OAuthTokenBundle {
   scope?: string;
 }
 
-export interface PerformOAuthLoginOptions {
+export interface StartOAuthLoginOptions {
   serverUrl: string;
   clientName?: string;
   scope?: string;
   timeoutMs?: number;
+  /** Whether to try spawning the local system browser automatically (best-effort, never throws on failure). Default: false. */
+  openBrowser?: boolean;
   fetchImpl?: typeof fetch;
   openBrowserImpl?: (url: string) => Promise<boolean>;
   onAuthUrl?: (url: string) => void;
+}
+
+export interface OAuthLoginSession {
+  authUrl: string;
+  redirectUri: string;
+  clientId: string;
+  expiresAt: number;
+  browserOpened: boolean;
+  waitForToken: Promise<OAuthTokenBundle>;
+  cancel: () => Promise<void>;
+}
+
+export type PerformOAuthLoginOptions = StartOAuthLoginOptions;
+
+export class OAuthSessionCancelledError extends Error {
+  constructor(message = "本次 OAuth 授权会话已取消。") {
+    super(message);
+    this.name = "OAuthSessionCancelledError";
+  }
 }
 
 function createPkcePair() {
@@ -150,12 +171,12 @@ export async function discoverOAuthMetadata(
   };
 }
 
-export async function performOAuthLogin(
-  options: PerformOAuthLoginOptions
-): Promise<OAuthTokenBundle> {
+export async function startOAuthLoginSession(
+  options: StartOAuthLoginOptions
+): Promise<OAuthLoginSession> {
   const fetchImpl = options.fetchImpl ?? fetch;
   const openBrowserImpl = options.openBrowserImpl ?? openSystemBrowser;
-  const timeoutMs = options.timeoutMs ?? 180_000;
+  const timeoutMs = options.timeoutMs ?? 300_000;
   const clientName = options.clientName?.trim() || "Orbit Official Plugin";
   const scope = options.scope?.trim() || "read write";
 
@@ -163,19 +184,39 @@ export async function performOAuthLogin(
   const { verifier, challenge } = createPkcePair();
   const state = crypto.randomBytes(20).toString("base64url");
 
-  // Start ephemeral loopback server on 127.0.0.1:0
+  let settled = false;
   let resolveCallback!: (value: { code: string }) => void;
   let rejectCallback!: (err: Error) => void;
   const callbackPromise = new Promise<{ code: string }>((resolve, reject) => {
-    resolveCallback = resolve;
-    rejectCallback = reject;
+    resolveCallback = (val) => {
+      if (settled) return;
+      settled = true;
+      resolve(val);
+    };
+    rejectCallback = (err) => {
+      if (settled) return;
+      settled = true;
+      reject(err);
+    };
   });
 
   const server = http.createServer((req, res) => {
     const reqUrl = new URL(req.url ?? "/", "http://127.0.0.1");
     if (reqUrl.pathname !== "/callback") {
-      res.writeHead(404, { "Content-Type": "text/plain; charset=utf-8" });
+      res.writeHead(404, { "Content-Type": "text/plain; charset=utf-8", Connection: "close" });
       res.end("Not Found");
+      return;
+    }
+
+    if (settled) {
+      res.writeHead(200, { "Content-Type": "text/html; charset=utf-8", Connection: "close" });
+      res.end(
+        renderCallbackHtml(
+          true,
+          "授权回调已处理",
+          "本次授权回调已完成处理，你可以关闭此页面并返回 AI 工具。"
+        )
+      );
       return;
     }
 
@@ -186,32 +227,32 @@ export async function performOAuthLogin(
 
     if (errCode) {
       const msg = errDesc || (errCode === "access_denied" ? "你已取消本次授权。" : errCode);
-      res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+      res.writeHead(200, { "Content-Type": "text/html; charset=utf-8", Connection: "close" });
       res.end(renderCallbackHtml(false, "授权未完成", msg));
       rejectCallback(new Error(`Orbit OAuth 授权失败：${msg}`));
       return;
     }
 
     if (!returnedState || !timingSafeEqualStr(returnedState, state)) {
-      res.writeHead(400, { "Content-Type": "text/html; charset=utf-8" });
+      res.writeHead(400, { "Content-Type": "text/html; charset=utf-8", Connection: "close" });
       res.end(renderCallbackHtml(false, "状态校验失败", "OAuth state 参数不匹配，请重新发起连接。"));
       rejectCallback(new Error("OAuth state 校验失败，可能存在跨站重放请求。"));
       return;
     }
 
     if (!code) {
-      res.writeHead(400, { "Content-Type": "text/html; charset=utf-8" });
+      res.writeHead(400, { "Content-Type": "text/html; charset=utf-8", Connection: "close" });
       res.end(renderCallbackHtml(false, "缺少授权码", "回调请求中未包含 authorization code。"));
       rejectCallback(new Error("OAuth 回调缺少授权码。"));
       return;
     }
 
-    res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+    res.writeHead(200, { "Content-Type": "text/html; charset=utf-8", Connection: "close" });
     res.end(
       renderCallbackHtml(
         true,
         "Orbit 授权成功",
-        "本地连接器已获取专属 OAuth 2.1 访问凭证。你可以关闭此页面并返回桌面端 AI 工具继续使用。"
+        "本地连接器已获取专属 OAuth 2.1 访问凭证。你可以关闭此页面并返回 AI 客户端继续使用。"
       )
     );
     resolveCallback({ code });
@@ -222,10 +263,26 @@ export async function performOAuthLogin(
     server.listen(0, "127.0.0.1", () => resolve());
   });
 
+  let closed = false;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  const closeServer = async () => {
+    if (timer) {
+      clearTimeout(timer);
+      timer = null;
+    }
+    if (closed) return;
+    closed = true;
+    server.closeAllConnections?.();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  };
+
   const port = (server.address() as AddressInfo).port;
   const redirectUri = `http://127.0.0.1:${port}/callback`;
 
-  let timer: ReturnType<typeof setTimeout> | null = null;
+  let clientId = "";
+  let authUrlStr = "";
+  let browserOpened = false;
+
   try {
     // Dynamic Client Registration (RFC 7591)
     const regRes = await fetchImpl(meta.registrationEndpoint, {
@@ -247,7 +304,7 @@ export async function performOAuthLogin(
     if (!regJson.client_id) {
       throw new Error("Orbit OAuth 注册响应缺少 client_id。");
     }
-    const clientId = regJson.client_id;
+    clientId = regJson.client_id;
 
     const authUrl = new URL(meta.authorizationEndpoint);
     authUrl.searchParams.set("response_type", "code");
@@ -258,71 +315,107 @@ export async function performOAuthLogin(
     authUrl.searchParams.set("scope", scope);
     authUrl.searchParams.set("state", state);
     authUrl.searchParams.set("resource", meta.mcpEndpoint);
+    authUrlStr = authUrl.toString();
 
-    options.onAuthUrl?.(authUrl.toString());
-    const opened = await openBrowserImpl(authUrl.toString());
-    if (!opened) {
-      throw new Error(
-        `无法自动拉起系统浏览器。请手动在浏览器打开以下链接完成授权后重试：${authUrl.toString()}`
-      );
+    options.onAuthUrl?.(authUrlStr);
+
+    if (options.openBrowser === true) {
+      browserOpened = await openBrowserImpl(authUrlStr).catch(() => false);
     }
-
-    const timeoutPromise = new Promise<never>((_, reject) => {
-      timer = setTimeout(() => {
-        reject(new Error(`等待浏览器 OAuth 授权超时（>${Math.round(timeoutMs / 1000)} 秒），请重新发起连接。`));
-      }, timeoutMs);
-    });
-
-    const { code } = await Promise.race([callbackPromise, timeoutPromise]);
-
-    // Exchange authorization_code for access_token + refresh_token
-    const body = new URLSearchParams({
-      grant_type: "authorization_code",
-      code,
-      code_verifier: verifier,
-      client_id: clientId,
-      redirect_uri: redirectUri,
-      resource: meta.mcpEndpoint,
-    });
-
-    const tokenRes = await fetchImpl(meta.tokenEndpoint, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/x-www-form-urlencoded",
-        Accept: "application/json",
-      },
-      body: body.toString(),
-    });
-
-    const tokenJson = (await tokenRes.json().catch(() => ({}))) as {
-      access_token?: string;
-      refresh_token?: string;
-      expires_in?: number;
-      scope?: string;
-      error?: string;
-      error_description?: string;
-    };
-
-    if (!tokenRes.ok || !tokenJson.access_token) {
-      throw new Error(
-        `换取 Orbit 访问令牌失败：${tokenJson.error_description || tokenJson.error || `HTTP ${tokenRes.status}`}`
-      );
-    }
-
-    return {
-      clientId,
-      accessToken: tokenJson.access_token,
-      refreshToken: tokenJson.refresh_token,
-      expiresAt:
-        typeof tokenJson.expires_in === "number"
-          ? Date.now() + tokenJson.expires_in * 1000
-          : undefined,
-      scope: tokenJson.scope || scope,
-    };
-  } finally {
-    if (timer) clearTimeout(timer);
-    await new Promise<void>((resolve) => server.close(() => resolve()));
+  } catch (err) {
+    await closeServer();
+    throw err;
   }
+
+  const expiresAt = Date.now() + timeoutMs;
+
+  const waitForToken = (async (): Promise<OAuthTokenBundle> => {
+    try {
+      const timeoutPromise = new Promise<never>((_, reject) => {
+        timer = setTimeout(() => {
+          reject(
+            new Error(
+              `等待系统浏览器 OAuth 授权超时（>${Math.round(timeoutMs / 1000)} 秒），请重新调用 orbit_connect 获取新的授权链接。`
+            )
+          );
+        }, timeoutMs);
+      });
+
+      const { code } = await Promise.race([callbackPromise, timeoutPromise]);
+
+      // Exchange authorization_code for access_token + refresh_token
+      const body = new URLSearchParams({
+        grant_type: "authorization_code",
+        code,
+        code_verifier: verifier,
+        client_id: clientId,
+        redirect_uri: redirectUri,
+        resource: meta.mcpEndpoint,
+      });
+
+      const tokenRes = await fetchImpl(meta.tokenEndpoint, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/x-www-form-urlencoded",
+          Accept: "application/json",
+        },
+        body: body.toString(),
+      });
+
+      const tokenJson = (await tokenRes.json().catch(() => ({}))) as {
+        access_token?: string;
+        refresh_token?: string;
+        expires_in?: number;
+        scope?: string;
+        error?: string;
+        error_description?: string;
+      };
+
+      if (!tokenRes.ok || !tokenJson.access_token) {
+        throw new Error(
+          `换取 Orbit 访问令牌失败：${tokenJson.error_description || tokenJson.error || `HTTP ${tokenRes.status}`}`
+        );
+      }
+
+      return {
+        clientId,
+        accessToken: tokenJson.access_token,
+        refreshToken: tokenJson.refresh_token,
+        expiresAt:
+          typeof tokenJson.expires_in === "number"
+            ? Date.now() + tokenJson.expires_in * 1000
+            : undefined,
+        scope: tokenJson.scope || scope,
+      };
+    } finally {
+      await closeServer();
+    }
+  })();
+
+  const cancel = async () => {
+    rejectCallback(new OAuthSessionCancelledError());
+    await closeServer();
+  };
+
+  return {
+    authUrl: authUrlStr,
+    redirectUri,
+    clientId,
+    expiresAt,
+    browserOpened,
+    waitForToken,
+    cancel,
+  };
+}
+
+export async function performOAuthLogin(
+  options: PerformOAuthLoginOptions
+): Promise<OAuthTokenBundle> {
+  const session = await startOAuthLoginSession({
+    ...options,
+    openBrowser: options.openBrowser ?? true,
+  });
+  return session.waitForToken;
 }
 
 export async function refreshOAuthAccessToken(params: {

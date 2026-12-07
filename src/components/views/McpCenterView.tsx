@@ -78,7 +78,7 @@ const HARNESS_OPTIONS: Array<{
     id: "antigravity",
     name: "Antigravity",
     tag: "发提示词自动装",
-    tagline: "复制一句话发给 Antigravity，自动装好官方插件并拉起 OAuth 登录",
+    tagline: "复制一句话发给 Antigravity，自动装好官方插件并给出 OAuth 授权链接",
   },
   {
     id: "claude-code",
@@ -132,29 +132,29 @@ function buildInstallPrompt(harness: HarnessId, origin: string): string {
   if (harness === "antigravity") {
     return `请帮我安装并接入 Orbit 官方插件（仓库：${PLUGINS_REPO_URL}，服务器地址：${origin}）：
 1. 按你的插件规范，将 ${PLUGINS_REPO_URL} 安装为名为 orbit 的插件（若已安装则拉取更新；无需手改全局 config.json），完成后给我插件管理链接。
-2. 插件生效后，调用 orbit_connect 连接到 ${origin}，自动拉起浏览器让我完成 OAuth 2.1 授权登录并验证连接状态。`;
+2. 插件生效后，调用 orbit_connect 连接到 ${origin}，将返回的一次性 OAuth 2.1 授权链接直接发给我（不要用内置浏览器代开），等我在系统浏览器点击同意后再调用 orbit_connection_status 验证连接成功。`;
   }
 
   if (harness === "claude-code") {
     return `请帮我安装并接入 Orbit 官方插件（仓库：${PLUGINS_REPO_SLUG}，服务器地址：${origin}）：
 1. 为 Claude Code 添加官方插件市场 ${PLUGINS_REPO_SLUG} 并安装 orbit@orbit-plugins（如果当前会话需我手动执行 /plugin，请直接给出命令）。
-2. 插件加载后，调用 orbit_connect 连接到 ${origin} 拉起浏览器让我完成 OAuth 2.1 授权，并用 whoami 验证接入成功。`;
+2. 插件加载后，调用 orbit_connect 连接到 ${origin}，把返回的一次性 OAuth 2.1 授权链接发给我（不要用内置浏览器代开），等我在系统浏览器完成授权后用 whoami 验证接入成功。`;
   }
 
   if (harness === "cursor") {
     return `请帮我安装并接入 Orbit 官方插件（仓库：${PLUGINS_REPO_URL}，服务器地址：${origin}）：
 1. 请按 Cursor 插件规范引入 ${PLUGINS_REPO_URL}（包含 rules/orbit.mdc、skills/orbit 与内置 MCP 连接器）。
-2. 加载后调用 orbit_connect 连接到 ${origin} 拉起浏览器让我完成 OAuth 2.1 授权；如果 Cursor 首次绑定后需要重载一次 MCP 刷新工具列表，请提醒我操作。`;
+2. 加载后调用 orbit_connect 连接到 ${origin}，把返回的一次性 OAuth 2.1 授权链接直接发给我（不要用内置浏览器代开），等我在系统浏览器同意授权后验证连接；若 Cursor 首次绑定后需要重载一次 MCP 刷新工具列表，请提醒我操作。`;
   }
 
   if (harness === "gemini-cli") {
     return `请帮我安装并接入 Orbit 官方扩展（仓库：${PLUGINS_REPO_URL}，服务器地址：${origin}）：
 1. 执行 gemini extensions install ${PLUGINS_REPO_URL} 安装 Orbit 官方扩展（若已安装则更新）。
-2. 加载后调用 orbit_connect 连接到 ${origin} 拉起浏览器让我完成 OAuth 2.1 授权，并用 whoami 确认身份与权限。`;
+2. 加载后调用 orbit_connect 连接到 ${origin}，把返回的一次性 OAuth 2.1 授权链接发给我，等我在系统浏览器同意授权后用 whoami 确认身份与权限。`;
   }
 
   if (harness === "claude-desktop") {
-    return `请调用 orbit_connect 连接到我们的 Orbit 服务器：${origin}，拉起浏览器让我完成 OAuth 2.1 授权，然后帮我查一下今天指派给我的任务。`;
+    return `请调用 orbit_connect 连接到我们的 Orbit 服务器：${origin}，把返回的一次性 OAuth 2.1 授权链接发给我，等我在系统浏览器完成同意授权后，帮我查一下今天指派给我的任务。`;
   }
 
   if (harness === "vscode") {
@@ -163,7 +163,7 @@ function buildInstallPrompt(harness: HarnessId, origin: string): string {
 
   return `请帮我安装并接入 Orbit 官方插件（仓库：${PLUGINS_REPO_URL}，服务器地址：${origin}）：
 1. 请根据当前客户端与操作系统的插件目录规范，安装官方仓库 ${PLUGINS_REPO_URL}（内置免 npm 单文件连接器 dist/orbit-mcp.mjs、SKILL.md 与协作规则；若已安装则更新）。
-2. 插件生效后，调用 orbit_connect 连接到 ${origin} 拉起浏览器让我完成 OAuth 2.1 授权；若首次绑定后需要刷新一次 MCP 展开全部工具，请提醒我。`;
+2. 插件生效后，调用 orbit_connect 连接到 ${origin}，把返回的一次性 OAuth 2.1 授权链接直接发给我（不要用内置浏览器代开），等我在系统浏览器完成授权后验证连接；若首次绑定后需要刷新一次 MCP 展开全部工具，请提醒我。`;
 }
 
 function getManualCliCommand(harness: HarnessId): { label: string; command: string } | null {
@@ -750,13 +750,13 @@ export function McpCenterView({
                     <Badge tone="accent" size="xs" className="mt-0.5 shrink-0 font-mono-code">
                       2
                     </Badge>
-                    <span>AI 自动装好官方插件并拉起浏览器进入 Orbit OAuth 2.1 授权页。</span>
+                    <span>AI 自动装好官方插件并返回一条一次性安全授权链接，你用自己的系统浏览器点开。</span>
                   </li>
                   <li className="flex gap-2.5">
                     <Badge tone="accent" size="xs" className="mt-0.5 shrink-0 font-mono-code">
                       3
                     </Badge>
-                    <span>在浏览器点一次「同意授权并连接」，凭证本地安全落盘并自动静默续期。</span>
+                    <span>在系统浏览器可自定义设备名并点「同意授权并连接」，后台自动完成换码与静默续期。</span>
                   </li>
                 </ol>
 

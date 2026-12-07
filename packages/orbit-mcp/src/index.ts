@@ -66,13 +66,14 @@ async function runCli(argv: string[]) {
     const profileName = parseFlag(argv, "--profile") || deriveProfileName(serverUrl);
     const scope = parseFlag(argv, "--scope") || "read write";
 
-    console.error(`正在连接 ${serverUrl} 并打开浏览器进行 OAuth 2.1 授权...`);
+    console.error(`正在连接 ${serverUrl} 并准备 OAuth 2.1 授权...`);
     const bundle = await performOAuthLogin({
       serverUrl,
       clientName: process.env.ORBIT_CLIENT_NAME || "Orbit Official Plugin (CLI)",
       scope,
+      openBrowser: true,
       onAuthUrl: (url) => {
-        console.error(`如果浏览器未自动打开，请手动访问：\n${url}\n`);
+        console.error(`请在你的系统浏览器中打开以下链接完成授权：\n${url}\n`);
       },
     });
 

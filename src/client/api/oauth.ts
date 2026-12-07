@@ -5,16 +5,17 @@ export const oauthApi = {
     params: { clientId: string; redirectUri: string },
     options?: { signal?: AbortSignal }
   ) {
-    const qs = new URLSearchParams({
-      client_id: params.clientId,
-      redirect_uri: params.redirectUri,
-    });
     return apiFetch<{
       client: { clientId: string; clientName: string } | null;
       redirectUriValid: boolean;
       isExternalHttps?: boolean;
       reason: string | null;
-    }>(`/api/oauth/authorize?${qs.toString()}`, {
+    }>("/api/oauth/authorize/verify", {
+      method: "POST",
+      body: JSON.stringify({
+        clientId: params.clientId,
+        redirectUri: params.redirectUri,
+      }),
       signal: options?.signal,
       skipUnauthorizedHook: true,
     });

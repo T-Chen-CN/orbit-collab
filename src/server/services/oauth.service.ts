@@ -167,6 +167,57 @@ export function isValidRedirectUri(uri: string): boolean {
   }
 }
 
+function normalizeLoopbackPath(pathname: string): string {
+  const trimmed = pathname.replace(/\/+$/, "");
+  return trimmed || "/";
+}
+
+/**
+ * Matches a requested redirect_uri against registered redirect_uris:
+ * - Exact string match always passes.
+ * - Per RFC 8252 §7.3 & OAuth 2.1 §9.7.1, loopback URIs (localhost / 127.0.0.1 / [::1])
+ *   match regardless of ephemeral port when protocol and path match.
+ * - External HTTPS URIs and custom desktop schemes remain strictly exact-matched.
+ */
+export function matchesRegisteredRedirectUri(
+  registeredUris: string[],
+  requestedUri: string
+): boolean {
+  if (!requestedUri || !isValidRedirectUri(requestedUri)) return false;
+  if (registeredUris.includes(requestedUri)) return true;
+
+  let reqUrl: URL;
+  try {
+    reqUrl = new URL(requestedUri);
+  } catch {
+    return false;
+  }
+
+  if (
+    (reqUrl.protocol !== "http:" && reqUrl.protocol !== "https:") ||
+    !isLoopbackHost(reqUrl.hostname)
+  ) {
+    return false;
+  }
+
+  const reqPath = normalizeLoopbackPath(reqUrl.pathname);
+  for (const reg of registeredUris) {
+    try {
+      const regUrl = new URL(reg);
+      if (
+        regUrl.protocol === reqUrl.protocol &&
+        isLoopbackHost(regUrl.hostname) &&
+        normalizeLoopbackPath(regUrl.pathname) === reqPath
+      ) {
+        return true;
+      }
+    } catch {
+      // ignore malformed entries
+    }
+  }
+  return false;
+}
+
 function generateOAuthTokens() {
   const accessToken = `orb_oat_${crypto.randomBytes(24).toString("hex")}`;
   const refreshToken = `orb_ort_${crypto.randomBytes(24).toString("hex")}`;
@@ -344,18 +395,25 @@ export async function validateAuthorizationRequest(clientId: string, redirectUri
       reason: "该客户端未注册 authorization_code 授权模式。",
     };
   }
-  const redirectUriValid =
-    Boolean(redirectUri) &&
-    isValidRedirectUri(redirectUri) &&
-    client.redirectUris.includes(redirectUri);
+  const trimmedRedirect = redirectUri.trim();
+  let reason: string | null = null;
+  let redirectUriValid = false;
+
+  if (!trimmedRedirect) {
+    reason = "缺少 redirect_uri 参数。";
+  } else if (!isValidRedirectUri(trimmedRedirect)) {
+    reason = "redirect_uri 协议或域名不在允许范围内，已拦截潜在开放重定向/XSS 风险。";
+  } else if (!matchesRegisteredRedirectUri(client.redirectUris, trimmedRedirect)) {
+    reason = "redirect_uri 与已注册客户端的回调地址不匹配，请重新发起连接。";
+  } else {
+    redirectUriValid = true;
+  }
 
   return {
     client: { clientId: client.clientId, clientName: client.clientName },
     redirectUriValid,
-    isExternalHttps: redirectUriValid && isExternalHttpsRedirectUri(redirectUri),
-    reason: redirectUriValid
-      ? null
-      : "redirect_uri 不在已注册客户端的白名单内，已拦截潜在开放重定向/XSS 风险。",
+    isExternalHttps: redirectUriValid && isExternalHttpsRedirectUri(trimmedRedirect),
+    reason,
   };
 }
 
@@ -404,7 +462,7 @@ export async function approveAuthorizationCode(
   if (!client.grantTypes.includes("authorization_code")) {
     throw new OAuthProtocolError("unauthorized_client", "该客户端未注册 authorization_code 授权模式。");
   }
-  if (client.redirectUris.length === 0 || !client.redirectUris.includes(input.redirectUri)) {
+  if (client.redirectUris.length === 0 || !matchesRegisteredRedirectUri(client.redirectUris, input.redirectUri)) {
     throw new OAuthProtocolError(
       "invalid_request",
       "redirect_uri 与已注册 MCP 客户端的白名单不匹配，已拦截重定向。"

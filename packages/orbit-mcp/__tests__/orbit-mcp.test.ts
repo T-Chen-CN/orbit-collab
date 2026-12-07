@@ -276,28 +276,15 @@ describe("orbit-mcp bridge E2E: OAuth 2.1 PKCE login, dynamic tools, refresh rot
 
     try {
       let toolListChangedNotifications = 0;
+      let browserSpawnAttempts = 0;
 
-      // Simulate the browser completing the OAuth consent page and redirecting to loopback /callback
-      const fakeOpenBrowser = async (authUrlStr: string) => {
-        const authUrl = new URL(authUrlStr);
-        expectedChallenge = authUrl.searchParams.get("code_challenge") ?? "";
-        const redirectUri = authUrl.searchParams.get("redirect_uri")!;
-        const state = authUrl.searchParams.get("state")!;
-        issuedCode = "orb_code_mock_456";
-
-        const cbUrl = new URL(redirectUri);
-        cbUrl.searchParams.set("code", issuedCode);
-        cbUrl.searchParams.set("state", state);
-
-        // Fire callback asynchronously just like a user clicking Approve in the browser
-        setTimeout(() => {
-          void fetch(cbUrl.toString());
-        }, 20);
+      const fakeOpenBrowser = async () => {
+        browserSpawnAttempts += 1;
         return true;
       };
 
       const bridgeServer = createOrbitBridgeServer({
-        version: "1.4.3",
+        version: "1.5.2",
         configPath,
         env: {},
         openBrowserImpl: fakeOpenBrowser,
@@ -332,7 +319,7 @@ describe("orbit-mcp bridge E2E: OAuth 2.1 PKCE login, dynamic tools, refresh rot
         "orbit_switch_server",
       ]);
 
-      // 2. Call orbit_connect with the Orbit server URL
+      // 2. Call orbit_connect: returns immediately with authUrl for the user (non-blocking, no browser spawn)
       const connectRes = await mcpClient.callTool({
         name: "orbit_connect",
         arguments: { serverUrl: `${mockOrigin}/api/mcp`, profile: "company" },
@@ -341,14 +328,47 @@ describe("orbit-mcp bridge E2E: OAuth 2.1 PKCE login, dynamic tools, refresh rot
       const connectJson = JSON.parse(
         (connectRes.content as Array<{ type: string; text: string }>)[0].text
       );
-      expect(connectJson.connected).toBe(true);
+      expect(connectJson.status).toBe("awaiting_user_authorization");
+      expect(connectJson.connected).toBe(false);
       expect(connectJson.profile).toBe("company");
-      expect(connectJson.remoteToolCount).toBe(2);
-      expect(connectJson.account.name).toBe("测试研发");
+      expect(connectJson.browserOpened).toBe(false);
+      expect(browserSpawnAttempts).toBe(0);
+      expect(connectJson.authUrl).toContain(`${mockOrigin}/oauth/authorize`);
 
-      // Wait briefly for list_changed notification delivery
-      await new Promise((r) => setTimeout(r, 40));
+      // Status while awaiting user authorization should surface the pending link
+      const pendingStatusRes = await mcpClient.callTool({
+        name: "orbit_connection_status",
+        arguments: {},
+      });
+      const pendingStatusJson = JSON.parse(
+        (pendingStatusRes.content as Array<{ type: string; text: string }>)[0].text
+      );
+      expect(pendingStatusJson.pendingAuthorization?.status).toBe("pending");
+      expect(pendingStatusJson.pendingAuthorization?.authUrl).toBe(connectJson.authUrl);
+
+      // Simulate the user opening authUrl in their own system browser and clicking Approve
+      const authUrl = new URL(connectJson.authUrl as string);
+      expectedChallenge = authUrl.searchParams.get("code_challenge") ?? "";
+      const redirectUri = authUrl.searchParams.get("redirect_uri")!;
+      const state = authUrl.searchParams.get("state")!;
+      issuedCode = "orb_code_mock_456";
+
+      const cbUrl = new URL(redirectUri);
+      cbUrl.searchParams.set("code", issuedCode);
+      cbUrl.searchParams.set("state", state);
+      const cbRes = await fetch(cbUrl.toString());
+      expect(cbRes.status).toBe(200);
+      expect(await cbRes.text()).toContain("Orbit 授权成功");
+
+      // Wait briefly for background token exchange + config persistence + list_changed notification
+      for (let i = 0; i < 40; i += 1) {
+        if (toolListChangedNotifications >= 1 && loadConfig(configPath).profiles.company?.accessToken) {
+          break;
+        }
+        await new Promise((r) => setTimeout(r, 25));
+      }
       expect(toolListChangedNotifications).toBeGreaterThanOrEqual(1);
+      expect(loadConfig(configPath).profiles.company?.accessToken).toBe("orb_oat_initial_token");
 
       // 3. After login: remote tools + local tools are merged seamlessly, with annotations preserved
       const connectedTools = await mcpClient.listTools();
@@ -383,6 +403,8 @@ describe("orbit-mcp bridge E2E: OAuth 2.1 PKCE login, dynamic tools, refresh rot
         (statusRes.content as Array<{ type: string; text: string }>)[0].text
       );
       expect(statusJson.activeProfile.authenticated).toBe(true);
+      expect(statusJson.pendingAuthorization).toBeNull();
+      expect(statusJson.account.name).toBe("测试研发");
 
       await mcpClient.callTool({ name: "orbit_logout", arguments: {} });
       const afterLogoutTools = await mcpClient.listTools();

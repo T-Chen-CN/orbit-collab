@@ -173,7 +173,7 @@ const geminiMd = [
   agentsRulesMd.trim(),
   "",
   "## 快速连接",
-  "- 首次使用时调用 `orbit_connect` 并传入你的 Orbit 服务器地址（例如 `https://orbit.your-company.com`），浏览器同意 OAuth 2.1 授权即可。",
+  "- 首次使用时调用 `orbit_connect` 并传入你的 Orbit 服务器地址（例如 `https://orbit.your-company.com`），将返回的授权链接直接交给用户在系统浏览器中打开并同意 OAuth 2.1 授权（严禁使用内置浏览器代开）。",
   "- 完整 33 个工具分类与协作 SOP 见 `skills/orbit/SKILL.md`。",
   "",
 ].join("\n");
@@ -332,7 +332,7 @@ const pluginReadme = `# Orbit（星轨协作）官方 Agent 插件
 \`\`\`text
 请帮我安装并接入 Orbit 官方插件（仓库：${PLUGINS_REPO_URL}，服务器地址：https://你的Orbit域名）：
 1. 按当前客户端与操作系统的插件规范，安装 ${PLUGINS_REPO_URL}（若已安装则拉取更新，不要手改全局配置文件）。
-2. 插件加载后，调用 orbit_connect 连接到 https://你的Orbit域名，拉起浏览器让我完成 OAuth 2.1 授权并用 whoami 确认接入成功。
+2. 插件加载后，调用 orbit_connect 连接到 https://你的Orbit域名，把返回的一次性 OAuth 2.1 授权链接直接发给我（不要用内置浏览器代开），由我自己在系统浏览器打开同意授权后再用 whoami 确认接入成功。
 \`\`\`
 
 > 提示：部分客户端（如部分版本 Cursor）在**首次**绑定域名后若未自动刷新工具列表，手动刷新/重载一次 Orbit MCP 服务即可，之后每次启动都会自动加载完整权限工具。
