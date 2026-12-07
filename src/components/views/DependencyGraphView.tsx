@@ -24,17 +24,21 @@ import {
   Input,
   SegmentedControl,
   Select,
+  Spinner,
   Text,
 } from "@/design-system";
 import {
   GRAPH_NODE_HEIGHT,
   GRAPH_NODE_WIDTH,
   buildDependencyEdgePath,
+  buildRoundedOrthogonalPath,
   computeBlockerImpact,
   computeDependencyGraphLayout,
   filterGraphScopeTasks,
   traceDependencyChain,
+  type DependencyGraphLayout,
 } from "@/shared/graph-layout";
+import { computeElkDependencyGraphLayout } from "./elk-graph-layout";
 import type { DependencyItem, ProjectWorkspaceData, TaskItem } from "@/shared/types/orbit";
 import { cn } from "@/shared/utils";
 
@@ -133,13 +137,80 @@ export function DependencyGraphView({
     [blockerChainNodeIds, dependencies, filterModule, onlyBlockerChain, tasks]
   );
 
-  const layout = useMemo(
-    () =>
-      computeDependencyGraphLayout(visibleTasks, dependencies, {
+  // ELK Layered async layout (lazy-loaded client-side, ~5-15ms for 60+ nodes)
+  const [elkLayout, setElkLayout] = useState<DependencyGraphLayout | null>(null);
+  const [layoutPending, setLayoutPending] = useState(true);
+  const layoutSeqRef = useRef(0);
+  const lastFittedKeyRef = useRef<string | null>(null);
+
+  const layoutFilterKey = `${workspace.project.id}|${scopeMode}|${filterModule}|${onlyBlockerChain ? "1" : "0"}`;
+
+  useEffect(() => {
+    const seq = ++layoutSeqRef.current;
+    let cancelled = false;
+
+    if (visibleTasks.length === 0) {
+      const empty = computeDependencyGraphLayout([], [], {
         includeIsolated: scopeMode === "all",
-      }),
-    [dependencies, scopeMode, visibleTasks]
+      });
+      setElkLayout(empty);
+      setLayoutPending(false);
+      return;
+    }
+
+    setLayoutPending(true);
+    void computeElkDependencyGraphLayout(visibleTasks, dependencies, {
+      includeIsolated: scopeMode === "all",
+    })
+      .then((res) => {
+        if (cancelled || seq !== layoutSeqRef.current) return;
+        setElkLayout(res);
+        setLayoutPending(false);
+      })
+      .catch(() => {
+        if (cancelled || seq !== layoutSeqRef.current) return;
+        // Graceful fallback to synchronous layered layout if ELK ever fails
+        setElkLayout(
+          computeDependencyGraphLayout(visibleTasks, dependencies, {
+            includeIsolated: scopeMode === "all",
+          })
+        );
+        setLayoutPending(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [dependencies, scopeMode, visibleTasks]);
+
+  const layout = useMemo<DependencyGraphLayout>(
+    () =>
+      elkLayout ?? {
+        nodes: new Map(),
+        orderedNodeIds: [],
+        edges: [],
+        edgeWaypoints: new Map(),
+        edgeRoutes: new Map(),
+        linkedCount: 0,
+        isolatedCount: 0,
+        isolatedSectionY: null,
+        bounds: { minX: 0, minY: 0, maxX: 800, maxY: 480, width: 800, height: 480 },
+      },
+    [elkLayout]
   );
+
+  // Accurate linked count for toolbar tab badge even while ELK is computing
+  const linkedTasksCount = useMemo(() => {
+    const visIds = new Set(visibleTasks.map((t) => t.id));
+    const linked = new Set<string>();
+    for (const d of dependencies) {
+      if (d.predecessorId !== d.successorId && visIds.has(d.predecessorId) && visIds.has(d.successorId)) {
+        linked.add(d.predecessorId);
+        linked.add(d.successorId);
+      }
+    }
+    return linked.size;
+  }, [dependencies, visibleTasks]);
 
   // Merge base layout positions with temporary user-dragged overrides
   const nodePositions = useMemo(() => {
@@ -150,17 +221,6 @@ export function DependencyGraphView({
     }
     return map;
   }, [customOffsets, layout.nodes]);
-
-  // Port flags for crisp left/right anchor dots
-  const portFlags = useMemo(() => {
-    const hasIn = new Set<string>();
-    const hasOut = new Set<string>();
-    for (const e of layout.edges) {
-      hasOut.add(e.predecessorId);
-      hasIn.add(e.successorId);
-    }
-    return { hasIn, hasOut };
-  }, [layout.edges]);
 
   // Current bounding box including any dragged nodes
   const currentBounds = useMemo(() => {
@@ -278,21 +338,25 @@ export function DependencyGraphView({
     [currentBounds, viewportSize.h, viewportSize.w]
   );
 
-  // Clear temporary drag offsets and frame cleanly when scope or filters change
+  // Clear temporary drag offsets when scope or filters change
   useEffect(() => {
     if (organizeRafRef.current !== null) {
       cancelAnimationFrame(organizeRafRef.current);
       organizeRafRef.current = null;
     }
     setCustomOffsets({});
-    if (layout.nodes.size === 0) return;
+  }, [layoutFilterKey]);
+
+  // Auto-frame cleanly once ELK layout resolves for the current filter/scope key
+  useEffect(() => {
+    if (layoutPending || !elkLayout || elkLayout.nodes.size === 0) return;
+    if (lastFittedKeyRef.current === layoutFilterKey) return;
+    lastFittedKeyRef.current = layoutFilterKey;
     const raf = requestAnimationFrame(() => {
-      fitToBounds(layout.bounds, { readableFloor: READABLE_INITIAL_SCALE });
+      fitToBounds(elkLayout.bounds, { readableFloor: READABLE_INITIAL_SCALE });
     });
     return () => cancelAnimationFrame(raf);
-    // Re-frame intentionally only on structural scope/filter changes
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [scopeMode, filterModule, onlyBlockerChain, workspace.project.id]);
+  }, [elkLayout, fitToBounds, layoutFilterKey, layoutPending]);
 
   // Smooth 60fps auto-organize: glides dragged cards AND connected Bézier edges back in lockstep
   // without destroying the user's current zoom level! If already organized, resets to readable root view.
@@ -593,15 +657,23 @@ export function DependencyGraphView({
 
     const endpointsMoved =
       Boolean(customOffsets[edge.predecessorId]) || Boolean(customOffsets[edge.successorId]);
+    const elkRoute = endpointsMoved ? undefined : layout.edgeRoutes?.get(edge.id);
     const waypoints = endpointsMoved ? undefined : layout.edgeWaypoints.get(edge.id);
 
-    const d = buildDependencyEdgePath(
-      src.x + GRAPH_NODE_WIDTH,
-      src.y + GRAPH_NODE_HEIGHT / 2,
-      dst.x,
-      dst.y + GRAPH_NODE_HEIGHT / 2,
-      waypoints
-    );
+    const d =
+      elkRoute && elkRoute.length >= 2
+        ? buildRoundedOrthogonalPath(elkRoute, 10)
+        : buildDependencyEdgePath(
+            src.x + GRAPH_NODE_WIDTH,
+            src.y + GRAPH_NODE_HEIGHT / 2,
+            dst.x,
+            dst.y + GRAPH_NODE_HEIGHT / 2,
+            waypoints
+          );
+    const startPt =
+      elkRoute && elkRoute.length >= 2
+        ? elkRoute[0]
+        : { x: src.x + GRAPH_NODE_WIDTH, y: src.y + GRAPH_NODE_HEIGHT / 2 };
 
     const isUpstream = selectedChain?.upstreamEdgeIds.has(edge.id) ?? false;
     const isDownstream = selectedChain?.downstreamEdgeIds.has(edge.id) ?? false;
@@ -636,16 +708,25 @@ export function DependencyGraphView({
     }
 
     return (
-      <path
-        key={edge.id}
-        d={d}
-        fill="none"
-        stroke={stroke}
-        strokeWidth={strokeWidth}
-        strokeLinecap="round"
-        markerEnd={markerEnd}
-        style={{ opacity, transition: "opacity 160ms ease, stroke 160ms ease" }}
-      />
+      <g key={edge.id} style={{ opacity, transition: "opacity 160ms ease" }}>
+        <path
+          d={d}
+          fill="none"
+          stroke={stroke}
+          strokeWidth={strokeWidth}
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          markerEnd={markerEnd}
+          style={{ transition: "stroke 160ms ease" }}
+        />
+        <circle
+          cx={startPt.x}
+          cy={startPt.y}
+          r={2.5}
+          fill={stroke}
+          style={{ transition: "fill 160ms ease" }}
+        />
+      </g>
     );
   };
 
@@ -675,7 +756,7 @@ export function DependencyGraphView({
             value={scopeMode}
             onChange={setScopeMode}
             options={[
-              { value: "linked", label: `关联链路 (${layout.linkedCount})` },
+              { value: "linked", label: `关联链路 (${linkedTasksCount})` },
               { value: "all", label: `全部执行任务 (${visibleTasks.length})` },
             ]}
           />
@@ -768,7 +849,12 @@ export function DependencyGraphView({
           backgroundPosition: `${viewport.tx}px ${viewport.ty}px`,
         }}
       >
-        {layout.nodes.size === 0 ? (
+        {layoutPending && layout.nodes.size === 0 ? (
+          <div className="flex h-full items-center justify-center gap-2 text-caption text-fg-muted">
+            <Spinner size="sm" />
+            <span>正在计算最优拓扑排版...</span>
+          </div>
+        ) : layout.nodes.size === 0 ? (
           <div className="flex h-full items-center justify-center p-8">
             <EmptyState
               icon={<Workflow className="h-4 w-4 text-fg-muted" />}
@@ -823,35 +909,35 @@ export function DependencyGraphView({
                 <marker
                   id="graph-arrow-default"
                   viewBox="0 0 10 10"
-                  refX="8.5"
+                  refX="9"
                   refY="5"
                   markerWidth="6.5"
                   markerHeight="6.5"
                   orient="auto-start-reverse"
                 >
-                  <path d="M 1.5 1.5 L 8.5 5 L 1.5 8.5 z" fill="var(--graph-edge)" />
+                  <path d="M 1.5 1.5 L 9 5 L 1.5 8.5 z" fill="var(--graph-edge)" />
                 </marker>
                 <marker
                   id="graph-arrow-accent"
                   viewBox="0 0 10 10"
-                  refX="8.5"
+                  refX="9"
                   refY="5"
                   markerWidth="7"
                   markerHeight="7"
                   orient="auto-start-reverse"
                 >
-                  <path d="M 1.5 1.5 L 8.5 5 L 1.5 8.5 z" fill="var(--accent)" />
+                  <path d="M 1.5 1.5 L 9 5 L 1.5 8.5 z" fill="var(--accent)" />
                 </marker>
                 <marker
                   id="graph-arrow-danger"
                   viewBox="0 0 10 10"
-                  refX="8.5"
+                  refX="9"
                   refY="5"
                   markerWidth="7"
                   markerHeight="7"
                   orient="auto-start-reverse"
                 >
-                  <path d="M 1.5 1.5 L 8.5 5 L 1.5 8.5 z" fill="var(--status-danger-solid)" />
+                  <path d="M 1.5 1.5 L 9 5 L 1.5 8.5 z" fill="var(--status-danger-solid)" />
                 </marker>
               </defs>
 
@@ -951,36 +1037,6 @@ export function DependencyGraphView({
                     dimmed ? "opacity-25" : isContextRef && !isSelected ? "opacity-75" : undefined
                   )}
                 >
-                  {/* Left Incoming Port */}
-                  {portFlags.hasIn.has(id) && (
-                    <span
-                      aria-hidden="true"
-                      className={cn(
-                        "pointer-events-none absolute -left-[4.5px] top-1/2 h-2.5 w-2.5 -translate-y-1/2 rounded-pill border-2 border-canvas transition-colors",
-                        isBlockerRoot || isBlockerChain
-                          ? "bg-danger-solid"
-                          : isSelected || isDownstreamNode || hoveredNodeId === id
-                            ? "bg-accent"
-                            : "bg-graph-edge"
-                      )}
-                    />
-                  )}
-
-                  {/* Right Outgoing Port */}
-                  {portFlags.hasOut.has(id) && (
-                    <span
-                      aria-hidden="true"
-                      className={cn(
-                        "pointer-events-none absolute -right-[4.5px] top-1/2 h-2.5 w-2.5 -translate-y-1/2 rounded-pill border-2 border-canvas transition-colors",
-                        isBlockerRoot || isBlockerChain
-                          ? "bg-danger-solid"
-                          : isSelected || isUpstreamNode || hoveredNodeId === id
-                            ? "bg-accent"
-                            : "bg-graph-edge"
-                      )}
-                    />
-                  )}
-
                   {/* Row 1: Status dot + Key + Semantic Tag + Detail shortcut */}
                   <div className="flex items-center justify-between gap-2">
                     <div className="flex min-w-0 items-center gap-1.5">

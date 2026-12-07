@@ -38,6 +38,8 @@ export interface DependencyGraphLayout {
   edges: DependencyItem[];
   /** Intermediate horizontal-corridor waypoints for skip-layer edges (layerSpan > 1) */
   edgeWaypoints: Map<string, GraphPoint[]>;
+  /** Full orthogonal routed polyline points (startPoint -> bendPoints -> endPoint) from ELK */
+  edgeRoutes?: Map<string, GraphPoint[]>;
   linkedCount: number;
   isolatedCount: number;
   isolatedSectionY: number | null;
@@ -639,4 +641,72 @@ export function buildDependencyEdgePath(
   const loopOut = Math.max(64, Math.min(120, Math.abs(dx) * 0.35 + 56));
   const midY = srcY + (Math.abs(dy) < 36 ? 76 : dy * 0.5);
   return `M ${srcX} ${srcY} C ${srcX + loopOut} ${srcY}, ${srcX + loopOut} ${midY}, ${(srcX + dstX) / 2} ${midY} S ${dstX - loopOut} ${dstY}, ${dstX} ${dstY}`;
+}
+
+/**
+ * Converts an orthogonal polyline `[start, ...bends, end]` (e.g. from ELK Layered)
+ * into a crisp SVG path with smooth rounded corners (`Q` quadratic arcs) and zero collinear kinks.
+ */
+export function buildRoundedOrthogonalPath(points: GraphPoint[], radius = 10): string {
+  if (points.length === 0) return "";
+  if (points.length === 1) return `M ${points[0].x} ${points[0].y}`;
+
+  // 1. Deduplicate consecutive identical points
+  const deduped: GraphPoint[] = [points[0]];
+  for (let i = 1; i < points.length; i++) {
+    const prev = deduped[deduped.length - 1];
+    if (Math.hypot(points[i].x - prev.x, points[i].y - prev.y) > 0.5) {
+      deduped.push(points[i]);
+    }
+  }
+  if (deduped.length < 2) return `M ${deduped[0].x} ${deduped[0].y}`;
+
+  // 2. Remove collinear intermediate points so straight segments stay clean
+  const clean: GraphPoint[] = [deduped[0]];
+  for (let i = 1; i < deduped.length - 1; i++) {
+    const a = clean[clean.length - 1];
+    const b = deduped[i];
+    const c = deduped[i + 1];
+    const cross = (b.x - a.x) * (c.y - b.y) - (b.y - a.y) * (c.x - b.x);
+    const dot = (b.x - a.x) * (c.x - b.x) + (b.y - a.y) * (c.y - b.y);
+    // Skip b if a -> b -> c are collinear and moving in the same direction
+    if (Math.abs(cross) < 0.5 && dot > 0) continue;
+    clean.push(b);
+  }
+  clean.push(deduped[deduped.length - 1]);
+
+  if (clean.length === 2) {
+    return `M ${clean[0].x} ${clean[0].y} L ${clean[1].x} ${clean[1].y}`;
+  }
+
+  let d = `M ${clean[0].x} ${clean[0].y}`;
+  for (let i = 1; i < clean.length - 1; i++) {
+    const prev = clean[i - 1];
+    const curr = clean[i];
+    const next = clean[i + 1];
+
+    const v1x = curr.x - prev.x;
+    const v1y = curr.y - prev.y;
+    const v2x = next.x - curr.x;
+    const v2y = next.y - curr.y;
+    const len1 = Math.hypot(v1x, v1y);
+    const len2 = Math.hypot(v2x, v2y);
+
+    if (len1 < 0.5 || len2 < 0.5) {
+      d += ` L ${curr.x} ${curr.y}`;
+      continue;
+    }
+
+    const r = Math.min(radius, len1 / 2, len2 / 2);
+    const pStartX = curr.x - (v1x / len1) * r;
+    const pStartY = curr.y - (v1y / len1) * r;
+    const pEndX = curr.x + (v2x / len2) * r;
+    const pEndY = curr.y + (v2y / len2) * r;
+
+    d += ` L ${pStartX.toFixed(1)} ${pStartY.toFixed(1)} Q ${curr.x.toFixed(1)} ${curr.y.toFixed(1)} ${pEndX.toFixed(1)} ${pEndY.toFixed(1)}`;
+  }
+
+  const last = clean[clean.length - 1];
+  d += ` L ${last.x} ${last.y}`;
+  return d;
 }
