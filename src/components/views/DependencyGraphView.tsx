@@ -1211,11 +1211,11 @@ export function DependencyGraphView({
             />
           </div>
         ) : (
-          /* Transformed World Plane */
+          /* Transformed World Plane (pure 2D translate+scale without will-change-transform so Chromium re-rasterizes vector text crisply on every zoom) */
           <div
-            className="absolute left-0 top-0 will-change-transform"
+            className="absolute left-0 top-0"
             style={{
-              transform: `translate3d(${viewport.tx}px, ${viewport.ty}px, 0) scale(${viewport.scale})`,
+              transform: `translate(${Math.round(viewport.tx)}px, ${Math.round(viewport.ty)}px) scale(${Math.round(viewport.scale * 1000) / 1000})`,
               transformOrigin: "0 0",
             }}
           >
