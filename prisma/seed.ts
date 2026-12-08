@@ -682,7 +682,7 @@ async function main() {
     },
   });
 
-  const [evCommit1, evCommit2, evBranch1, evPr1] = await Promise.all([
+  const [evCommit1, evCommit2, evBranch1, evPr1, , evCommitMulti9, evCommitMulti4] = await Promise.all([
     prisma.gitEvent.create({
       data: {
         projectId: coreProject.id,
@@ -754,6 +754,36 @@ async function main() {
         occurredAt: new Date(Date.now() - 1000 * 60 * 25),
       },
     }),
+    // Multi-task commit covering 9 tasks (demonstrates clean wrapping + collapse toggle)
+    prisma.gitEvent.create({
+      data: {
+        projectId: coreProject.id,
+        provider: "GITHUB",
+        repoFullName: "orbit-demo/engine",
+        kind: "COMMIT",
+        ref: "f5f17ec",
+        title: "feat(core): unify RBAC middleware, gateway circuit breaker & DAG execution hooks across M1/M2",
+        url: "https://github.com/orbit-demo/engine/commit/f5f17ec",
+        state: "PUSHED",
+        author: "周锐",
+        occurredAt: new Date(Date.now() - 1000 * 60 * 18),
+      },
+    }),
+    // Multi-task commit covering 4 tasks (demonstrates natural single-row wrap without overflow)
+    prisma.gitEvent.create({
+      data: {
+        projectId: coreProject.id,
+        provider: "GITHUB",
+        repoFullName: "orbit-demo/studio",
+        kind: "COMMIT",
+        ref: "34312aa",
+        title: "fix(integration): align SSE log stream schema & end-to-end canvas state sync",
+        url: "https://github.com/orbit-demo/studio/commit/34312aa",
+        state: "PUSHED",
+        author: "苏晚",
+        occurredAt: new Date(Date.now() - 1000 * 60 * 42),
+      },
+    }),
   ]);
 
   await prisma.taskGitLink.createMany({
@@ -762,6 +792,21 @@ async function main() {
       { taskId: t6Sub2.id, gitEventId: evCommit2.id, linkedByUserId: backend.id, actorType: "AGENT" },
       { taskId: t6Sub2.id, gitEventId: evBranch1.id, linkedByUserId: backend.id, actorType: "HUMAN" },
       { taskId: t9Sub1.id, gitEventId: evPr1.id, linkedByUserId: frontend.id, actorType: "HUMAN" },
+      // 9 tasks linked to f5f17ec
+      { taskId: t1.id, gitEventId: evCommitMulti9.id, linkedByUserId: fullstack.id, actorType: "AGENT" },
+      { taskId: t2.id, gitEventId: evCommitMulti9.id, linkedByUserId: fullstack.id, actorType: "AGENT" },
+      { taskId: t3.id, gitEventId: evCommitMulti9.id, linkedByUserId: fullstack.id, actorType: "AGENT" },
+      { taskId: t4.id, gitEventId: evCommitMulti9.id, linkedByUserId: fullstack.id, actorType: "AGENT" },
+      { taskId: t5.id, gitEventId: evCommitMulti9.id, linkedByUserId: fullstack.id, actorType: "AGENT" },
+      { taskId: t6Sub1.id, gitEventId: evCommitMulti9.id, linkedByUserId: fullstack.id, actorType: "AGENT" },
+      { taskId: t6Sub2.id, gitEventId: evCommitMulti9.id, linkedByUserId: fullstack.id, actorType: "AGENT" },
+      { taskId: t6Sub3.id, gitEventId: evCommitMulti9.id, linkedByUserId: fullstack.id, actorType: "AGENT" },
+      { taskId: t9Sub1.id, gitEventId: evCommitMulti9.id, linkedByUserId: fullstack.id, actorType: "AGENT" },
+      // 4 tasks linked to 34312aa
+      { taskId: t6Sub2.id, gitEventId: evCommitMulti4.id, linkedByUserId: frontend.id, actorType: "HUMAN" },
+      { taskId: t6Sub3.id, gitEventId: evCommitMulti4.id, linkedByUserId: frontend.id, actorType: "HUMAN" },
+      { taskId: t9Sub2.id, gitEventId: evCommitMulti4.id, linkedByUserId: frontend.id, actorType: "HUMAN" },
+      { taskId: t9Sub3.id, gitEventId: evCommitMulti4.id, linkedByUserId: frontend.id, actorType: "HUMAN" },
     ],
   });
 

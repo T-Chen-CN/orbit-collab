@@ -37,6 +37,7 @@ import {
   Badge,
   Button,
   Card,
+  Collapse,
   ConfirmDialog,
   FadeIn,
   Field,
@@ -166,6 +167,7 @@ export function GitIntegrationView({
   const [selectedTaskIds, setSelectedTaskIds] = useState<string[]>([]);
   const [assigningTasks, setAssigningTasks] = useState(false);
   const [unlinkingKey, setUnlinkingKey] = useState<string | null>(null);
+  const [expandedTaskEventIds, setExpandedTaskEventIds] = useState<Record<string, boolean>>({});
 
   // Manual Record Git Event Modal
   const [recordModalOpen, setRecordModalOpen] = useState(false);
@@ -1413,11 +1415,15 @@ export function GitIntegrationView({
           <div className="divide-y divide-hairline">
             {filteredEvents.map((ev) => {
               const stateBadgeTone = getGitStateBadgeTone(ev.state);
+              const isMultiTask = !ev.isUnlinked && ev.tasks.length > 1;
+              const singleTask = !ev.isUnlinked && ev.tasks.length === 1 ? ev.tasks[0] : null;
+              const isTasksExpanded = isMultiTask && Boolean(expandedTaskEventIds[ev.id]);
+
               return (
                 <div
                   key={ev.id}
                   className={cn(
-                    "relative flex flex-col gap-2.5 px-5 py-3 text-caption transition-colors duration-[var(--duration-fast)] hover:bg-subtle/60 lg:flex-row lg:items-center lg:justify-between",
+                    "relative px-5 py-3 text-caption transition-colors duration-[var(--duration-fast)] hover:bg-subtle/60",
                     ev.isUnlinked && "bg-warning-soft/25 pl-6"
                   )}
                 >
@@ -1428,60 +1434,151 @@ export function GitIntegrationView({
                     />
                   )}
 
-                  {/* Left: Git Event Metadata */}
-                  <div className="min-w-0 flex-1 space-y-1">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <GitEventKindIcon kind={ev.kind} />
-                      <GitEventKindBadge kind={ev.kind} />
-                      <Badge tone="neutral" size="xs" className="font-mono-code">
-                        {ev.repoFullName || (ev.provider === "GIT" ? "本地 Git" : "GitHub")}
-                      </Badge>
-                      <Text as="span" variant="mono" className="shrink-0 font-semibold">
-                        {ev.ref}
-                      </Text>
-                      <Badge tone={stateBadgeTone} size="xs" className="font-mono-code">
-                        {ev.state}
-                      </Badge>
-                      <Text as="span" variant="label" className="truncate">
-                        {ev.title}
-                      </Text>
-                      {isSafeHttpUrl(ev.url) && (
-                        <a
-                          href={ev.url}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          title="在 GitHub 中打开"
-                          className="shrink-0 text-fg-muted transition-colors hover:text-accent"
+                  {/* Row 1: Full-width Commit Metadata & Title on Left, Compact Fixed-Width Controls on Right */}
+                  <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between sm:gap-4">
+                    <div className="min-w-0 flex-1 space-y-1">
+                      <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                        <GitEventKindIcon kind={ev.kind} />
+                        <GitEventKindBadge kind={ev.kind} />
+                        <Badge tone="neutral" size="xs" className="font-mono-code">
+                          {ev.repoFullName || (ev.provider === "GIT" ? "本地 Git" : "GitHub")}
+                        </Badge>
+                        <Text as="span" variant="mono" className="shrink-0 font-semibold">
+                          {ev.ref}
+                        </Text>
+                        <Badge tone={stateBadgeTone} size="xs" className="font-mono-code">
+                          {ev.state}
+                        </Badge>
+                        {ev.author && (
+                          <span className="text-micro text-fg-muted">作者：{ev.author}</span>
+                        )}
+                        <span className="font-mono-code text-micro text-fg-muted">
+                          {formatShortTime(ev.occurredAt)}
+                        </span>
+                      </div>
+
+                      <div className="flex items-start gap-1.5 pl-5">
+                        <Text
+                          as="span"
+                          variant="label"
+                          className="min-w-0 break-words font-medium leading-snug text-fg"
                         >
-                          <ExternalLink className="h-3.5 w-3.5" />
-                        </a>
-                      )}
+                          {ev.title}
+                        </Text>
+                        {isSafeHttpUrl(ev.url) && (
+                          <a
+                            href={ev.url}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            title="在 GitHub 中打开"
+                            className="mt-0.5 shrink-0 text-fg-muted transition-colors hover:text-accent"
+                          >
+                            <ExternalLink className="h-3.5 w-3.5" />
+                          </a>
+                        )}
+                      </div>
                     </div>
 
-                    <div className="flex flex-wrap items-center gap-3 pl-5 text-micro text-fg-muted">
-                      {ev.author && <span>作者：{ev.author}</span>}
-                      <span className="font-mono-code">
-                        时间：{formatShortTime(ev.occurredAt)}
-                      </span>
+                    <div className="flex shrink-0 flex-wrap items-center gap-2 pl-5 sm:pl-0 sm:pt-0.5">
+                      {ev.isUnlinked ? (
+                        <Badge tone="warning" shape="pill" size="xs" className="gap-1 font-medium">
+                          <AlertTriangle className="h-3 w-3" />
+                          未归属
+                        </Badge>
+                      ) : singleTask ? (
+                        (() => {
+                          const canUnlinkSingle = editableTaskIdSet.has(singleTask.id);
+                          const isUnlinkingSingle = unlinkingKey === `${singleTask.id}:${ev.id}`;
+                          return (
+                            <div className="inline-flex items-center gap-1 rounded-control border border-hairline bg-surface px-1.5 py-0.5">
+                              <button
+                                type="button"
+                                onClick={() => onSelectTask(singleTask.id)}
+                                title={`${singleTask.key} · ${singleTask.title}`}
+                                className="inline-flex items-center font-mono-code text-caption font-medium text-accent hover:underline"
+                              >
+                                {singleTask.key}
+                              </button>
+                              <StatusPill
+                                name={singleTask.status.name}
+                                color={singleTask.status.color}
+                              />
+                              {canUnlinkSingle && (
+                                <button
+                                  type="button"
+                                  disabled={Boolean(unlinkingKey)}
+                                  title={`解除与 ${singleTask.key} 的关联`}
+                                  onClick={() =>
+                                    void handleUnlinkFromEventRow(
+                                      singleTask.id,
+                                      singleTask.key,
+                                      ev.id
+                                    )
+                                  }
+                                  className="rounded p-0.5 text-fg-muted transition-colors hover:text-danger disabled:opacity-40"
+                                >
+                                  <X
+                                    className={cn(
+                                      "h-3 w-3",
+                                      isUnlinkingSingle && "animate-pulse"
+                                    )}
+                                  />
+                                </button>
+                              )}
+                            </div>
+                          );
+                        })()
+                      ) : (
+                        <button
+                          type="button"
+                          aria-expanded={isTasksExpanded}
+                          onClick={() =>
+                            setExpandedTaskEventIds((prev) => ({
+                              ...prev,
+                              [ev.id]: !prev[ev.id],
+                            }))
+                          }
+                          className={cn(
+                            "inline-flex h-7 items-center gap-1.5 rounded-control border px-2.5 text-caption font-medium transition-colors duration-[var(--duration-fast)]",
+                            isTasksExpanded
+                              ? "border-accent-border bg-accent-soft text-accent"
+                              : "border-hairline bg-surface text-fg-secondary hover:border-strong hover:text-fg"
+                          )}
+                        >
+                          <ChevronDown
+                            className={cn(
+                              "h-3.5 w-3.5 transition-transform duration-[var(--duration-fast)] ease-[var(--ease-standard)]",
+                              !isTasksExpanded && "-rotate-90"
+                            )}
+                          />
+                          <span>已关联 {ev.tasks.length} 个任务</span>
+                        </button>
+                      )}
+
+                      {canWrite && editableTasks.length > 0 && (
+                        <Button
+                          variant={ev.isUnlinked ? "primary" : "secondary"}
+                          size="xs"
+                          onClick={() => openAssignModal(ev)}
+                        >
+                          <Link2 className="h-3 w-3" />
+                          <span>{ev.isUnlinked ? "关联任务" : "追加任务"}</span>
+                        </Button>
+                      )}
                     </div>
                   </div>
 
-                  {/* Right: Attribution Status, Linked Task Pills, & Manual Assign Action */}
-                  <div className="flex shrink-0 flex-wrap items-center gap-2 pl-5 lg:pl-0">
-                    {ev.isUnlinked ? (
-                      <Badge tone="warning" shape="pill" size="xs" className="gap-1 font-medium">
-                        <AlertTriangle className="h-3 w-3" />
-                        未归属
-                      </Badge>
-                    ) : (
-                      <div className="flex flex-wrap items-center gap-1.5">
+                  {/* Row 2: Collapsible Multi-Task Drawer (default collapsed so multi-task commits stay ultra-clean) */}
+                  {isMultiTask && (
+                    <Collapse open={isTasksExpanded}>
+                      <div className="flex flex-wrap items-center gap-1.5 pl-5 pt-2.5">
                         {ev.tasks.map((t) => {
                           const canUnlinkThis = editableTaskIdSet.has(t.id);
                           const isUnlinkingThis = unlinkingKey === `${t.id}:${ev.id}`;
                           return (
                             <div
                               key={t.id}
-                              className="inline-flex items-center gap-1 rounded-control border border-hairline bg-surface px-1.5 py-0.5"
+                              className="inline-flex max-w-full items-center gap-1 rounded-control border border-hairline bg-surface px-1.5 py-0.5"
                             >
                               <button
                                 type="button"
@@ -1509,19 +1606,8 @@ export function GitIntegrationView({
                           );
                         })}
                       </div>
-                    )}
-
-                    {canWrite && editableTasks.length > 0 && (
-                      <Button
-                        variant={ev.isUnlinked ? "primary" : "secondary"}
-                        size="xs"
-                        onClick={() => openAssignModal(ev)}
-                      >
-                        <Link2 className="h-3 w-3" />
-                        <span>{ev.isUnlinked ? "关联任务" : "追加任务"}</span>
-                      </Button>
-                    )}
-                  </div>
+                    </Collapse>
+                  )}
                 </div>
               );
             })}
