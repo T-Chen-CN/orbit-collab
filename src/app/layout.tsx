@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import "@fontsource-variable/inter";
 import "@fontsource-variable/jetbrains-mono";
+import "misans/lib/Normal/MiSansVF.min.css";
 import { ThemeProvider } from "next-themes";
 import { MotionProvider } from "@/design-system/motion";
 import "./globals.css";

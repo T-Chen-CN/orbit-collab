@@ -23,6 +23,7 @@
     font-size: 0.875rem; /* 14px at standard 1rem = 16px, matches --text-body */
     line-height: 1.6;
     font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+    font-synthesis-weight: none;
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
     text-rendering: optimizeLegibility;
