@@ -383,14 +383,24 @@ export async function getTaskDetail(actor: ActorContext, taskIdOrKey: string) {
       module: true,
       parent: { select: { id: true, key: true, title: true } },
       assignee: {
-        select: { id: true, name: true, email: true, title: true, avatarColor: true, role: true },
+        select: {
+          id: true,
+          name: true,
+          email: true,
+          title: true,
+          avatarColor: true,
+          avatarUrl: true,
+          role: true,
+        },
       },
-      creator: { select: { id: true, name: true, avatarColor: true } },
+      creator: { select: { id: true, name: true, avatarColor: true, avatarUrl: true } },
       subtasks: {
         orderBy: [{ sortOrder: "asc" }, { createdAt: "asc" }],
         include: {
           status: true,
-          assignee: { select: { id: true, name: true, avatarColor: true, title: true } },
+          assignee: {
+            select: { id: true, name: true, avatarColor: true, avatarUrl: true, title: true },
+          },
         },
       },
       predecessors: {
@@ -425,7 +435,7 @@ export async function getTaskDetail(actor: ActorContext, taskIdOrKey: string) {
         orderBy: { createdAt: "desc" },
         take: 100,
         include: {
-          user: { select: { id: true, name: true, avatarColor: true } },
+          user: { select: { id: true, name: true, avatarColor: true, avatarUrl: true } },
         },
       },
       gitLinks: {
@@ -439,7 +449,7 @@ export async function getTaskDetail(actor: ActorContext, taskIdOrKey: string) {
         orderBy: { createdAt: "desc" },
         take: 30,
         include: {
-          actorUser: { select: { id: true, name: true, avatarColor: true } },
+          actorUser: { select: { id: true, name: true, avatarColor: true, avatarUrl: true } },
         },
       },
     },
@@ -1686,6 +1696,7 @@ export async function getTeamWorkload(
         name: true,
         title: true,
         avatarColor: true,
+        avatarUrl: true,
         role: true,
         dailyCapacityHours: true,
       },

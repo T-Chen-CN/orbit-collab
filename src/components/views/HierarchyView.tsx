@@ -619,7 +619,7 @@ export function HierarchyView({
           <div className="w-24 shrink-0">
             {task.assignee ? (
               <span className="flex items-center gap-1.5 text-caption text-fg-secondary">
-                <Avatar name={task.assignee.name} color={task.assignee.avatarColor} size="xs" />
+                <Avatar name={task.assignee.name} color={task.assignee.avatarColor} src={task.assignee.avatarUrl} size="xs" />
                 <span className="truncate">{task.assignee.name}</span>
               </span>
             ) : (

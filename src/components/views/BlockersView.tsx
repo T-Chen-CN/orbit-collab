@@ -126,6 +126,7 @@ export function BlockersView({
                             <Avatar
                               name={task.assignee.name}
                               color={task.assignee.avatarColor}
+                              src={task.assignee.avatarUrl}
                               size="xs"
                             />
                             {task.assignee.name}
@@ -186,7 +187,7 @@ export function BlockersView({
                 <div className="flex shrink-0 items-center gap-2">
                   <StatusPill name={task.status.name} color={task.status.color} />
                   {task.assignee && (
-                    <Avatar name={task.assignee.name} color={task.assignee.avatarColor} size="xs" />
+                    <Avatar name={task.assignee.name} color={task.assignee.avatarColor} src={task.assignee.avatarUrl} size="xs" />
                   )}
                 </div>
               </button>
@@ -222,7 +223,7 @@ export function BlockersView({
                 <div className="flex shrink-0 items-center gap-2">
                   <StatusPill name={task.status.name} color={task.status.color} />
                   {task.assignee && (
-                    <Avatar name={task.assignee.name} color={task.assignee.avatarColor} size="xs" />
+                    <Avatar name={task.assignee.name} color={task.assignee.avatarColor} src={task.assignee.avatarUrl} size="xs" />
                   )}
                 </div>
               </button>

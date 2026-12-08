@@ -864,6 +864,7 @@ export function TaskDetailDrawer({
                                   <Avatar
                                     name={sub.assignee.name}
                                     color={sub.assignee.avatarColor}
+                                    src={sub.assignee.avatarUrl}
                                     size="xs"
                                   />
                                 )}
@@ -1212,6 +1213,7 @@ export function TaskDetailDrawer({
                       <Avatar
                         name={a.actorUser?.name ?? "系统"}
                         color={a.actorUser?.avatarColor ?? "#52525b"}
+                        src={a.actorUser?.avatarUrl}
                         size="xs"
                         className="mt-0.5"
                       />

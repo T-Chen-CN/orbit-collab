@@ -155,12 +155,13 @@ export async function getProjectWorkspace(actor: ActorContext, projectIdOrKey: s
               email: true,
               title: true,
               avatarColor: true,
+              avatarUrl: true,
               role: true,
               dailyCapacityHours: true,
             },
           },
           creator: {
-            select: { id: true, name: true, avatarColor: true },
+            select: { id: true, name: true, avatarColor: true, avatarUrl: true },
           },
           predecessors: {
             select: { id: true, predecessorId: true, successorId: true, type: true },
@@ -174,7 +175,9 @@ export async function getProjectWorkspace(actor: ActorContext, projectIdOrKey: s
         orderBy: { createdAt: "desc" },
         take: 25,
         include: {
-          actorUser: { select: { id: true, name: true, avatarColor: true, role: true } },
+          actorUser: {
+            select: { id: true, name: true, avatarColor: true, avatarUrl: true, role: true },
+          },
           task: { select: { id: true, key: true, title: true } },
         },
       },

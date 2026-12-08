@@ -32,6 +32,18 @@ export const authApi = {
     });
   },
 
+  updateProfile(input: {
+    name?: string;
+    title?: string;
+    avatarColor?: string;
+    avatarUrl?: string | null;
+  }) {
+    return apiFetch<{ user: UserSummary }>("/api/auth/profile", {
+      method: "PATCH",
+      body: JSON.stringify(input),
+    });
+  },
+
   changePassword(input: { currentPassword: string; newPassword: string }) {
     return apiFetch<{ ok: boolean }>("/api/auth/change-password", {
       method: "POST",

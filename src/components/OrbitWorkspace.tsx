@@ -55,6 +55,7 @@ import { HierarchyView } from "@/components/views/HierarchyView";
 import { KanbanView } from "@/components/views/KanbanView";
 import { McpCenterView } from "@/components/views/McpCenterView";
 import { OverviewView } from "@/components/views/OverviewView";
+import { ProfileView } from "@/components/views/ProfileView";
 import { SettingsView } from "@/components/views/SettingsView";
 import { TimeReportView } from "@/components/views/TimeReportView";
 import { WorkloadNavTarget, WorkloadView } from "@/components/views/WorkloadView";
@@ -141,7 +142,7 @@ interface ToastTimerEntry {
 }
 
 export function OrbitWorkspace() {
-  const { theme, setTheme } = useTheme();
+  const { resolvedTheme, setTheme } = useTheme();
   const [mounted, setMounted] = useState(false);
 
   const [authChecked, setAuthChecked] = useState(false);
@@ -150,7 +151,15 @@ export function OrbitWorkspace() {
   const [availableUpdateVersion, setAvailableUpdateVersion] = useState<string | null>(null);
   const [currentUser, setCurrentUser] = useState<UserSummary | null>(null);
   const [demoUsers, setDemoUsers] = useState<
-    { id: string; email: string; name: string; title: string; avatarColor: string; role: string }[]
+    {
+      id: string;
+      email: string;
+      name: string;
+      title: string;
+      avatarColor: string;
+      avatarUrl?: string | null;
+      role: string;
+    }[]
   >([]);
 
   const [projects, setProjects] = useState<ProjectSummary[]>([]);
@@ -645,8 +654,8 @@ export function OrbitWorkspace() {
   }, []);
 
   const handleToggleTheme = useCallback(() => {
-    setTheme(theme === "dark" ? "light" : "dark");
-  }, [theme, setTheme]);
+    setTheme(resolvedTheme === "dark" ? "light" : "dark");
+  }, [resolvedTheme, setTheme]);
 
   const handleOpenTaskCrossProject = useCallback(
     (taskId: string, taskProjectId?: string) => {
@@ -877,9 +886,9 @@ export function OrbitWorkspace() {
         <IconButton
           size="sm"
           onClick={handleToggleTheme}
-          title={mounted && theme === "dark" ? "切换为浅色外观" : "切换为深色外观"}
+          title={mounted && resolvedTheme === "dark" ? "切换为浅色外观" : "切换为深色外观"}
         >
-          {mounted && theme === "dark" ? (
+          {mounted && resolvedTheme === "dark" ? (
             <Sun className="h-4 w-4" />
           ) : (
             <Moon className="h-4 w-4" />
@@ -1054,12 +1063,31 @@ export function OrbitWorkspace() {
         ))}
       </nav>
 
-      {/* Compact User Footer with subtle SSE live dot */}
-      <div className="border-t border-hairline px-3.5 py-3">
-        <div className="flex items-center justify-between gap-2">
-          <div className="flex min-w-0 items-center gap-2.5">
+      {/* Compact User Footer — click avatar/name to open ProfileView */}
+      <div className="border-t border-hairline px-2.5 py-2.5">
+        <div className="flex items-center justify-between gap-1.5">
+          <button
+            type="button"
+            onClick={() => {
+              setActiveTab("profile");
+              if (isMobileDrawer) setMobileNavOpen(false);
+            }}
+            title="打开个人主页（自定义头像、名称与修改密码）"
+            aria-current={activeTab === "profile" ? "page" : undefined}
+            className={cn(
+              "flex min-w-0 flex-1 items-center gap-2.5 rounded-control px-1.5 py-1 text-left transition-colors duration-[var(--duration-fast)]",
+              activeTab === "profile"
+                ? "bg-surface text-fg shadow-ds-xs"
+                : "hover:bg-hover/70"
+            )}
+          >
             <div className="relative shrink-0">
-              <Avatar name={currentUser.name} color={currentUser.avatarColor} size="sm" />
+              <Avatar
+                name={currentUser.name}
+                color={currentUser.avatarColor}
+                src={currentUser.avatarUrl}
+                size="sm"
+              />
               <span
                 role="status"
                 aria-label={sseConnected ? "实时协同已连接" : "正在重连实时推送"}
@@ -1070,15 +1098,15 @@ export function OrbitWorkspace() {
                 )}
               />
             </div>
-            <div className="min-w-0">
-              <Text variant="label" className="truncate">
+            <div className="min-w-0 flex-1">
+              <Text variant="label" className="truncate font-medium">
                 {currentUser.name}
               </Text>
               <Text variant="micro" tone="muted" className="truncate">
                 {currentUser.title}
               </Text>
             </div>
-          </div>
+          </button>
           <IconButton
             size="sm"
             onClick={handleLogout}
@@ -1124,7 +1152,11 @@ export function OrbitWorkspace() {
             >
               <Menu className="h-4 w-4" />
             </IconButton>
-            {workspace ? (
+            {activeTab === "profile" ? (
+              <Text as="span" variant="body" className="font-semibold">
+                个人主页
+              </Text>
+            ) : workspace ? (
               <>
                 <span
                   className="h-2 w-2 shrink-0 rounded-[3px]"
@@ -1180,7 +1212,21 @@ export function OrbitWorkspace() {
             key={`${activeTab}-${workspace?.project.id ?? "none"}`}
             onReset={() => void refreshAll()}
           >
-            {activeTab === "mcp" ? (
+            {activeTab === "profile" ? (
+              <ProfileView
+                currentUser={currentUser}
+                onProfileUpdated={(updatedUser) => {
+                  setCurrentUser(updatedUser);
+                  setUsers((prev) =>
+                    prev.map((u) => (u.id === updatedUser.id ? { ...u, ...updatedUser } : u))
+                  );
+                  void refreshAll();
+                }}
+                onNavigateTab={setActiveTab}
+                onLogout={handleLogout}
+                onToast={pushToast}
+              />
+            ) : activeTab === "mcp" ? (
               <McpCenterView
                 currentUser={currentUser}
                 projects={projects}
@@ -1488,7 +1534,7 @@ export function OrbitWorkspace() {
         projects={projects}
         activeProjectId={activeProjectId}
         canWrite={canWrite}
-        isDark={mounted && theme === "dark"}
+        isDark={mounted && resolvedTheme === "dark"}
         onToggleTheme={handleToggleTheme}
         onNavigateTab={setActiveTab}
         onSwitchProject={setActiveProjectId}

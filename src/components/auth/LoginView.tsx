@@ -127,7 +127,7 @@ export function LoginView({
                             className="group flex w-full items-center justify-between rounded-card border border-hairline bg-surface px-3.5 py-3 text-left transition-[border-color,box-shadow] duration-[var(--duration-fast)] ease-[var(--ease-standard)] hover:border-strong hover:shadow-ds-xs disabled:opacity-50"
                           >
                             <div className="flex min-w-0 items-center gap-3">
-                              <Avatar name={u.name} color={u.avatarColor} size="md" />
+                              <Avatar name={u.name} color={u.avatarColor} src={u.avatarUrl} size="md" />
                               <div className="min-w-0">
                                 <div className="flex items-center gap-1.5">
                                   <Text as="span" variant="label" className="truncate font-semibold">

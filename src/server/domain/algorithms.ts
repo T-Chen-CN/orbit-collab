@@ -319,6 +319,7 @@ export interface WorkloadUserInput {
   name: string;
   title: string;
   avatarColor: string;
+  avatarUrl?: string | null;
   role: string;
   dailyCapacityHours: number;
 }

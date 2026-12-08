@@ -540,7 +540,7 @@ export function WorkloadView({
                     )}
                   >
                     <div className="flex items-center gap-2.5">
-                      <Avatar name={row.user.name} color={row.user.avatarColor} size="md" />
+                      <Avatar name={row.user.name} color={row.user.avatarColor} src={row.user.avatarUrl} size="md" />
                       <div className="min-w-0 flex-1">
                         <div className="flex items-center justify-between gap-1">
                           <Text as="span" variant="label" className="truncate font-semibold">

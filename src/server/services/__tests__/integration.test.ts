@@ -109,6 +109,7 @@ import {
   changeMyPassword,
   createTeamUser,
   deleteTeamUser,
+  updateMyProfile,
   updateTeamUser,
 } from "@/server/services/user.service";
 
@@ -366,6 +367,44 @@ describe("PostgreSQL Integration: Auth, Password Lifecycle & Soft-Disable", () =
     const deletedRes = await deleteTeamUser(adminActor, tempUser.id);
     expect(deletedRes.deleted).toBe(true);
     expect(await prisma.user.findUnique({ where: { id: tempUser.id } })).toBeNull();
+  });
+
+  it("allows any authenticated human (including VIEWER) to customize own name, title, avatar color & validated PNG avatar", async () => {
+    const { viewer, viewerActor } = await seedBaseUsers();
+
+    // Minimal valid 1x1 transparent PNG
+    const validPngDataUrl =
+      "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+
+    const updated = await updateMyProfile(viewerActor, {
+      name: "观测者小明",
+      title: "产品总监",
+      avatarColor: "#0071e3",
+      avatarUrl: validPngDataUrl,
+    });
+    expect(updated.id).toBe(viewer.id);
+    expect(updated.name).toBe("观测者小明");
+    expect(updated.title).toBe("产品总监");
+    expect(updated.avatarColor).toBe("#0071e3");
+    expect(updated.avatarUrl).toBe(validPngDataUrl);
+    expect(updated.role).toBe("VIEWER");
+
+    // Rejects SVG XSS payload and spoofed PNG magic bytes
+    await expect(
+      updateMyProfile(viewerActor, {
+        avatarUrl: "data:image/svg+xml;base64,PHN2Zy8+",
+      })
+    ).rejects.toMatchObject({ code: "INVALID_AVATAR", status: 400 });
+
+    await expect(
+      updateMyProfile(viewerActor, {
+        avatarUrl: "data:image/png;base64,aGVsbG8gd29ybGQ=",
+      })
+    ).rejects.toMatchObject({ code: "INVALID_AVATAR", status: 400 });
+
+    // Clearing avatarUrl resets cleanly to null
+    const cleared = await updateMyProfile(viewerActor, { avatarUrl: null });
+    expect(cleared.avatarUrl).toBeNull();
   });
 });
 

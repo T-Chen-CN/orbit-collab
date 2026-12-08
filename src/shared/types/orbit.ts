@@ -69,6 +69,7 @@ export interface UserSummary {
   name: string;
   title: string;
   avatarColor: string;
+  avatarUrl?: string | null;
   role: UserRole;
   dailyCapacityHours: number;
   disabledAt?: string | null;
@@ -139,11 +140,12 @@ export interface TaskItem {
     email?: string;
     title?: string;
     avatarColor: string;
+    avatarUrl?: string | null;
     role?: string;
     dailyCapacityHours?: number;
   } | null;
   creatorId: string | null;
-  creator: { id: string; name: string; avatarColor: string } | null;
+  creator: { id: string; name: string; avatarColor: string; avatarUrl?: string | null } | null;
   title: string;
   description: string;
   priority: Priority;
@@ -178,7 +180,13 @@ export interface ActivityItem {
   summary: string;
   actorType: "HUMAN" | "AGENT";
   mcpTokenName: string | null;
-  actorUser: { id: string; name: string; avatarColor: string; role?: string } | null;
+  actorUser: {
+    id: string;
+    name: string;
+    avatarColor: string;
+    avatarUrl?: string | null;
+    role?: string;
+  } | null;
   task?: { id: string; key: string; title: string } | null;
   project?: { id: string; key: string; name: string } | null;
   createdAt: string;
@@ -242,10 +250,11 @@ export interface TaskDetailData {
     email: string;
     title: string;
     avatarColor: string;
+    avatarUrl?: string | null;
     role: string;
   } | null;
   creatorId: string | null;
-  creator: { id: string; name: string; avatarColor: string } | null;
+  creator: { id: string; name: string; avatarColor: string; avatarUrl?: string | null } | null;
   title: string;
   description: string;
   priority: Priority;
@@ -267,7 +276,13 @@ export interface TaskDetailData {
     statusId: string;
     status: WorkflowStatusItem;
     assigneeId: string | null;
-    assignee: { id: string; name: string; avatarColor: string; title: string } | null;
+    assignee: {
+      id: string;
+      name: string;
+      avatarColor: string;
+      avatarUrl?: string | null;
+      title: string;
+    } | null;
     startDate: string | null;
     dueDate: string | null;
     estimatedHours: number;
@@ -297,7 +312,7 @@ export interface TaskDetailData {
     hours: number;
     note: string;
     loggedDate: string;
-    user: { id: string; name: string; avatarColor: string };
+    user: { id: string; name: string; avatarColor: string; avatarUrl?: string | null };
     createdAt: string;
   }[];
   gitLinks: TaskGitLinkItem[];
@@ -314,6 +329,7 @@ export interface WorkloadResponse {
       name: string;
       title: string;
       avatarColor: string;
+      avatarUrl?: string | null;
       role: string;
       dailyCapacityHours: number;
     };
@@ -369,6 +385,7 @@ export interface McpTokenItem {
     email: string;
     role: string;
     avatarColor: string;
+    avatarUrl?: string | null;
     isDisabled: boolean;
   };
 }
@@ -409,6 +426,7 @@ export interface TimeReportData {
     name: string;
     title: string;
     avatarColor: string;
+    avatarUrl?: string | null;
     estimatedHours: number;
     loggedHours: number;
     varianceHours: number;
@@ -457,7 +475,8 @@ export type ActiveTab =
   | "reports"
   | "git"
   | "mcp"
-  | "settings";
+  | "settings"
+  | "profile";
 
 export interface DemoUserSummary {
   id: string;
@@ -465,6 +484,7 @@ export interface DemoUserSummary {
   name: string;
   title: string;
   avatarColor: string;
+  avatarUrl?: string | null;
   role: string;
 }
 

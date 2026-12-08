@@ -5,7 +5,55 @@ import { prisma } from "@/server/prisma";
 import { emitRealtime, recordActivity, writeActivityLog } from "./activity.service";
 
 const HEX_COLOR_RE = /^#[0-9a-fA-F]{6}$/;
+const AVATAR_DATA_URL_RE = /^data:image\/(png|jpeg|webp);base64,([A-Za-z0-9+/=]+)$/;
+const MAX_AVATAR_BYTES = 256 * 1024;
 const ADMIN_ROLE_LOCK_KEY = 7465737402n;
+
+function normalizeAvatarUrl(input: string | null | undefined): string | null | undefined {
+  if (input === undefined) return undefined;
+  if (input === null) return null;
+  const trimmed = input.trim();
+  if (!trimmed) return null;
+
+  const match = AVATAR_DATA_URL_RE.exec(trimmed);
+  if (!match) {
+    throw new AppError(
+      "头像图片格式仅支持 PNG、JPG 或 WebP（不支持 SVG 或外部链接）。",
+      400,
+      "INVALID_AVATAR"
+    );
+  }
+
+  const mimeSubtype = match[1];
+  const base64Body = match[2];
+  const buf = Buffer.from(base64Body, "base64");
+  if (buf.byteLength === 0 || buf.byteLength > MAX_AVATAR_BYTES) {
+    throw new AppError("头像图片体积不能超过 256KB，请重新选择或压缩后再上传。", 400, "AVATAR_TOO_LARGE");
+  }
+
+  // Magic-byte verification so MIME header cannot be spoofed
+  const isPng =
+    buf.byteLength >= 8 &&
+    buf[0] === 0x89 &&
+    buf[1] === 0x50 &&
+    buf[2] === 0x4e &&
+    buf[3] === 0x47;
+  const isJpeg = buf.byteLength >= 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff;
+  const isWebp =
+    buf.byteLength >= 12 &&
+    buf.subarray(0, 4).toString("ascii") === "RIFF" &&
+    buf.subarray(8, 12).toString("ascii") === "WEBP";
+
+  if (
+    (mimeSubtype === "png" && !isPng) ||
+    (mimeSubtype === "jpeg" && !isJpeg) ||
+    (mimeSubtype === "webp" && !isWebp)
+  ) {
+    throw new AppError("头像文件内容与图片格式不匹配。", 400, "INVALID_AVATAR");
+  }
+
+  return trimmed;
+}
 
 function normalizeHexColor(input: string | undefined, fallback: string): string {
   if (!input) return fallback;
@@ -33,6 +81,7 @@ export async function listTeamUsers(
       name: true,
       title: true,
       avatarColor: true,
+      avatarUrl: true,
       role: true,
       dailyCapacityHours: true,
       disabledAt: true,
@@ -60,6 +109,7 @@ export async function listTeamUsers(
       name: u.name,
       title: u.title,
       avatarColor: u.avatarColor,
+      avatarUrl: u.avatarUrl ?? null,
       role: u.role,
       dailyCapacityHours: u.dailyCapacityHours,
       disabledAt: u.disabledAt?.toISOString() ?? null,
@@ -123,6 +173,7 @@ export async function createTeamUser(
       name: true,
       title: true,
       avatarColor: true,
+      avatarUrl: true,
       role: true,
       dailyCapacityHours: true,
       disabledAt: true,
@@ -295,6 +346,81 @@ export async function updateTeamUser(
     ...updated,
     disabledAt: updated.disabledAt?.toISOString() ?? null,
     isDisabled: Boolean(updated.disabledAt),
+  };
+}
+
+export async function updateMyProfile(
+  actor: ActorContext,
+  input: {
+    name?: string;
+    title?: string;
+    avatarColor?: string;
+    avatarUrl?: string | null;
+  }
+) {
+  if (actor.actorType !== "HUMAN") {
+    throw new PermissionError("修改个人资料仅支持人工在网页端操作。", 403);
+  }
+
+  const user = await prisma.user.findUnique({ where: { id: actor.userId } });
+  if (!user || user.disabledAt) {
+    throw new PermissionError("账号不存在或已停用。", 401);
+  }
+
+  let nextName = user.name;
+  if (input.name !== undefined) {
+    const trimmed = input.name.trim();
+    if (!trimmed || trimmed.length > 60) {
+      throw new AppError("姓名不能为空且不超过 60 个字符。", 400, "INVALID_NAME");
+    }
+    nextName = trimmed;
+  }
+
+  let nextTitle = user.title;
+  if (input.title !== undefined) {
+    const trimmed = input.title.trim();
+    if (!trimmed || trimmed.length > 60) {
+      throw new AppError("头衔 / 职位不能为空且不超过 60 个字符。", 400, "INVALID_TITLE");
+    }
+    nextTitle = trimmed;
+  }
+
+  const nextColor =
+    input.avatarColor !== undefined
+      ? normalizeHexColor(input.avatarColor, user.avatarColor)
+      : user.avatarColor;
+  const nextAvatarUrl =
+    input.avatarUrl !== undefined ? normalizeAvatarUrl(input.avatarUrl) : user.avatarUrl;
+
+  const updated = await prisma.user.update({
+    where: { id: actor.userId },
+    data: {
+      name: nextName,
+      title: nextTitle,
+      avatarColor: nextColor,
+      avatarUrl: nextAvatarUrl,
+    },
+    select: {
+      id: true,
+      email: true,
+      name: true,
+      title: true,
+      avatarColor: true,
+      avatarUrl: true,
+      role: true,
+      dailyCapacityHours: true,
+    },
+  });
+
+  emitRealtime(actor, {
+    summary: `更新了个人资料「${updated.name}」`,
+    realtimeType: "TEAM_UPDATED",
+  });
+
+  return {
+    ...updated,
+    avatarUrl: updated.avatarUrl ?? null,
+    scopes: actor.scopes,
   };
 }
 

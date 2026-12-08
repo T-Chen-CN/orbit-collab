@@ -1,6 +1,10 @@
-import React from "react";
+"use client";
+
+import React, { useEffect, useState } from "react";
 import { cva, type VariantProps } from "class-variance-authority";
 import { cn } from "@/shared/utils";
+
+const SAFE_AVATAR_DATA_RE = /^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/;
 
 function getAvatarInitials(name: string): string {
   const trimmed = (name || "").trim();
@@ -16,7 +20,7 @@ function getAvatarInitials(name: string): string {
 }
 
 export const avatarVariants = cva(
-  "inline-flex shrink-0 items-center justify-center whitespace-nowrap rounded-pill font-semibold select-none",
+  "inline-flex shrink-0 items-center justify-center overflow-hidden whitespace-nowrap rounded-pill font-semibold select-none",
   {
     variants: {
       size: {
@@ -25,6 +29,7 @@ export const avatarVariants = cva(
         sm: "h-6 w-6 text-caption leading-none",
         md: "h-7 w-7 text-label leading-none",
         lg: "h-9 w-9 text-body leading-none",
+        xl: "h-16 w-16 text-page-title leading-none",
       },
     },
     defaultVariants: {
@@ -36,12 +41,42 @@ export const avatarVariants = cva(
 export interface AvatarProps extends VariantProps<typeof avatarVariants> {
   name: string;
   color?: string;
+  src?: string | null;
   className?: string;
 }
 
-export function Avatar({ name, color, size = "sm", className }: AvatarProps) {
+export function Avatar({ name, color, src, size = "sm", className }: AvatarProps) {
+  const [imgFailed, setImgFailed] = useState(false);
+
+  useEffect(() => {
+    setImgFailed(false);
+  }, [src]);
+
+  const safeSrc = src && !imgFailed && SAFE_AVATAR_DATA_RE.test(src) ? src : null;
   const label = getAvatarInitials(name);
   const tint = color || "#52525b";
+
+  if (safeSrc) {
+    return (
+      <span
+        title={name}
+        aria-label={name}
+        className={cn(
+          avatarVariants({ size }),
+          "ring-1 ring-inset ring-hairline bg-subtle",
+          className
+        )}
+      >
+        {/* eslint-disable-next-line @next/next/no-img-element */}
+        <img
+          src={safeSrc}
+          alt={name}
+          onError={() => setImgFailed(true)}
+          className="h-full w-full object-cover"
+        />
+      </span>
+    );
+  }
 
   return (
     <span

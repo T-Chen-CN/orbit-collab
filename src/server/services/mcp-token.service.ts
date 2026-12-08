@@ -74,6 +74,7 @@ export async function listTeamMcpTokens(actor: ActorContext) {
           email: true,
           role: true,
           avatarColor: true,
+          avatarUrl: true,
           disabledAt: true,
         },
       },
@@ -88,6 +89,7 @@ export async function listTeamMcpTokens(actor: ActorContext) {
       email: t.user.email,
       role: t.user.role,
       avatarColor: t.user.avatarColor,
+      avatarUrl: t.user.avatarUrl ?? null,
       isDisabled: Boolean(t.user.disabledAt),
     },
   }));
@@ -189,7 +191,9 @@ export async function listRecentAgentActivities(actor: ActorContext) {
     orderBy: { createdAt: "desc" },
     take: 30,
     include: {
-      actorUser: { select: { id: true, name: true, avatarColor: true, role: true } },
+      actorUser: {
+        select: { id: true, name: true, avatarColor: true, avatarUrl: true, role: true },
+      },
       project: { select: { id: true, key: true, name: true } },
       task: { select: { id: true, key: true, title: true } },
     },

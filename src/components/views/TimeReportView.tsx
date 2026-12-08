@@ -484,7 +484,7 @@ export function TimeReportView({
                     className="grid grid-cols-1 gap-3 px-4 py-3.5 md:grid-cols-12 md:items-center"
                   >
                     <div className="flex items-center gap-2.5 md:col-span-4">
-                      <Avatar name={u.name} color={u.avatarColor} size="md" />
+                      <Avatar name={u.name} color={u.avatarColor} src={u.avatarUrl} size="md" />
                       <div className="min-w-0">
                         <Text variant="label" className="truncate">
                           {u.name}

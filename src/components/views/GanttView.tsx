@@ -137,6 +137,7 @@ type FlatRow =
       name: string;
       title: string;
       avatarColor: string;
+      avatarUrl?: string | null;
       dailyCapacityHours: number | null;
       taskCount: number;
       activeCount: number;
@@ -594,7 +595,7 @@ export function GanttView({
     const tasksByAssignee = new Map<string, TaskItem[]>();
     const memberInfoMap = new Map<
       string,
-      { userId: string | null; name: string; title: string; avatarColor: string; capacity: number | null }
+      { userId: string | null; name: string; title: string; avatarColor: string; avatarUrl?: string | null; capacity: number | null }
     >();
 
     for (const u of users) {
@@ -603,6 +604,7 @@ export function GanttView({
         name: u.name,
         title: u.title,
         avatarColor: u.avatarColor,
+        avatarUrl: u.avatarUrl ?? null,
         capacity: u.dailyCapacityHours,
       });
     }
@@ -620,6 +622,7 @@ export function GanttView({
           name: t.assignee.name,
           title: t.assignee.title ?? "团队成员",
           avatarColor: t.assignee.avatarColor,
+          avatarUrl: t.assignee.avatarUrl ?? null,
           capacity: null,
         });
       }
@@ -699,6 +702,7 @@ export function GanttView({
         name: info.name,
         title: info.title,
         avatarColor: info.avatarColor,
+        avatarUrl: info.avatarUrl ?? null,
         dailyCapacityHours: info.capacity,
         taskCount: memberTasks.length,
         activeCount: activeTasks.length,
@@ -1782,7 +1786,7 @@ export function GanttView({
                         ) : (
                           <ChevronDown className="h-3.5 w-3.5 shrink-0 text-fg-muted" />
                         )}
-                        <Avatar name={row.name} color={row.avatarColor} size="xs" />
+                        <Avatar name={row.name} color={row.avatarColor} src={row.avatarUrl} size="xs" />
                         <div className="flex min-w-0 items-center gap-1.5">
                           <Text as="span" variant="label" className="truncate font-semibold">
                             {row.name}
@@ -1945,7 +1949,7 @@ export function GanttView({
 
                     {groupBy === "module" ? (
                       t.assignee ? (
-                        <Avatar name={t.assignee.name} color={t.assignee.avatarColor} size="xs" />
+                        <Avatar name={t.assignee.name} color={t.assignee.avatarColor} src={t.assignee.avatarUrl} size="xs" />
                       ) : (
                         <span className="shrink-0 text-micro text-fg-muted">—</span>
                       )

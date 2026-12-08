@@ -27,6 +27,7 @@ export async function GET() {
             name: true,
             title: true,
             avatarColor: true,
+            avatarUrl: true,
             role: true,
           },
         })
@@ -41,6 +42,7 @@ export async function GET() {
               name: actor.name,
               title: actor.title,
               avatarColor: actor.avatarColor,
+              avatarUrl: actor.avatarUrl ?? null,
               role: actor.role,
               dailyCapacityHours: actor.dailyCapacityHours,
               scopes: actor.scopes,

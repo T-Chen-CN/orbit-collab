@@ -14,7 +14,6 @@ import {
   Download,
   ExternalLink,
   KeyRound,
-  Lock,
   Pencil,
   Plus,
   RefreshCw,
@@ -45,7 +44,7 @@ import {
   Spinner,
   Text,
 } from "@/design-system";
-import { authApi, projectsApi, systemApi, usersApi } from "@/client/api";
+import { projectsApi, systemApi, usersApi } from "@/client/api";
 import { cn } from "@/shared/utils";
 import {
   ProjectWorkspaceData,
@@ -114,12 +113,6 @@ export function SettingsView({
   onSystemVersionChange?: (info: SystemVersionPayload) => void;
 }) {
   const isAdmin = currentUser.role === "ADMIN";
-
-  // Personal password change state
-  const [curPwd, setCurPwd] = useState("");
-  const [newPwd, setNewPwd] = useState("");
-  const [confirmPwd, setConfirmPwd] = useState("");
-  const [pwdSaving, setPwdSaving] = useState(false);
 
   // Add member form state
   const [email, setEmail] = useState("");
@@ -447,30 +440,6 @@ export function SettingsView({
     }
   }
 
-  async function handleChangeMyPassword(e: React.FormEvent) {
-    e.preventDefault();
-    if (newPwd !== confirmPwd) {
-      onToast({ title: "两次输入的新密码不一致", variant: "error" });
-      return;
-    }
-    setPwdSaving(true);
-    try {
-      await authApi.changePassword({ currentPassword: curPwd, newPassword: newPwd });
-      setCurPwd("");
-      setNewPwd("");
-      setConfirmPwd("");
-      onToast({
-        title: "密码修改成功",
-        description: "其他设备的旧登录会话已自动失效",
-        variant: "success",
-      });
-    } catch (err) {
-      onToast({ title: err instanceof Error ? err.message : "修改密码失败", variant: "error" });
-    } finally {
-      setPwdSaving(false);
-    }
-  }
-
   async function handleAddMember(e: React.FormEvent) {
     e.preventDefault();
     if (addingMember) return;
@@ -638,55 +607,9 @@ export function SettingsView({
   return (
     <FadeIn className="mx-auto max-w-[1200px] space-y-8 px-6 py-8 md:px-8">
       <PageHeader
-        title="个人安全、团队成员与工作流设置"
-        description="成员角色同时作为网页端权限与个人 MCP Token 的最高权限上限；修改密码或停用账号会立即吊销既有登录会话。"
+        title="团队成员与工作流设置"
+        description="成员角色同时作为网页端权限与个人 MCP Token 的最高权限上限；停用账号会立即吊销既有登录会话。个人资料与密码可在左下角头像「个人主页」中修改。"
       />
-
-      {/* Personal Account & Password Security */}
-      <Card padding="md">
-        <h2 className="flex items-center gap-2 text-label font-semibold text-fg">
-          <Lock className="h-4 w-4 text-fg-muted" />
-          修改当前账号密码（{currentUser.email}）
-        </h2>
-        <Text variant="caption" tone="muted" className="mt-1">
-          密码至少需要 8 位字符。修改成功后当前浏览器保持登录，其他设备的旧会话立即失效。
-        </Text>
-        <form
-          onSubmit={handleChangeMyPassword}
-          className="mt-3.5 grid grid-cols-1 gap-2.5 sm:grid-cols-4"
-        >
-          <Input
-            required
-            type="password"
-            autoComplete="current-password"
-            placeholder="当前密码"
-            value={curPwd}
-            onChange={(e) => setCurPwd(e.target.value)}
-          />
-          <Input
-            required
-            minLength={8}
-            type="password"
-            autoComplete="new-password"
-            placeholder="新密码（至少 8 位）"
-            value={newPwd}
-            onChange={(e) => setNewPwd(e.target.value)}
-          />
-          <Input
-            required
-            minLength={8}
-            type="password"
-            autoComplete="new-password"
-            placeholder="再次确认新密码"
-            value={confirmPwd}
-            onChange={(e) => setConfirmPwd(e.target.value)}
-          />
-          <Button type="submit" variant="primary" size="md" loading={pwdSaving}>
-            {!pwdSaving && <KeyRound className="h-3.5 w-3.5" />}
-            <span>{pwdSaving ? "提交中..." : "更新密码"}</span>
-          </Button>
-        </form>
-      </Card>
 
       {/* Team Members */}
       <Card padding="md">
@@ -712,7 +635,7 @@ export function SettingsView({
               )}
             >
               <div className="flex items-center gap-3">
-                <Avatar name={u.name} color={u.avatarColor} size="md" />
+                <Avatar name={u.name} color={u.avatarColor} src={u.avatarUrl} size="md" />
                 <div>
                   <div className="flex items-center gap-1.5 font-medium text-fg">
                     <span>{u.name}</span>

@@ -54,6 +54,7 @@ export async function POST(request: Request) {
           name: user.name,
           title: user.title,
           avatarColor: user.avatarColor,
+          avatarUrl: user.avatarUrl ?? null,
           role: user.role,
           dailyCapacityHours: user.dailyCapacityHours,
         },

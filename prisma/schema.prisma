@@ -13,6 +13,7 @@ model User {
   name               String
   title              String    @default("研发工程师")
   avatarColor        String    @default("#6366f1")
+  avatarUrl          String?
   passwordHash       String
   role               String    @default("MEMBER") // ADMIN | MEMBER | VIEWER
   dailyCapacityHours Float     @default(8)

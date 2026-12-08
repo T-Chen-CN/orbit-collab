@@ -196,6 +196,7 @@ function buildHumanActor(
     name: string;
     title: string;
     avatarColor: string;
+    avatarUrl?: string | null;
     role: string;
     dailyCapacityHours: number;
   },
@@ -208,6 +209,7 @@ function buildHumanActor(
     name: user.name,
     title: user.title,
     avatarColor: user.avatarColor,
+    avatarUrl: user.avatarUrl ?? null,
     role,
     dailyCapacityHours: user.dailyCapacityHours,
     actorType: "HUMAN",
@@ -292,6 +294,7 @@ export async function resolveActorFromBearerToken(rawToken: string): Promise<Act
     name: record.user.name,
     title: record.user.title,
     avatarColor: record.user.avatarColor,
+    avatarUrl: record.user.avatarUrl ?? null,
     role,
     dailyCapacityHours: record.user.dailyCapacityHours,
     actorType: "AGENT",

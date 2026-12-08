@@ -872,7 +872,7 @@ export function McpCenterView({
                           <div className="flex flex-wrap items-center gap-2">
                             {t.owner && tokenViewMode === "team" && (
                               <span className="inline-flex items-center gap-1.5 rounded-md bg-surface px-1.5 py-0.5 text-caption font-medium text-fg">
-                                <Avatar name={t.owner.name} color={t.owner.avatarColor} size="xs" />
+                                <Avatar name={t.owner.name} color={t.owner.avatarColor} src={t.owner.avatarUrl} size="xs" />
                                 <span>{t.owner.name}</span>
                                 {t.owner.isDisabled && (
                                   <span className="text-micro text-danger">(已停用)</span>
@@ -1008,6 +1008,7 @@ export function McpCenterView({
                     <Avatar
                       name={l.actorUser?.name ?? "Agent"}
                       color={l.actorUser?.avatarColor ?? "#52525b"}
+                      src={l.actorUser?.avatarUrl}
                       size="xs"
                     />
                     <Text as="span" variant="caption" className="font-medium">

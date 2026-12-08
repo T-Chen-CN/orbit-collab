@@ -37,6 +37,7 @@ export interface MemberTimeRow {
   name: string;
   title: string;
   avatarColor: string;
+  avatarUrl?: string | null;
   estimatedHours: number;
   loggedHours: number;
   varianceHours: number;
@@ -107,6 +108,7 @@ export interface ReportUserInput {
   name: string;
   title: string;
   avatarColor: string;
+  avatarUrl?: string | null;
 }
 
 function round1(n: number): number {
@@ -218,6 +220,7 @@ export function buildTimeReport(params: {
       name: string;
       title: string;
       avatarColor: string;
+      avatarUrl: string | null;
       estimated: number;
       logged: number;
       taskCount: number;
@@ -235,6 +238,7 @@ export function buildTimeReport(params: {
         name: u ? u.name : "未指派",
         title: u ? u.title : "待分配成员",
         avatarColor: u ? u.avatarColor : "#94a3b8",
+        avatarUrl: u?.avatarUrl ?? null,
         estimated: 0,
         logged: 0,
         taskCount: 0,
@@ -362,6 +366,7 @@ export function buildTimeReport(params: {
         name: u.name,
         title: u.title,
         avatarColor: u.avatarColor,
+        avatarUrl: u.avatarUrl,
         estimatedHours,
         loggedHours,
         varianceHours: round1(loggedHours - estimatedHours),
@@ -573,7 +578,7 @@ export async function getTimeReport(
         })
       : Promise.resolve([]),
     prisma.user.findMany({
-      select: { id: true, name: true, title: true, avatarColor: true },
+      select: { id: true, name: true, title: true, avatarColor: true, avatarUrl: true },
     }),
   ]);
 

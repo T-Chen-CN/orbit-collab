@@ -1474,6 +1474,7 @@ export function DependencyGraphView({
                         <Avatar
                           name={task.assignee.name}
                           color={task.assignee.avatarColor}
+                          src={task.assignee.avatarUrl}
                           size="xs"
                         />
                       ))}

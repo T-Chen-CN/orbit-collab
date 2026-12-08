@@ -8,6 +8,7 @@ export interface ActorContext {
   name: string;
   title: string;
   avatarColor: string;
+  avatarUrl?: string | null;
   role: UserRole;
   dailyCapacityHours: number;
   actorType: ActorType;

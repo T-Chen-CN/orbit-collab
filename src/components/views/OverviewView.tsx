@@ -511,6 +511,7 @@ export function OverviewView({
                           <Avatar
                             name={task.assignee.name}
                             color={task.assignee.avatarColor}
+                            src={task.assignee.avatarUrl}
                             size="xs"
                           />
                           <span>{task.assignee.name}</span>
@@ -536,6 +537,7 @@ export function OverviewView({
                     <Avatar
                       name={act.actorUser?.name ?? "系统"}
                       color={act.actorUser?.avatarColor ?? "#52525b"}
+                      src={act.actorUser?.avatarUrl}
                       size="sm"
                       className="mt-0.5"
                     />
