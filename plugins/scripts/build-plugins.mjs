@@ -11,7 +11,10 @@ const pluginRepoDir = path.join(distRoot, "orbit-plugins");
 const bridgeBundlePath = path.join(repoRoot, "packages", "orbit-mcp", "dist", "orbit-mcp.mjs");
 
 const rootPkg = JSON.parse(fs.readFileSync(path.join(repoRoot, "package.json"), "utf8"));
-const version = rootPkg.version || "1.5.6";
+const version = rootPkg.version;
+if (!version) {
+  throw new Error("Missing \"version\" field in root package.json.");
+}
 const PLUGINS_REPO_SLUG = "T-Chen-CN/orbit-plugins";
 const PLUGINS_REPO_URL = `https://github.com/${PLUGINS_REPO_SLUG}`;
 const CORE_REPO_URL = "https://github.com/T-Chen-CN/orbit-collab";
