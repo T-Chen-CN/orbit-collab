@@ -718,6 +718,7 @@ export async function splitSubtasks(
   parentTaskIdOrKey: string,
   subtasks: {
     title: string;
+    description?: string;
     roleTag?: string;
     assigneeId?: string | null;
     startDate?: string | null;
@@ -740,6 +741,7 @@ export async function splitSubtasks(
 
   const normalizedSubs: Array<{
     title: string;
+    description: string;
     roleTag: string | null;
     assigneeId: string | null;
     parsedStart: Date | null;
@@ -771,6 +773,7 @@ export async function splitSubtasks(
 
     normalizedSubs.push({
       title: cleanTitle,
+      description: (s.description?.trim() ?? "").slice(0, 10000),
       roleTag: s.roleTag ? s.roleTag.trim().slice(0, 40) : null,
       assigneeId: targetAssignee,
       parsedStart,
@@ -835,6 +838,7 @@ export async function splitSubtasks(
           assigneeId: item.assigneeId,
           creatorId: actor.userId,
           title: item.title,
+          description: item.description,
           roleTag: item.roleTag,
           priority: freshParent.priority,
           startDate: sDate,

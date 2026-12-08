@@ -12,6 +12,7 @@ import React, {
 import { createPortal } from "react-dom";
 import { Check, CheckSquare, ChevronDown, Square } from "lucide-react";
 import { registerOverlay } from "@/design-system";
+import { parseTaskMarkdownBlocks } from "@/shared/task-spec";
 import { cn } from "@/shared/utils";
 
 /* ============================================================================
@@ -380,12 +381,60 @@ export function PropertySelect({
 
 /* ============================================================================
  * TaskDescriptionRenderer — clean, safe structured text & Markdown renderer
+ * Supports headings, lists, interactive checklists, GFM tables, code blocks,
+ * blockquotes, links, and clickable project task key references.
  * ========================================================================== */
 
-function renderInlineMarkdown(text: string): React.ReactNode[] {
-  // Matches: `inline code`, **bold**, [label](https://url), or bare https://url
+export interface TaskKeyRefInfo {
+  id: string;
+  title?: string;
+}
+
+interface InlineMarkdownOptions {
+  taskKeyMap?: ReadonlyMap<string, TaskKeyRefInfo>;
+  currentTaskKey?: string;
+  onSelectTask?: (taskId: string) => void;
+}
+
+function renderTaskKeyChip(
+  keyText: string,
+  refInfo: TaskKeyRefInfo,
+  opts: InlineMarkdownOptions,
+  reactKey: number
+): React.ReactNode {
+  if (!opts.onSelectTask || keyText === opts.currentTaskKey) {
+    return (
+      <code
+        key={reactKey}
+        className="rounded bg-subtle px-1.5 py-0.5 font-mono-code text-[0.8125rem] font-medium text-fg"
+      >
+        {keyText}
+      </code>
+    );
+  }
+  return (
+    <button
+      key={reactKey}
+      type="button"
+      title={refInfo.title ? `查看任务：${keyText} · ${refInfo.title}` : `查看任务：${keyText}`}
+      onClick={(e) => {
+        e.stopPropagation();
+        opts.onSelectTask?.(refInfo.id);
+      }}
+      className="inline-flex items-center rounded bg-accent-soft px-1.5 py-0.5 align-baseline font-mono-code text-[0.8125rem] font-medium text-accent transition-colors hover:bg-accent/15 hover:underline"
+    >
+      {keyText}
+    </button>
+  );
+}
+
+function renderInlineMarkdown(
+  text: string,
+  opts: InlineMarkdownOptions = {}
+): React.ReactNode[] {
+  // Matches: `inline code`, **bold** (allows inner single *), [label](https://url), bare https://url, or Task Key (e.g. CORE-6)
   const tokenRegex =
-    /(`[^`]+`|\*\*[^*]+\*\*|\[[^\]]+\]\(https?:\/\/[^\s)]+\)|https?:\/\/[^\s<>()]+[^\s<>().,;:!?"'\]])/g;
+    /(`[^`]+`|(?<!\*)\*\*([^*\n]+(?:\*(?!\*)[^*\n]*)*)\*\*(?!\*)|\[[^\]]+\]\(https?:\/\/[^\s)]+\)|https?:\/\/[^\s<>()]+[^\s<>().,;:!?"'\]\u3002\uff0c\uff1b\uff09]|\b[A-Z][A-Z0-9]{1,9}-\d+\b)/g;
   const parts: React.ReactNode[] = [];
   let lastIndex = 0;
   let match: RegExpExecArray | null;
@@ -397,18 +446,24 @@ function renderInlineMarkdown(text: string): React.ReactNode[] {
     }
     const token = match[0];
     if (token.startsWith("`") && token.endsWith("`")) {
-      parts.push(
-        <code
-          key={keyIdx++}
-          className="rounded bg-subtle px-1.5 py-0.5 font-mono-code text-[0.8125rem] text-fg"
-        >
-          {token.slice(1, -1)}
-        </code>
-      );
+      const inner = token.slice(1, -1);
+      const taskRef = opts.taskKeyMap?.get(inner);
+      if (taskRef) {
+        parts.push(renderTaskKeyChip(inner, taskRef, opts, keyIdx++));
+      } else {
+        parts.push(
+          <code
+            key={keyIdx++}
+            className="rounded bg-subtle px-1.5 py-0.5 font-mono-code text-[0.8125rem] text-fg"
+          >
+            {inner}
+          </code>
+        );
+      }
     } else if (token.startsWith("**") && token.endsWith("**")) {
       parts.push(
         <strong key={keyIdx++} className="font-semibold text-fg">
-          {token.slice(2, -2)}
+          {renderInlineMarkdown(token.slice(2, -2), opts)}
         </strong>
       );
     } else if (token.startsWith("[")) {
@@ -443,7 +498,12 @@ function renderInlineMarkdown(text: string): React.ReactNode[] {
         </a>
       );
     } else {
-      parts.push(token);
+      const taskRef = opts.taskKeyMap?.get(token);
+      if (taskRef) {
+        parts.push(renderTaskKeyChip(token, taskRef, opts, keyIdx++));
+      } else {
+        parts.push(token);
+      }
     }
     lastIndex = tokenRegex.lastIndex;
   }
@@ -454,137 +514,34 @@ function renderInlineMarkdown(text: string): React.ReactNode[] {
   return parts;
 }
 
-type DescBlock =
-  | { type: "heading"; level: number; text: string }
-  | { type: "code"; lang: string; content: string }
-  | { type: "quote"; lines: string[] }
-  | { type: "ul"; items: { text: string; checked?: boolean }[] }
-  | { type: "ol"; items: { num: string; text: string }[] }
-  | { type: "paragraph"; lines: string[] };
-
-function parseDescriptionBlocks(raw: string): DescBlock[] {
-  const lines = raw.replace(/\r\n/g, "\n").split("\n");
-  const blocks: DescBlock[] = [];
-  let i = 0;
-
-  while (i < lines.length) {
-    const line = lines[i];
-    const trimmed = line.trim();
-
-    if (!trimmed) {
-      i++;
-      continue;
-    }
-
-    // Fenced code block
-    if (trimmed.startsWith("```")) {
-      const lang = trimmed.slice(3).trim();
-      const codeLines: string[] = [];
-      i++;
-      while (i < lines.length && !lines[i].trim().startsWith("```")) {
-        codeLines.push(lines[i]);
-        i++;
-      }
-      if (i < lines.length) i++; // consume closing ```
-      blocks.push({ type: "code", lang, content: codeLines.join("\n") });
-      continue;
-    }
-
-    // Heading
-    const headingMatch = /^(#{1,3})\s+(.+)$/.exec(trimmed);
-    if (headingMatch) {
-      blocks.push({
-        type: "heading",
-        level: headingMatch[1].length,
-        text: headingMatch[2],
-      });
-      i++;
-      continue;
-    }
-
-    // Blockquote
-    if (trimmed.startsWith(">")) {
-      const quoteLines: string[] = [];
-      while (i < lines.length && lines[i].trim().startsWith(">")) {
-        quoteLines.push(lines[i].trim().replace(/^>\s?/, ""));
-        i++;
-      }
-      blocks.push({ type: "quote", lines: quoteLines });
-      continue;
-    }
-
-    // Unordered list or checklist
-    const ulRegex = /^\s*(?:[-*•])\s+(.*)$/;
-    if (ulRegex.test(line)) {
-      const items: { text: string; checked?: boolean }[] = [];
-      while (i < lines.length) {
-        const m = ulRegex.exec(lines[i]);
-        if (!m) break;
-        const body = m[1];
-        const checkMatch = /^\[([ xX])\]\s+(.*)$/.exec(body);
-        if (checkMatch) {
-          items.push({ text: checkMatch[2], checked: checkMatch[1].toLowerCase() === "x" });
-        } else {
-          items.push({ text: body });
-        }
-        i++;
-      }
-      blocks.push({ type: "ul", items });
-      continue;
-    }
-
-    // Ordered list (e.g., "1. xxx" or "1) xxx" or "1、xxx")
-    const olRegex = /^\s*(\d+)[.)、]\s*(.+)$/;
-    if (olRegex.test(line)) {
-      const items: { num: string; text: string }[] = [];
-      while (i < lines.length) {
-        const m = olRegex.exec(lines[i]);
-        if (!m) break;
-        items.push({ num: m[1], text: m[2] });
-        i++;
-      }
-      blocks.push({ type: "ol", items });
-      continue;
-    }
-
-    // Paragraph (consecutive non-special lines)
-    const paraLines: string[] = [];
-    while (i < lines.length) {
-      const cur = lines[i];
-      const curTrim = cur.trim();
-      if (
-        !curTrim ||
-        curTrim.startsWith("```") ||
-        curTrim.startsWith(">") ||
-        /^(#{1,3})\s+/.test(curTrim) ||
-        ulRegex.test(cur) ||
-        olRegex.test(cur)
-      ) {
-        break;
-      }
-      paraLines.push(cur);
-      i++;
-    }
-    if (paraLines.length > 0) {
-      blocks.push({ type: "paragraph", lines: paraLines });
-    }
-  }
-
-  return blocks;
-}
-
 export function TaskDescriptionRenderer({
   content,
+  taskKeyMap,
+  currentTaskKey,
+  onSelectTask,
+  onToggleChecklist,
   className,
 }: {
   content: string;
+  taskKeyMap?: ReadonlyMap<string, TaskKeyRefInfo>;
+  currentTaskKey?: string;
+  onSelectTask?: (taskId: string) => void;
+  onToggleChecklist?: (checklistIndex: number) => void;
   className?: string;
 }) {
-  const blocks = useMemo(() => parseDescriptionBlocks(content), [content]);
+  const blocks = useMemo(() => parseTaskMarkdownBlocks(content), [content]);
+  const inlineOpts = useMemo<InlineMarkdownOptions>(
+    () => ({ taskKeyMap, currentTaskKey, onSelectTask }),
+    [taskKeyMap, currentTaskKey, onSelectTask]
+  );
 
   return (
     <div className={cn("space-y-3 text-body leading-[1.7] text-fg-secondary", className)}>
       {blocks.map((block, idx) => {
+        if (block.type === "hr") {
+          return <hr key={idx} className="my-2 border-hairline" />;
+        }
+
         if (block.type === "heading") {
           return (
             <h4
@@ -595,10 +552,12 @@ export function TaskDescriptionRenderer({
                   ? "pt-1 text-section-title"
                   : block.level === 2
                     ? "pt-0.5 text-[0.9375rem]"
-                    : "text-body"
+                    : block.level === 3
+                      ? "text-body"
+                      : "text-label"
               )}
             >
-              {renderInlineMarkdown(block.text)}
+              {renderInlineMarkdown(block.text, inlineOpts)}
             </h4>
           );
         }
@@ -614,6 +573,57 @@ export function TaskDescriptionRenderer({
           );
         }
 
+        if (block.type === "table") {
+          const colCount = block.headers.length;
+          const alignClass = (colIdx: number) => {
+            const align = block.alignments[colIdx] ?? "left";
+            if (align === "center") return "text-center";
+            if (align === "right") return "text-right";
+            return "text-left";
+          };
+          return (
+            <div
+              key={idx}
+              className="overflow-x-auto rounded-control border border-hairline bg-surface"
+            >
+              <table className="w-full border-collapse text-caption">
+                <thead>
+                  <tr className="border-b border-hairline bg-subtle/70">
+                    {block.headers.map((header, hi) => (
+                      <th
+                        key={hi}
+                        className={cn(
+                          "px-3 py-2 font-semibold text-fg whitespace-nowrap",
+                          alignClass(hi)
+                        )}
+                      >
+                        {renderInlineMarkdown(header, inlineOpts)}
+                      </th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-hairline">
+                  {block.rows.map((row, ri) => (
+                    <tr key={ri} className="transition-colors hover:bg-subtle/40">
+                      {Array.from({ length: colCount }).map((_, ci) => (
+                        <td
+                          key={ci}
+                          className={cn(
+                            "px-3 py-2 align-top text-fg-secondary",
+                            alignClass(ci)
+                          )}
+                        >
+                          {renderInlineMarkdown(row[ci] ?? "", inlineOpts)}
+                        </td>
+                      ))}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          );
+        }
+
         if (block.type === "quote") {
           return (
             <blockquote
@@ -621,7 +631,7 @@ export function TaskDescriptionRenderer({
               className="border-l-2 border-strong pl-3 text-label leading-relaxed text-fg-muted"
             >
               {block.lines.map((l, li) => (
-                <p key={li}>{renderInlineMarkdown(l)}</p>
+                <p key={li}>{renderInlineMarkdown(l, inlineOpts)}</p>
               ))}
             </blockquote>
           );
@@ -630,30 +640,53 @@ export function TaskDescriptionRenderer({
         if (block.type === "ul") {
           return (
             <ul key={idx} className="space-y-1.5">
-              {block.items.map((item, li) => (
-                <li key={li} className="flex items-start gap-2">
-                  {item.checked !== undefined ? (
-                    item.checked ? (
-                      <CheckSquare className="mt-1 h-3.5 w-3.5 shrink-0 text-success" />
+              {block.items.map((item, li) => {
+                const isChecklist =
+                  item.checked !== undefined && item.checklistIndex !== undefined;
+                const canToggle = isChecklist && Boolean(onToggleChecklist);
+                return (
+                  <li key={li} className="flex items-start gap-2">
+                    {isChecklist ? (
+                      canToggle ? (
+                        <button
+                          type="button"
+                          role="checkbox"
+                          aria-checked={item.checked}
+                          aria-label={item.checked ? "标记为未完成" : "标记为已完成"}
+                          onClick={() => onToggleChecklist?.(item.checklistIndex!)}
+                          className={cn(
+                            "mt-0.5 -ml-0.5 inline-flex shrink-0 cursor-pointer items-center justify-center rounded p-0.5 transition-colors hover:bg-hover",
+                            item.checked ? "text-success" : "text-fg-muted hover:text-accent"
+                          )}
+                        >
+                          {item.checked ? (
+                            <CheckSquare className="h-3.5 w-3.5" />
+                          ) : (
+                            <Square className="h-3.5 w-3.5" />
+                          )}
+                        </button>
+                      ) : item.checked ? (
+                        <CheckSquare className="mt-1 h-3.5 w-3.5 shrink-0 text-success" />
+                      ) : (
+                        <Square className="mt-1 h-3.5 w-3.5 shrink-0 text-fg-muted" />
+                      )
                     ) : (
-                      <Square className="mt-1 h-3.5 w-3.5 shrink-0 text-fg-muted" />
-                    )
-                  ) : (
-                    <span
-                      aria-hidden="true"
-                      className="mt-[0.62em] h-1.5 w-1.5 shrink-0 rounded-full bg-fg-muted/65"
-                    />
-                  )}
-                  <span
-                    className={cn(
-                      "min-w-0 flex-1 break-words",
-                      item.checked && "text-fg-muted line-through"
+                      <span
+                        aria-hidden="true"
+                        className="mt-[0.62em] h-1.5 w-1.5 shrink-0 rounded-full bg-fg-muted/65"
+                      />
                     )}
-                  >
-                    {renderInlineMarkdown(item.text)}
-                  </span>
-                </li>
-              ))}
+                    <span
+                      className={cn(
+                        "min-w-0 flex-1 break-words",
+                        item.checked && "text-fg-muted line-through"
+                      )}
+                    >
+                      {renderInlineMarkdown(item.text, inlineOpts)}
+                    </span>
+                  </li>
+                );
+              })}
             </ul>
           );
         }
@@ -667,7 +700,7 @@ export function TaskDescriptionRenderer({
                     {item.num}.
                   </span>
                   <span className="min-w-0 flex-1 break-words">
-                    {renderInlineMarkdown(item.text)}
+                    {renderInlineMarkdown(item.text, inlineOpts)}
                   </span>
                 </li>
               ))}
@@ -680,7 +713,7 @@ export function TaskDescriptionRenderer({
             {block.lines.map((l, li) => (
               <React.Fragment key={li}>
                 {li > 0 && <br />}
-                {renderInlineMarkdown(l)}
+                {renderInlineMarkdown(l, inlineOpts)}
               </React.Fragment>
             ))}
           </p>

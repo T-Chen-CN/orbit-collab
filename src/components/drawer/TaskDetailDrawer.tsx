@@ -48,6 +48,7 @@ import {
   PropertySelect,
   TaskDescriptionRenderer,
   type PropertySelectOption,
+  type TaskKeyRefInfo,
 } from "@/components/drawer/TaskDrawerParts";
 import {
   Avatar,
@@ -68,6 +69,7 @@ import {
   Tabs,
   Text,
 } from "@/design-system";
+import { getTaskChecklistStats, toggleTaskChecklistItem } from "@/shared/task-spec";
 import type {
   GitEventItem,
   GitEventKind,
@@ -370,6 +372,16 @@ export function TaskDetailDrawer({
     focusedFieldRef.current = null;
     if (detail) setDescription(detail.description);
     setEditingDescription(false);
+  }
+
+  function handleToggleChecklist(checklistIndex: number) {
+    if (!detail || !canEdit) return;
+    const nextDescription = toggleTaskChecklistItem(detail.description, checklistIndex);
+    if (nextDescription === detail.description) return;
+    // Optimistically reflect toggle for crisp feedback before server response returns
+    setDetail((prev) => (prev && prev.id === detail.id ? { ...prev, description: nextDescription } : prev));
+    setDescription(nextDescription);
+    void patchField({ description: nextDescription });
   }
 
   function handleCopyKey() {
@@ -730,6 +742,35 @@ export function TaskDetailDrawer({
 
   const visibleDetail = taskId ? (detail && detail.id === taskId ? detail : null) : detail;
   const showLoading = Boolean(taskId) && (loading || !visibleDetail);
+
+  const taskKeyMap = useMemo(() => {
+    const map = new Map<string, TaskKeyRefInfo>();
+    if (!visibleDetail) return map;
+    for (const t of visibleDetail.projectTasks) {
+      map.set(t.key, { id: t.id, title: t.title });
+    }
+    if (visibleDetail.parent) {
+      map.set(visibleDetail.parent.key, {
+        id: visibleDetail.parent.id,
+        title: visibleDetail.parent.title,
+      });
+    }
+    for (const s of visibleDetail.subtasks) {
+      map.set(s.key, { id: s.id, title: s.title });
+    }
+    for (const p of visibleDetail.predecessors) {
+      map.set(p.key, { id: p.taskId, title: p.title });
+    }
+    for (const s of visibleDetail.successors) {
+      map.set(s.key, { id: s.taskId, title: s.title });
+    }
+    return map;
+  }, [visibleDetail]);
+
+  const checklistStats = useMemo(
+    () => getTaskChecklistStats(visibleDetail?.description),
+    [visibleDetail?.description]
+  );
 
   const effortPercent =
     visibleDetail && visibleDetail.estimatedHours > 0
@@ -1269,8 +1310,23 @@ export function TaskDetailDrawer({
 
               {/* Clean Document-Style Description (Pure Reading Surface; Edit via Button Only) */}
               <section className="space-y-2">
-                <div className="flex items-center justify-between">
-                  <span className="text-caption font-semibold text-fg-muted">任务描述</span>
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <span className="text-caption font-semibold text-fg-muted">任务描述</span>
+                    {checklistStats.total > 0 && (
+                      <Badge
+                        tone={
+                          checklistStats.completed === checklistStats.total
+                            ? "success"
+                            : "neutral"
+                        }
+                        size="xs"
+                        className="font-mono-code"
+                      >
+                        验收 {checklistStats.completed}/{checklistStats.total}
+                      </Badge>
+                    )}
+                  </div>
                   {canEdit && !editingDescription && (
                     <button
                       type="button"
@@ -1328,7 +1384,13 @@ export function TaskDetailDrawer({
                   </div>
                 ) : detail.description.trim() ? (
                   <div className="py-0.5">
-                    <TaskDescriptionRenderer content={detail.description} />
+                    <TaskDescriptionRenderer
+                      content={detail.description}
+                      taskKeyMap={taskKeyMap}
+                      currentTaskKey={detail.key}
+                      onSelectTask={onSelectTask}
+                      onToggleChecklist={canEdit ? handleToggleChecklist : undefined}
+                    />
                   </div>
                 ) : (
                   <p className="py-1 text-body text-fg-muted">暂无任务描述</p>

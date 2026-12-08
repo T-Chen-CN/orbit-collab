@@ -293,6 +293,17 @@ async function main() {
     statusId: st.done,
     assigneeId: backend.id,
     title: "设计多租户 RBAC 权限模型与数据库 Schema",
+    description: `### 背景与目标
+为支撑新一代云原生数据中台 3.0 的企业级隔离需求，统一设计 **RBAC 权限模型** 与底层 PostgreSQL Schema，为 CORE-2 鉴权中间件与 CORE-3 管理界面提供稳定数据底座。
+
+### 范围与关键约定
+- **三层基础角色**：系统级 \`ADMIN\`、项目级 \`MEMBER\`（仅本人任务写边界）、只读 \`VIEWER\`。
+- **审计可追溯**：所有敏感变更落盘双轨操作日志，显式区分人工操作与 MCP Agent 调用。
+
+### 验收标准
+- [x] 完成 Prisma Schema ER 图评审与关键索引设计
+- [x] 输出可回滚迁移脚本并在测试环境验证通过
+- [x] 多租户越权隔离单元测试覆盖率 >= 90%`,
     priority: "HIGH",
     roleTag: "架构",
     startOffset: -20,
@@ -305,6 +316,29 @@ async function main() {
     statusId: st.done,
     assigneeId: backend.id,
     title: "实现 OAuth2 / JWT 与细粒度 PAT Token 鉴权中间件",
+    description: `### 背景与目标
+在 CORE-1 权限模型之上，构建统一入口鉴权中间件，同时兼容 Web 浏览器会话与 AI 客户端 MCP 调用。
+
+### 凭证类型与校验约定
+| 凭证类型 | 传输方式 | 权限边界 | 吊销生效 |
+| --- | --- | --- | --- |
+| Web Session | \`HttpOnly Cookie\` | 角色 + \`tokenVersion\` | 秒级失效 |
+| OAuth 2.1 Token | \`Bearer\` + PKCE | 细粒度 Scope + 项目白名单 | 秒级失效 |
+| PAT Token | \`Bearer\` (仅落盘 SHA-256) | 只读 / 读写 / 管理员分层 | 秒级失效 |
+
+\`\`\`ts
+interface AuthContext {
+  userId: string;
+  role: "ADMIN" | "MEMBER" | "VIEWER";
+  actorType: "HUMAN" | "AGENT";
+  scopes: string[];
+}
+\`\`\`
+
+### 验收标准
+- [x] 缺权请求统一返回 \`403 Forbidden\` 并附带明确错误码
+- [x] 账号停用后 5 秒内吊销所有关联 Session 与 MCP Token
+- [x] 覆盖 PKCE 重放攻击与 Refresh 轮换集成测试`,
     priority: "URGENT",
     roleTag: "后端",
     startOffset: -13,
@@ -330,6 +364,19 @@ async function main() {
     statusId: st.done,
     assigneeId: fullstack.id,
     title: "网关动态路由热更新与限流熔断策略",
+    description: `### 背景与目标
+实现统一网关的动态路由免重启热更新及租户级限流熔断，保障突发流量下 CORE-6 核心调度链路稳定可用。
+
+> 风险红线：路由配置变更必须支持灰度下发与一键回滚，严禁单节点错误配置导致全集群雪崩。
+
+### 范围与关键约定
+1. **双缓冲热切换**：监听配置版本号并原子替换路由表，单次切换耗时 \`< 10ms\`。
+2. **多维令牌桶限流**：支持按 \`tenantId\`、\`routeKey\` 及 \`clientIp\` 独立配置 QPS 上限。
+3. **自动半开熔断**：下游 5xx 错误率连续 30s 超过 \`15%\` 自动熔断，返回标准降级载荷。
+
+### 验收标准
+- [x] 5,000 QPS 压测下触发路由热更新零丢包
+- [x] 配合 CORE-5 完成弱网降级与熔断恢复回归验证`,
     priority: "HIGH",
     roleTag: "后端",
     startOffset: -12,
@@ -342,7 +389,13 @@ async function main() {
     statusId: st.testing,
     assigneeId: qa.id,
     title: "网关弱网降级与异常流量回归测试",
-    description: "验证 5xx 熔断恢复、Token 吊销秒级失效及高并发限流阈值。",
+    description: `### 验收范围
+围绕 CORE-2 鉴权与 CORE-4 网关熔断策略执行异常流量专项回归。
+
+### 验收标准
+- [x] 5xx 触发熔断及半开恢复时间符合阈值约定
+- [x] Token 吊销与账号停用后在 5s 内拦截后续请求
+- [ ] 高并发限流 429 响应与重试退避压测达标`,
     priority: "HIGH",
     roleTag: "测试",
     startOffset: -3,
@@ -356,7 +409,19 @@ async function main() {
     statusId: st.inProgress,
     assigneeId: backend.id,
     title: "分布式 DAG 任务拓扑调度器",
-    description: "支持节点级依赖、失败自动重试、状态回滚与断点续跑的核心引擎。",
+    description: `### 背景与目标
+构建数据中台 3.0 核心 **分布式 DAG 拓扑调度器**，负责有向无环图依赖解析、Worker 节点分发、故障转移与断点续跑，并为 CORE-13 编排画布提供实时运行态推送。
+
+### 子项拆解与协同
+- CORE-7：DAG 环检测与拓扑排序核心算法（已完成）
+- CORE-8：Worker 心跳保活与故障转移调度（**当前受 Redis 锁切换延迟阻塞**）
+- CORE-9：调度日志流式推送接口（SSE / WebSocket）
+- CORE-10：混沌异常注入与幂等性自动化回归
+
+### 验收标准
+- [x] 1,000 节点 DAG 拓扑展开与环检测耗时 \`<= 35ms\`
+- [ ] Worker 失联 15s 内自动摘除并完成故障转移重投递
+- [ ] 异常中断后支持节点级断点续跑且业务幂等`,
     priority: "URGENT",
     roleTag: "架构",
     startOffset: -2,
@@ -370,6 +435,10 @@ async function main() {
     statusId: st.done,
     assigneeId: backend.id,
     title: "DAG 环检测与拓扑排序核心算法",
+    description: `实现 **Kahn 拓扑排序 + DFS 环路回溯**，加边时毫秒级拦截循环依赖并返回完整环路序列。
+
+- [x] 支持增量加边检测，避免无意义全图重算
+- [x] 覆盖自环、菱形依赖、多连通分量 100+ 边界单测`,
     priority: "URGENT",
     roleTag: "后端",
     startOffset: -2,
@@ -383,7 +452,13 @@ async function main() {
     statusId: st.inProgress,
     assigneeId: backend.id,
     title: "Worker 节点心跳与故障转移调度",
-    description: "目前卡在跨机房 Redis 哨兵切换延迟，需运维排查。",
+    description: `实现 Worker 周期性心跳上报与失联任务抢占迁移，支撑 CORE-6 高可用调度。
+
+> 当前阻塞：测试环境跨机房 Redis 哨兵主从切换耗时超过 15s，导致分布式锁续期偶发超时，等待运维扩容配置。
+
+- [x] 心跳上报协议定稿（3s 周期 / 15s 超时摘除）
+- [ ] 多调度器脑裂场景下零重复执行验证
+- [ ] Worker 优雅停机（Drain Mode）排空在途任务`,
     priority: "URGENT",
     roleTag: "后端",
     startOffset: 0,
@@ -399,6 +474,10 @@ async function main() {
     statusId: st.todo,
     assigneeId: fullstack.id,
     title: "调度日志流式推送接口 (SSE / WebSocket)",
+    description: `提供节点运行态与实时日志流推送通道，供 CORE-16 画布联调与 CORE-18 监控页消费。
+
+- [ ] 支持断线重连后按游标 \`lastEventId\` 增量补发
+- [ ] 单任务并发 200 订阅连接下内存增量 < 50 MiB`,
     priority: "HIGH",
     roleTag: "后端",
     startOffset: 7,
@@ -425,7 +504,20 @@ async function main() {
     statusId: st.inProgress,
     assigneeId: backend.id,
     title: "SQL/Python 算子沙箱隔离与资源配额限制",
-    description: "防止用户自定义脚本打满节点 CPU 与内存。",
+    description: `### 背景与目标
+隔离用户自定义 SQL / Python 算子执行环境，防止恶意或失控脚本打满宿主机资源或探测内网元数据。
+
+### 默认资源配额表
+| 资源维度 | 默认配额 | 超限处置策略 |
+| --- | --- | --- |
+| CPU | \`2 vCPU\` | Cgroup 硬限流 |
+| 内存 | \`2 GiB\` | 触发 OOMKilled 并上报清晰错误 |
+| 执行时长 | \`300s\` | 发送 SIGTERM → 5s 后 SIGKILL |
+| 临时磁盘 | \`/tmp/sandbox <= 1 GiB\` | 根文件系统只读，结束即销毁 |
+
+### 验收标准
+- [x] 验证内存泄漏脚本触发 OOM 后不影响同宿主机其他任务
+- [ ] 完成 Python 恶意 \`subprocess\` 与内网 SSRF 渗透测试`,
     priority: "HIGH",
     roleTag: "后端",
     startOffset: -1,
@@ -439,6 +531,18 @@ async function main() {
     statusId: st.review,
     assigneeId: fullstack.id,
     title: "外部数据源连接器（MySQL / ClickHouse / Kafka）",
+    description: `### 背景与目标
+构建统一可插拔的 \`DataSourceConnector\` 抽象层，支撑离线同步与实时流式接入。
+
+### 范围与关键约定
+1. **MySQL 8.x**：支持 Binlog 增量捕获与分片并行全量读取。
+2. **ClickHouse**：支持批量合并写入、LZ4 压缩与分区键路由。
+3. **Kafka**：支持 Consumer Group 偏移托管、JSON / Avro 解析及死信回捞。
+4. 所有数据源连接凭证使用 AES-256-GCM 加密落盘，日志自动脱敏。
+
+### 验收标准
+- [x] 三类数据源 \`testConnection()\` 探活超时严格控制在 5s 内
+- [ ] 完成 ClickHouse 百万行批量写入吞吐压测`,
     priority: "HIGH",
     roleTag: "后端",
     startOffset: -8,
@@ -452,7 +556,17 @@ async function main() {
     statusId: st.inProgress,
     assigneeId: frontend.id,
     title: "可视化节点编排画布 2.0",
-    description: "支持百级节点 60fps 缩放拖拽、实时协同光标及连线校验。",
+    description: `### 背景与目标
+重构核心 **可视化节点编排画布 2.0**，支持百级至千级算子节点 \`60fps\` 缩放拖拽、正交/贝塞尔智能连线、环路即时拦截与运行态高亮联动。
+
+### 范围与关键约定
+- 视口虚拟化与连线渲染由 CORE-14 承接，右侧属性检查器由 CORE-15 承接。
+- 运行态实时高亮与失败日志定位需与 CORE-6 调度引擎在 CORE-16 完成端到端联调。
+
+### 验收标准
+- [x] 500 节点画布缩放与拖拽帧率稳定 >= 55fps
+- [ ] 连线拖拽时毫秒级拦截非法类型与循环依赖
+- [ ] 通过 Chrome / Edge / Safari 跨浏览器兼容性验收（CORE-17）`,
     priority: "URGENT",
     roleTag: "前端",
     startOffset: 0,
@@ -466,6 +580,10 @@ async function main() {
     statusId: st.done,
     assigneeId: frontend.id,
     title: "画布视口虚拟化与贝塞尔连线渲染器",
+    description: `引入四叉树空间索引仅渲染视口 + 200px 缓冲区域，消除大画布缩放后的文字模糊问题。
+
+- [x] 800 节点缩放平移无明显掉帧
+- [x] 禁用缩放态冻结 GPU 图层，保证高倍放大字体清晰`,
     priority: "HIGH",
     roleTag: "前端",
     startOffset: -4,
@@ -479,6 +597,10 @@ async function main() {
     statusId: st.inProgress,
     assigneeId: frontend.id,
     title: "右侧算子属性配置表单与 JSON Schema 校验",
+    description: `根据选中算子的 JSON Schema 动态生成属性面板，校验失败时在画布节点右上角实时标红。
+
+- [x] 支持基础表单项、SQL 代码块与 KV 映射编辑器
+- [ ] 草稿防抖自动保存与 \`Ctrl+Z\` 撤销恢复`,
     priority: "HIGH",
     roleTag: "前端",
     startOffset: 1,
@@ -492,6 +614,10 @@ async function main() {
     statusId: st.todo,
     assigneeId: fullstack.id,
     title: "编排画布与调度引擎端到端联调",
+    description: `打通 CORE-13 编排画布发布、试运行与 CORE-9 SSE 实时节点状态回传闭环。
+
+- [ ] 画布发布前完成 DAG 合法性校验并生成不可变版本快照
+- [ ] 失败节点一键展开报错堆栈与上游输入样本`,
     priority: "URGENT",
     roleTag: "联调",
     startOffset: 12,
@@ -519,6 +645,13 @@ async function main() {
     statusId: st.review,
     assigneeId: frontend.id,
     title: "任务运行监控详情页与实时日志高亮检索",
+    description: `### 背景与目标
+提供高密度任务运行监控视图，帮助研发与运维快速定位慢算子与报错行，底层复用 CORE-9 流式日志接口。
+
+### 验收标准
+- [x] 展示排队、拉取镜像、算子计算、写库各阶段耗时占比
+- [x] 支持按 \`ERROR / WARN / INFO\` 过滤与正则关键字高亮
+- [ ] 支持一键导出原始日志并跳转关联 Git Commit`,
     priority: "MEDIUM",
     roleTag: "前端",
     startOffset: -2,
@@ -556,6 +689,21 @@ async function main() {
     statusId: st.backlog,
     assigneeId: admin.id,
     title: "核心业务线 10% → 50% → 100% 灰度切流发布",
+    description: `### 背景与目标
+在 CORE-19 全链路压测与 CORE-20 性能调优完成后，采用三阶段渐进式切流方案将旧版数据平台平滑迁移至 3.0。
+
+### 分阶段切流计划
+| 阶段 | 流量比例 | 覆盖范围 | 观察窗口 |
+| --- | :---: | --- | :---: |
+| 阶段一 | \`10%\` | 内部非核心离线报表任务 | 48h |
+| 阶段二 | \`50%\` | 核心业务线常规调度（新旧双跑比对） | 72h |
+| 阶段三 | \`100%\` | 全量切换（旧集群热备保留 7 天） | 7d |
+
+> 回滚红线：任务失败率较基线上升 \`> 0.5%\` 或端到端调度 P99 延迟超过 \`5s\`，立即执行一键回切。
+
+### 验收标准
+- [ ] 阶段一与阶段二双跑结果数据一致性校验 100% 通过
+- [ ] 验证一键回滚预案可在 3 分钟内恢复旧集群承载`,
     priority: "URGENT",
     roleTag: "发布",
     startOffset: 40,

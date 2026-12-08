@@ -18,7 +18,8 @@ Orbit 项目采用清晰的多层研发规划结构：
 
 - **`create_task` 与 `split_subtasks` 强制要求填写大于 0 的 `estimatedHours`（单位：小时）**。
   - 若用户未提供预估工时，先结合任务复杂度提出合理建议值（如 2h / 4h / 8h）并请用户确认，或明确说明估算依据，切勿省略该字段导致参数校验失败。
-- **拆分父任务**：优先使用 `split_subtasks` 将较大的需求/任务拆解为可执行的子任务链，保证每个子任务有清晰的标题、负责人（如适用）和正向 `estimatedHours`。
+- **内容与验收规范**：Orbit Web 端面向人类阅读与直接勾选验收；调用 `create_task` 或 `split_subtasks` 时，请按 `references/task-authoring.md`（`orbit://docs/task-authoring`）编写精炼标题、结构化 Markdown `description` 与 `- [ ]` 验收清单。
+- **拆分父任务**：优先使用 `split_subtasks` 将较大的需求/任务拆解为可执行的子任务链，保证每个子任务有清晰的标题、精简的 `description`（交付物 + 验收点）、负责人（如适用）和正向 `estimatedHours`。
 - **查看上下文**：修改复杂任务前，先调 `get_task_detail(task)` 确认子任务进度、已有依赖关系、已录工时与已关联 Git 动作。
 
 ## 3. 甘特排期、FS 依赖与级联顺延恢复

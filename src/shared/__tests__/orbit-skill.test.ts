@@ -47,6 +47,7 @@ describe("orbit official skill SSOT & modular MCP resources", () => {
         "orbit://docs/skill",
         "orbit://docs/auth-and-security",
         "orbit://docs/planning-and-gantt",
+        "orbit://docs/task-authoring",
         "orbit://docs/git-attribution",
         "orbit://docs/standup-and-review",
         "orbit://docs/admin-and-workflows",

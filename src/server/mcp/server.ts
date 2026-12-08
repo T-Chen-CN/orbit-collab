@@ -13,6 +13,7 @@ import {
   ORBIT_REMOTE_MCP_INSTRUCTIONS,
   ORBIT_SKILL_RESOURCES,
 } from "@/shared/generated/orbit-skill";
+import { evaluateTaskQualityHints } from "@/shared/task-spec";
 
 const READ_ANNOTATIONS: ToolAnnotations = {
   readOnlyHint: true,
@@ -447,11 +448,18 @@ export function createOrbitMcpServer(
       {
         title: "创建任务或子任务",
         description:
-          "在项目中创建新任务或子任务（受当前 Token 的项目白名单和仅本人任务策略约束）。",
+          "在项目中创建新任务或子任务（受当前 Token 的项目白名单和仅本人任务策略约束）。Web UI 面向人类阅读与勾选验收：请为较大任务编写结构化 Markdown 正文与 - [ ] 验收清单（详见 orbit://docs/task-authoring）。",
         inputSchema: {
           project: z.string().describe("项目 ID 或 Key（例如 CORE）"),
-          title: z.string().describe("任务标题"),
-          description: z.string().optional().describe("任务详细说明"),
+          title: z
+            .string()
+            .describe("精炼的任务标题（建议动宾结构 <= 30 字，勿混入工时/负责人/编号）"),
+          description: z
+            .string()
+            .optional()
+            .describe(
+              "面向人读的结构化 Markdown 正文（支持 ### 小标题、列表、表格、代码块、任务 Key 自动跳转与可勾选 - [ ] 验收清单；父任务/独立需求建议包含「背景与目标 / 范围与关键约定 / 验收标准」）"
+            ),
           moduleId: z.string().optional().describe("所属功能模块 ID"),
           parentId: z.string().optional().describe("若创建子任务，传入父任务 ID"),
           assigneeId: z.string().optional().describe("负责人 ID，可传 \"me\" 指派给当前成员"),
@@ -464,8 +472,8 @@ export function createOrbitMcpServer(
         annotations: WRITE_ANNOTATIONS,
       },
       async (args) =>
-        safeTool(() =>
-          taskService.createTask(actor, {
+        safeTool(async () => {
+          const created = await taskService.createTask(actor, {
             projectIdOrKey: args.project,
             title: args.title,
             description: args.description,
@@ -477,8 +485,15 @@ export function createOrbitMcpServer(
             startDate: args.startDate,
             dueDate: args.dueDate,
             estimatedHours: args.estimatedHours,
-          })
-        )
+          });
+          const qualityHints = evaluateTaskQualityHints({
+            title: created.title,
+            description: created.description,
+            estimatedHours: created.estimatedHours,
+            parentId: created.parentId,
+          });
+          return qualityHints.length > 0 ? { ...created, qualityHints } : created;
+        })
     );
 
     server.registerTool(
@@ -486,7 +501,7 @@ export function createOrbitMcpServer(
       {
         title: "拆分父任务为子任务链",
         description:
-          "将一个父任务按研发环节拆分为多条子任务并分配负责人，默认自动串联先后置依赖链。",
+          "将一个父任务按研发环节拆分为多条子任务并分配负责人，默认自动串联先后置依赖链。每条子任务支持传入精简 Markdown description（核心交付 + 2-3 条 - [ ] 验收点）。",
         inputSchema: {
           parentTask: z.string().describe("父任务 ID 或编号（例如 CORE-6）"),
           chainDependencies: z
@@ -496,7 +511,11 @@ export function createOrbitMcpServer(
           subtasks: z
             .array(
               z.object({
-                title: z.string(),
+                title: z.string().describe("精炼子任务标题（动宾结构）"),
+                description: z
+                  .string()
+                  .optional()
+                  .describe("可选：子任务精简说明（核心交付物 + 2-3 条 - [ ] 验收点，无需重复父任务背景）"),
                 roleTag: z.string().optional(),
                 assigneeId: z.string().optional(),
                 startDate: z.string().optional(),
@@ -523,8 +542,11 @@ export function createOrbitMcpServer(
           "更新任务标题、描述、所属模块、状态、负责人、优先级、预估工时或起止排期。修改排期若影响下游前置依赖，会自动触发甘特级联顺延并返回顺延列表。",
         inputSchema: {
           task: z.string().describe("任务 ID 或编号（例如 CORE-8）"),
-          title: z.string().optional(),
-          description: z.string().optional(),
+          title: z.string().optional().describe("精炼任务标题"),
+          description: z
+            .string()
+            .optional()
+            .describe("面向人读的结构化 Markdown 正文（支持 ### 小标题、表格、代码块、任务 Key 引用与可勾选 - [ ] 验收清单）"),
           moduleId: z.string().nullable().optional().describe("所属功能模块 ID，传 null 表示移出模块"),
           statusName: z
             .string()
