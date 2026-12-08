@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   AlertOctagon,
   AlertTriangle,
@@ -15,6 +15,7 @@ import {
   Layers,
   ListFilter,
   ListTree,
+  Maximize2,
   RotateCcw,
   Users,
   X,
@@ -79,12 +80,20 @@ export interface GanttNavTarget {
   nonce: number;
 }
 
-const ZOOM_ORDER: ZoomMode[] = ["month", "week", "day"];
-const ZOOM_PX: Record<ZoomMode, number> = {
+const MIN_DAY_WIDTH = 4;
+const MAX_DAY_WIDTH = 160;
+const ZOOM_STOPS = [4, 6, 8, 10, 14, 20, 28, 36, 48, 64, 88, 120, 160] as const;
+const ZOOM_PRESETS: Record<ZoomMode, number> = {
   day: 36,
   week: 20,
-  month: 12,
+  month: 10,
 };
+const WEEKDAY_ZH = ["日", "一", "二", "三", "四", "五", "六"] as const;
+
+function clampDayWidth(value: number): number {
+  const clamped = Math.max(MIN_DAY_WIDTH, Math.min(MAX_DAY_WIDTH, value));
+  return Math.round(clamped * 100) / 100;
+}
 
 const LEFT_COL_W = 312;
 const ROW_HEIGHT = 44;
@@ -172,7 +181,10 @@ export function GanttView({
   const isAdmin = currentUser.role === "ADMIN";
 
   const [groupBy, setGroupBy] = useState<GanttGroupMode>(() => navTarget?.groupBy ?? "module");
-  const [zoom, setZoom] = useState<ZoomMode>("day");
+  const [dayWidth, setDayWidth] = useState<number>(ZOOM_PRESETS.day);
+  const dayWidthRef = useRef<number>(dayWidth);
+  dayWidthRef.current = dayWidth;
+  const pendingZoomScrollRef = useRef<{ anchorDayOffset: number; anchorX: number } | null>(null);
   const [selectedBuckets, setSelectedBuckets] = useState<CompletionBucket[]>(
     () => ALL_COMPLETION_BUCKETS
   );
@@ -293,7 +305,33 @@ export function GanttView({
     }, 2600);
   }, []);
 
-  const dayWidth = ZOOM_PX[zoom];
+  const applyDayWidth = useCallback((nextWidth: number, anchorClientX?: number) => {
+    const target = clampDayWidth(nextWidth);
+    const prevWidth = dayWidthRef.current;
+    if (Math.abs(target - prevWidth) < 0.05) return;
+
+    const el = scrollRef.current;
+    if (el) {
+      const rect = el.getBoundingClientRect();
+      const timelineViewW = Math.max(120, rect.width - LEFT_COL_W);
+      const anchorX =
+        anchorClientX !== undefined
+          ? Math.max(0, Math.min(timelineViewW, anchorClientX - rect.left - LEFT_COL_W))
+          : timelineViewW / 2;
+      const anchorDayOffset = (el.scrollLeft + anchorX) / prevWidth;
+      pendingZoomScrollRef.current = { anchorDayOffset, anchorX };
+    }
+    setDayWidth(target);
+  }, []);
+
+  // Compensate scrollLeft synchronously before paint so the anchored date never jumps during zoom
+  useLayoutEffect(() => {
+    const req = pendingZoomScrollRef.current;
+    const el = scrollRef.current;
+    if (!req || !el) return;
+    pendingZoomScrollRef.current = null;
+    el.scrollLeft = Math.max(0, req.anchorDayOffset * dayWidth - req.anchorX);
+  }, [dayWidth]);
 
   const taskById = useMemo(() => {
     const map = new Map<string, TaskItem>();
@@ -741,7 +779,13 @@ export function GanttView({
     const paddedEnd = addDays(maxD, 12);
     const count = Math.max(30, diffDays(paddedStart, paddedEnd) + 1);
     const list: { iso: string; date: Date; isWeekend: boolean }[] = [];
-    const spans: { key: string; label: string; dayCount: number }[] = [];
+    const spans: {
+      key: string;
+      label: string;
+      shortLabel: string;
+      compactLabel: string;
+      dayCount: number;
+    }[] = [];
 
     for (let i = 0; i < count; i++) {
       const d = addDays(paddedStart, i);
@@ -760,6 +804,8 @@ export function GanttView({
         spans.push({
           key: mKey,
           label: `${d.getUTCFullYear()}年${d.getUTCMonth() + 1}月`,
+          shortLabel: `${d.getUTCMonth() + 1}月`,
+          compactLabel: String(d.getUTCMonth() + 1),
           dayCount: 1,
         });
       }
@@ -924,10 +970,11 @@ export function GanttView({
       const startOffset = diffDays(timelineStart, startStr);
       const span = Math.max(1, diffDays(startStr, dueStr) + 1);
       const dateWidth = Math.max(dayWidth, span * dayWidth);
+      const minVisualBarW = dayWidth >= 14 ? 24 : 10;
       map.set(t.id, {
         rowIdx: idx,
         left: startOffset * dayWidth,
-        width: Math.max(Math.max(24, dayWidth), span * dayWidth),
+        width: Math.max(Math.max(minVisualBarW, dayWidth), span * dayWidth),
         dateWidth,
         centerY: idx * ROW_HEIGHT + ROW_HEIGHT / 2,
         start: startStr,
@@ -1177,11 +1224,90 @@ export function GanttView({
     window.addEventListener("pointercancel", onCancel);
   }
 
+  // Ctrl/Cmd + Wheel & trackpad pinch-to-zoom anchored at pointer position
+  const showEmptyFiltered = rows.length === 0 && isCompletionFiltered;
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const onWheel = (e: WheelEvent) => {
+      if (!e.ctrlKey && !e.metaKey) return;
+      e.preventDefault();
+      const factor = Math.exp(-e.deltaY * 0.0028);
+      applyDayWidth(dayWidthRef.current * factor, e.clientX);
+    };
+    el.addEventListener("wheel", onWheel, { passive: false });
+    return () => {
+      el.removeEventListener("wheel", onWheel);
+    };
+  }, [applyDayWidth, showEmptyFiltered]);
+
   function stepZoom(dir: -1 | 1) {
-    const idx = ZOOM_ORDER.indexOf(zoom);
-    const next = Math.max(0, Math.min(ZOOM_ORDER.length - 1, idx + dir));
-    setZoom(ZOOM_ORDER[next]);
+    const cur = dayWidthRef.current;
+    if (dir > 0) {
+      const next = ZOOM_STOPS.find((s) => s > cur + 0.4) ?? MAX_DAY_WIDTH;
+      applyDayWidth(next);
+    } else {
+      const prev = [...ZOOM_STOPS].reverse().find((s) => s < cur - 0.4) ?? MIN_DAY_WIDTH;
+      applyDayWidth(prev);
+    }
   }
+
+  function fitTimelineToViewport() {
+    const el = scrollRef.current;
+    if (!el) return;
+    let minIso: string | null = null;
+    let maxIso: string | null = null;
+    const considerTask = (t: TaskItem) => {
+      const p = pendingPatch[t.id];
+      const s = p?.start ?? t.startDate ?? t.dueDate;
+      const d = p?.due ?? t.dueDate ?? t.startDate;
+      if (s && (!minIso || s < minIso)) minIso = s;
+      if (d && (!maxIso || d > maxIso)) maxIso = d;
+    };
+
+    for (const r of rows) {
+      if (r.kind === "task") considerTask(r.task);
+      else if (r.kind === "module" && r.summaryStart && r.summaryDue) {
+        if (!minIso || r.summaryStart < minIso) minIso = r.summaryStart;
+        if (!maxIso || r.summaryDue > maxIso) maxIso = r.summaryDue;
+      } else if (r.kind === "assignee") {
+        for (const sp of r.miniSpans) {
+          if (!minIso || sp.start < minIso) minIso = sp.start;
+          if (!maxIso || sp.due > maxIso) maxIso = sp.due;
+        }
+      }
+    }
+    if (!minIso || !maxIso) {
+      for (const t of tasks) considerTask(t);
+    }
+
+    const availableW = Math.max(240, el.clientWidth - LEFT_COL_W - 28);
+    if (!minIso || !maxIso) {
+      const fitW = clampDayWidth(availableW / Math.max(1, days.length));
+      pendingZoomScrollRef.current = { anchorDayOffset: 0, anchorX: 0 };
+      setDayWidth(fitW);
+      return;
+    }
+
+    const spanDays = Math.max(5, diffDays(minIso, maxIso) + 5);
+    const fitW = clampDayWidth(availableW / spanDays);
+    const startOffset = Math.max(0, diffDays(timelineStart, minIso) - 2);
+    pendingZoomScrollRef.current = { anchorDayOffset: startOffset, anchorX: 12 };
+    setDayWidth(fitW);
+    if (Math.abs(fitW - dayWidthRef.current) < 0.05) {
+      pendingZoomScrollRef.current = null;
+      el.scrollTo({ left: Math.max(0, startOffset * fitW - 12), behavior: "smooth" });
+    }
+  }
+
+  const activePreset: ZoomMode | null =
+    Math.abs(dayWidth - ZOOM_PRESETS.day) < 0.6
+      ? "day"
+      : Math.abs(dayWidth - ZOOM_PRESETS.week) < 0.6
+        ? "week"
+        : Math.abs(dayWidth - ZOOM_PRESETS.month) < 0.6
+          ? "month"
+          : null;
 
   const visibleDependencyCount = useMemo(() => {
     let count = 0;
@@ -1365,8 +1491,8 @@ export function GanttView({
           <span
             title={
               groupBy === "assignee"
-                ? "按人员展示实际执行叶子任务：上下拖拽可跨人改派，左右拖拽调排期并自动级联顺延下游任务（支持一键撤销），单击打开详情"
-                : "拖拽任务条或边缘调整排期将自动顺延下游 FS 依赖任务（支持一键撤销），单击打开任务详情"
+                ? "按人员展示实际执行叶子任务：上下拖拽可跨人改派，左右拖拽调排期并自动级联顺延下游任务（支持一键撤销），Ctrl/⌘ + 滚轮缩放时间轴，单击打开详情"
+                : "拖拽任务条或边缘调整排期将自动顺延下游 FS 依赖任务（支持一键撤销），Ctrl/⌘ + 滚轮缩放时间轴，单击打开任务详情"
             }
             className="inline-flex h-6 w-6 items-center justify-center rounded-md text-fg-muted transition-colors duration-[var(--duration-fast)] hover:bg-hover hover:text-fg"
           >
@@ -1409,8 +1535,8 @@ export function GanttView({
             <IconButton
               size="xs"
               onClick={() => stepZoom(-1)}
-              disabled={zoom === "month"}
-              title="缩小时间粒度"
+              disabled={dayWidth <= MIN_DAY_WIDTH + 0.05}
+              title="缩小时间轴 (Ctrl + 滚轮)"
             >
               <ZoomOut className="h-3.5 w-3.5" />
             </IconButton>
@@ -1418,10 +1544,10 @@ export function GanttView({
               <button
                 type="button"
                 key={m}
-                onClick={() => setZoom(m)}
+                onClick={() => applyDayWidth(ZOOM_PRESETS[m])}
                 className={cn(
                   "rounded-md px-2 py-0.5 text-caption transition-colors duration-[var(--duration-fast)]",
-                  zoom === m
+                  activePreset === m
                     ? "bg-surface font-medium text-fg shadow-ds-xs"
                     : "text-fg-muted hover:text-fg"
                 )}
@@ -1432,11 +1558,21 @@ export function GanttView({
             <IconButton
               size="xs"
               onClick={() => stepZoom(1)}
-              disabled={zoom === "day"}
-              title="放大时间粒度"
+              disabled={dayWidth >= MAX_DAY_WIDTH - 0.05}
+              title="放大时间轴 (Ctrl + 滚轮)"
             >
               <ZoomIn className="h-3.5 w-3.5" />
             </IconButton>
+            <span className="mx-0.5 h-3.5 w-px bg-hairline" aria-hidden="true" />
+            <button
+              type="button"
+              onClick={fitTimelineToViewport}
+              title="一键缩放至全览项目排期"
+              className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-caption text-fg-muted transition-colors duration-[var(--duration-fast)] hover:bg-surface hover:text-fg"
+            >
+              <Maximize2 className="h-3 w-3" />
+              <span>全览</span>
+            </button>
           </div>
 
           <Text as="span" variant="mono" tone="muted" className="hidden lg:inline">
@@ -1486,28 +1622,56 @@ export function GanttView({
             {/* 2-Row Calendar Strip */}
             <div style={{ width: totalWidth }} className="flex shrink-0 flex-col">
               <div className="flex h-6 border-b border-hairline">
-                {monthSpans.map((span) => (
-                  <div
-                    key={span.key}
-                    style={{ width: span.dayCount * dayWidth }}
-                    className="flex shrink-0 items-center overflow-hidden border-r border-hairline px-2 text-caption font-semibold text-fg"
-                  >
-                    <span className="truncate">{span.label}</span>
-                  </div>
-                ))}
+                {monthSpans.map((span) => {
+                  const spanPx = span.dayCount * dayWidth;
+                  const text =
+                    spanPx >= 74 ? span.label : spanPx >= 34 ? span.shortLabel : span.compactLabel;
+                  return (
+                    <div
+                      key={span.key}
+                      style={{ width: spanPx }}
+                      className="flex shrink-0 items-center overflow-hidden border-r border-hairline px-2 text-caption font-semibold text-fg"
+                    >
+                      <span className="truncate">{text}</span>
+                    </div>
+                  );
+                })}
               </div>
 
               <div className="flex flex-1">
                 {days.map((d, i) => {
                   const dom = d.date.getUTCDate();
                   const dow = d.date.getUTCDay();
+                  const nextDay = days[i + 1];
+                  const isMonthEnd = !nextDay || nextDay.date.getUTCDate() === 1;
+                  const showDailyGrid = dayWidth >= 14;
+                  const showBorder = showDailyGrid
+                    ? true
+                    : dayWidth >= 6
+                      ? dow === 0
+                      : isMonthEnd;
+
                   let label = "";
-                  if (zoom === "day") {
+                  let floatingTick = false;
+                  if (dayWidth >= 88) {
+                    label = `${dom}日 周${WEEKDAY_ZH[dow]}`;
+                  } else if (dayWidth >= 46) {
+                    label = `${dom} ${WEEKDAY_ZH[dow]}`;
+                  } else if (dayWidth >= 26) {
                     label = String(dom);
-                  } else if (zoom === "week") {
-                    if (dow === 1) label = `${dom}日`;
-                  } else {
-                    if (dom === 1 || dom === 15) label = `${dom}日`;
+                  } else if (dayWidth >= 14) {
+                    if (dow === 1) {
+                      label = `${dom}日`;
+                      floatingTick = true;
+                    }
+                  } else if (dayWidth >= 7) {
+                    if (dom === 1 || dom === 15) {
+                      label = `${dom}日`;
+                      floatingTick = true;
+                    }
+                  } else if (dom === 1) {
+                    label = "1日";
+                    floatingTick = true;
                   }
 
                   return (
@@ -1515,14 +1679,22 @@ export function GanttView({
                       key={d.iso}
                       style={{ width: dayWidth }}
                       className={cn(
-                        "relative flex shrink-0 items-center justify-center border-r border-hairline/60 font-mono-code text-micro tabular-nums",
-                        d.isWeekend && "bg-weekend",
+                        "relative flex shrink-0 items-center justify-center font-mono-code text-micro tabular-nums",
+                        showBorder && "border-r border-hairline/60",
+                        dayWidth >= 10 && d.isWeekend && "bg-weekend",
                         i === todayIndex
                           ? "bg-accent-soft font-semibold text-accent"
                           : "text-fg-muted"
                       )}
                     >
-                      {label && <span className="whitespace-nowrap">{label}</span>}
+                      {label &&
+                        (floatingTick ? (
+                          <span className="pointer-events-none absolute left-1 whitespace-nowrap">
+                            {label}
+                          </span>
+                        ) : (
+                          <span className="whitespace-nowrap">{label}</span>
+                        ))}
                     </div>
                   );
                 })}
@@ -1791,17 +1963,25 @@ export function GanttView({
             <div style={{ width: totalWidth, height: totalBodyHeight }} className="relative shrink-0">
               {/* Vertical Day Columns */}
               <div className="pointer-events-none absolute inset-0 flex">
-                {days.map((d, i) => (
-                  <div
-                    key={d.iso}
-                    style={{ width: dayWidth }}
-                    className={cn(
-                      "h-full shrink-0 border-r border-hairline/50",
-                      d.isWeekend && "bg-weekend",
-                      i === todayIndex && "bg-accent-soft/50"
-                    )}
-                  />
-                ))}
+                {days.map((d, i) => {
+                  const dow = d.date.getUTCDay();
+                  const nextDay = days[i + 1];
+                  const isMonthEnd = !nextDay || nextDay.date.getUTCDate() === 1;
+                  const showBorder =
+                    dayWidth >= 14 ? true : dayWidth >= 6 ? dow === 0 : isMonthEnd;
+                  return (
+                    <div
+                      key={d.iso}
+                      style={{ width: dayWidth }}
+                      className={cn(
+                        "h-full shrink-0",
+                        showBorder && "border-r border-hairline/50",
+                        dayWidth >= 10 && d.isWeekend && "bg-weekend",
+                        i === todayIndex && "bg-accent-soft/50"
+                      )}
+                    />
+                  );
+                })}
               </div>
 
               {/* Today Vertical Accent Line */}
