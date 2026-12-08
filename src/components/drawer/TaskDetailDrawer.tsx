@@ -3,17 +3,32 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertOctagon,
+  ArrowDownRight,
+  ArrowRight,
+  ArrowUpRight,
+  Calendar,
+  Check,
+  CircleDot,
   Clock,
+  Copy,
+  CornerDownRight,
   ExternalLink,
+  Flag,
+  FolderKanban,
   GitBranch,
   GitCommitHorizontal,
+  History,
+  Layers,
   Link2,
   Lock,
+  Pencil,
   Plus,
   RefreshCw,
   Search,
+  Tag,
   Trash2,
   Unlink,
+  User as UserIcon,
   X,
 } from "lucide-react";
 import { projectsApi, tasksApi } from "@/client/api";
@@ -23,10 +38,17 @@ import {
   GIT_EVENT_KIND_OPTIONS,
   GitEventKindBadge,
   GitEventKindIcon,
+  PriorityBadge,
   RoleTagBadge,
   StatusPill,
   getGitStateBadgeTone,
 } from "@/components/domain";
+import {
+  AutoGrowTextarea,
+  PropertySelect,
+  TaskDescriptionRenderer,
+  type PropertySelectOption,
+} from "@/components/drawer/TaskDrawerParts";
 import {
   Avatar,
   Badge,
@@ -34,6 +56,7 @@ import {
   Card,
   Collapse,
   ConfirmDialog,
+  Divider,
   Drawer,
   Field,
   IconButton,
@@ -42,17 +65,27 @@ import {
   ProgressBar,
   Select,
   Spinner,
+  Tabs,
   Text,
-  Textarea,
 } from "@/design-system";
 import type {
   GitEventItem,
   GitEventKind,
+  Priority,
   TaskDetailData,
   ToastItem,
   UserSummary,
 } from "@/shared/types/orbit";
 import { canRoleEditTask, cn } from "@/shared/utils";
+
+type DrawerTab = "deps" | "git" | "time" | "activity";
+
+const PRIORITY_OPTIONS: { value: Priority; label: string }[] = [
+  { value: "URGENT", label: "紧急" },
+  { value: "HIGH", label: "高" },
+  { value: "MEDIUM", label: "中" },
+  { value: "LOW", label: "低" },
+];
 
 function formatCompactDateTime(iso: string | null | undefined): string {
   if (!iso) return "";
@@ -60,6 +93,45 @@ function formatCompactDateTime(iso: string | null | undefined): string {
   if (Number.isNaN(d.getTime())) return "";
   const pad = (n: number) => String(n).padStart(2, "0");
   return `${pad(d.getMonth() + 1)}/${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+function isDatePastToday(dateStr: string | null | undefined): boolean {
+  if (!dateStr) return false;
+  const today = new Date();
+  const y = today.getFullYear();
+  const m = String(today.getMonth() + 1).padStart(2, "0");
+  const d = String(today.getDate()).padStart(2, "0");
+  return dateStr < `${y}-${m}-${d}`;
+}
+
+/**
+ * Compact Notion/Apple-style property row: fixed quiet icon + label on left, borderless inline control on right.
+ */
+function PropertyRow({
+  icon,
+  label,
+  hint,
+  children,
+  className,
+}: {
+  icon: React.ReactNode;
+  label: string;
+  hint?: string;
+  children: React.ReactNode;
+  className?: string;
+}) {
+  return (
+    <div className={cn("flex min-h-[34px] items-center gap-2", className)}>
+      <div
+        title={hint}
+        className="flex w-[84px] shrink-0 items-center gap-1.5 text-caption text-fg-muted select-none"
+      >
+        <span className="shrink-0 opacity-80">{icon}</span>
+        <span className="truncate">{label}</span>
+      </div>
+      <div className="min-w-0 flex-1">{children}</div>
+    </div>
+  );
 }
 
 export function TaskDetailDrawer({
@@ -92,6 +164,14 @@ export function TaskDetailDrawer({
   const [removingDepId, setRemovingDepId] = useState<string | null>(null);
   const [loggingTime, setLoggingTime] = useState(false);
   const [unlinkingGitEventId, setUnlinkingGitEventId] = useState<string | null>(null);
+
+  // Interactive UX states
+  const [activeTab, setActiveTab] = useState<DrawerTab>("deps");
+  const [editingDescription, setEditingDescription] = useState(false);
+  const [showSubtaskForm, setShowSubtaskForm] = useState(false);
+  const [editingRoleTag, setEditingRoleTag] = useState(false);
+  const [editingEstHours, setEditingEstHours] = useState(false);
+  const [copiedKey, setCopiedKey] = useState(false);
 
   // Git event attribution modal state
   const [gitModalOpen, setGitModalOpen] = useState(false);
@@ -135,6 +215,8 @@ export function TaskDetailDrawer({
   activeTaskIdRef.current = taskId;
   const prevRefreshSignalRef = useRef(refreshSignal);
   const focusedFieldRef = useRef<string | null>(null);
+  const descTextareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const tabsAnchorRef = useRef<HTMLDivElement | null>(null);
   const onToastRef = useRef(onToast);
   useEffect(() => {
     onToastRef.current = onToast;
@@ -193,6 +275,12 @@ export function TaskDetailDrawer({
   );
 
   useEffect(() => {
+    setEditingDescription(false);
+    setShowSubtaskForm(false);
+    setEditingRoleTag(false);
+    setEditingEstHours(false);
+    setCopiedKey(false);
+
     if (taskId) {
       void loadDetail(taskId, false);
     } else {
@@ -215,6 +303,16 @@ export function TaskDetailDrawer({
       }
     }
   }, [taskId, refreshSignal, loadDetail]);
+
+  useEffect(() => {
+    if (editingDescription) {
+      const el = descTextareaRef.current;
+      if (el) {
+        el.focus();
+        el.setSelectionRange(el.value.length, el.value.length);
+      }
+    }
+  }, [editingDescription]);
 
   async function patchField(patch: Record<string, unknown>) {
     if (!detail || !canEdit) return;
@@ -258,6 +356,34 @@ export function TaskDetailDrawer({
         syncDraftFields(detail, true);
       }
     }
+  }
+
+  function handleSaveDescription() {
+    focusedFieldRef.current = null;
+    setEditingDescription(false);
+    if (detail && description !== detail.description) {
+      void patchField({ description });
+    }
+  }
+
+  function handleCancelDescription() {
+    focusedFieldRef.current = null;
+    if (detail) setDescription(detail.description);
+    setEditingDescription(false);
+  }
+
+  function handleCopyKey() {
+    if (!visibleDetail?.key) return;
+    void navigator.clipboard?.writeText(visibleDetail.key);
+    setCopiedKey(true);
+    setTimeout(() => setCopiedKey(false), 1600);
+  }
+
+  function jumpToTab(tab: DrawerTab) {
+    setActiveTab(tab);
+    requestAnimationFrame(() => {
+      tabsAnchorRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    });
   }
 
   async function handleAddSubtask(e: React.FormEvent) {
@@ -499,66 +625,214 @@ export function TaskDetailDrawer({
     (t) => t.id !== detail?.id && !detail?.predecessors.some((p) => p.taskId === t.id)
   );
 
-  // Exclude VIEWER from assignable candidates, while retaining current assignee if historically assigned
-  const assignableUsers = users.filter((u) => u.role !== "VIEWER");
-  const assigneeOptions =
-    detail?.assignee && !assignableUsers.some((u) => u.id === detail.assignee!.id)
-      ? [
-          ...assignableUsers,
-          {
-            id: detail.assignee.id,
-            name: `${detail.assignee.name}（当前）`,
-            title: detail.assignee.title,
-          },
-        ]
-      : assignableUsers;
+  const assignableUsers = useMemo(() => users.filter((u) => u.role !== "VIEWER"), [users]);
+  const assigneeOptions = useMemo(() => {
+    if (detail?.assignee && !assignableUsers.some((u) => u.id === detail.assignee!.id)) {
+      return [
+        ...assignableUsers,
+        {
+          id: detail.assignee.id,
+          name: `${detail.assignee.name}（当前）`,
+          title: detail.assignee.title,
+          avatarColor: detail.assignee.avatarColor,
+          avatarUrl: detail.assignee.avatarUrl,
+        },
+      ];
+    }
+    return assignableUsers;
+  }, [assignableUsers, detail?.assignee]);
 
-  // Keep previous detail only during close exit transition; avoid flashing stale task when switching/reopening
+  const statusSelectOptions = useMemo<PropertySelectOption[]>(
+    () =>
+      (detail?.projectStatuses ?? []).map((s) => ({
+        value: s.id,
+        label: s.name,
+        renderOption: (
+          <span className="inline-flex items-center gap-2">
+            <span
+              className="h-2 w-2 shrink-0 rounded-full"
+              style={{ backgroundColor: s.color }}
+              aria-hidden="true"
+            />
+            <span className="truncate">{s.name}</span>
+          </span>
+        ),
+      })),
+    [detail?.projectStatuses]
+  );
+
+  const prioritySelectOptions = useMemo<PropertySelectOption[]>(
+    () =>
+      PRIORITY_OPTIONS.map((p) => ({
+        value: p.value,
+        label: p.label,
+        renderOption: <PriorityBadge priority={p.value} />,
+      })),
+    []
+  );
+
+  const assigneeSelectOptions = useMemo<PropertySelectOption[]>(
+    () => [
+      {
+        value: "",
+        label: "未指派",
+        renderOption: (
+          <span className="inline-flex items-center gap-2 text-fg-muted">
+            <span className="inline-flex h-5 w-5 items-center justify-center rounded-full border border-dashed border-strong">
+              <UserIcon className="h-3 w-3" />
+            </span>
+            <span>未指派</span>
+          </span>
+        ),
+      },
+      ...assigneeOptions.map((u) => ({
+        value: u.id,
+        label: u.name,
+        description: u.title,
+        renderOption: (
+          <div className="flex min-w-0 items-center gap-2">
+            <Avatar name={u.name} color={u.avatarColor} src={u.avatarUrl} size="xs" />
+            <div className="min-w-0 flex-1">
+              <div className="truncate text-label text-fg">{u.name}</div>
+              {u.title && <div className="truncate text-micro text-fg-muted">{u.title}</div>}
+            </div>
+          </div>
+        ),
+      })),
+    ],
+    [assigneeOptions]
+  );
+
+  const moduleSelectOptions = useMemo<PropertySelectOption[]>(
+    () => [
+      {
+        value: "",
+        label: "未归属模块",
+        renderOption: <span className="text-fg-muted">未归属模块</span>,
+      },
+      ...(detail?.projectModules ?? []).map((m) => ({
+        value: m.id,
+        label: m.name,
+        renderOption: (
+          <span className="flex items-start gap-2">
+            <span
+              className="mt-1.5 h-2 w-2 shrink-0 rounded-full"
+              style={{ backgroundColor: m.color }}
+              aria-hidden="true"
+            />
+            <span className="break-words leading-snug">{m.name}</span>
+          </span>
+        ),
+      })),
+    ],
+    [detail?.projectModules]
+  );
+
   const visibleDetail = taskId ? (detail && detail.id === taskId ? detail : null) : detail;
   const showLoading = Boolean(taskId) && (loading || !visibleDetail);
+
+  const effortPercent =
+    visibleDetail && visibleDetail.estimatedHours > 0
+      ? Math.round((visibleDetail.loggedHours / visibleDetail.estimatedHours) * 100)
+      : 0;
+  const isOverBudget =
+    Boolean(visibleDetail) &&
+    (visibleDetail?.estimatedHours ?? 0) > 0 &&
+    (visibleDetail?.loggedHours ?? 0) > (visibleDetail?.estimatedHours ?? 0);
+  const isOverdue =
+    Boolean(visibleDetail) &&
+    visibleDetail?.status.category !== "DONE" &&
+    isDatePastToday(visibleDetail?.dueDate);
+
+  const depTotal = (visibleDetail?.predecessors.length ?? 0) + (visibleDetail?.successors.length ?? 0);
+  const gitTotal = visibleDetail?.gitLinks?.length ?? 0;
+  const timeLogTotal = visibleDetail?.timeLogs.length ?? 0;
+  const activityTotal = visibleDetail?.activities.length ?? 0;
 
   return (
     <>
       <Drawer
         open={Boolean(taskId)}
         onClose={onClose}
-        disableEscape={deleteConfirmOpen || gitModalOpen || disableEscape}
+        disableEscape={
+          deleteConfirmOpen ||
+          gitModalOpen ||
+          editingDescription ||
+          editingRoleTag ||
+          editingEstHours ||
+          disableEscape
+        }
         ariaLabel={visibleDetail ? `任务详情 ${visibleDetail.key}` : "任务详情"}
-        widthClass="w-full max-w-[560px]"
-        className="bg-elevated"
+        widthClass="w-full max-w-[660px]"
+        className="bg-surface"
       >
-        {/* Top Bar */}
-        <div className="flex h-12 shrink-0 items-center justify-between border-b border-hairline px-5">
-          <div className="flex items-center gap-2">
-            {visibleDetail && (
-              <Badge tone="neutral" size="xs" className="font-mono-code">
-                {visibleDetail.projectKey}
-              </Badge>
-            )}
+        {/* Minimalist Top Bar */}
+        <div className="flex h-12 shrink-0 items-center justify-between gap-2 border-b border-hairline px-5 sm:px-6">
+          <div className="flex min-w-0 items-center gap-1.5">
             {visibleDetail?.parent && (
               <>
                 <button
                   type="button"
                   onClick={() => onSelectTask(visibleDetail.parent!.id)}
-                  className="font-mono-code text-caption text-accent hover:underline"
+                  title={`返回父任务：${visibleDetail.parent.title}`}
+                  className="shrink-0 font-mono-code text-caption text-accent transition-colors hover:underline"
                 >
                   {visibleDetail.parent.key}
                 </button>
-                <span className="text-caption text-strong">/</span>
+                <span className="text-caption text-fg-muted/50">/</span>
               </>
             )}
-            <Text as="span" variant="mono" className="font-semibold">
-              {visibleDetail?.key ?? "..."}
-            </Text>
+            <button
+              type="button"
+              onClick={handleCopyKey}
+              title="点击复制任务编号"
+              className="group inline-flex shrink-0 items-center gap-1.5 rounded-control px-1.5 py-0.5 font-mono-code text-label font-semibold text-fg transition-colors hover:bg-hover"
+            >
+              <span>{visibleDetail?.key ?? "..."}</span>
+              {visibleDetail &&
+                (copiedKey ? (
+                  <Check className="h-3 w-3 text-success" />
+                ) : (
+                  <Copy className="h-3 w-3 text-fg-muted opacity-0 transition-opacity group-hover:opacity-100" />
+                ))}
+            </button>
             {visibleDetail?.isBlocked && <BlockerBadge reason={visibleDetail.blockReason} />}
+            {isOverdue && (
+              <Badge tone="warning" size="xs">
+                已逾期
+              </Badge>
+            )}
           </div>
 
-          <div className="flex items-center gap-1">
+          <div className="flex shrink-0 items-center gap-1">
             {visibleDetail && !showLoading && !canEdit && (
               <Badge tone="neutral" size="xs" className="mr-1 gap-1">
                 <Lock className="h-3 w-3" />
                 {currentUser.role === "VIEWER" ? "只读权限" : "仅负责人或管理员可编辑"}
               </Badge>
+            )}
+            {canEdit && visibleDetail && !showLoading && (
+              <Button
+                variant={visibleDetail.isBlocked ? "danger" : "ghost"}
+                size="xs"
+                title={
+                  visibleDetail.isBlocked
+                    ? "解除独立阻塞标记"
+                    : "标记为独立阻塞（不改变工作流阶段）"
+                }
+                onClick={() =>
+                  void patchField({
+                    isBlocked: !visibleDetail.isBlocked,
+                    blockReason: !visibleDetail.isBlocked
+                      ? blockReason || "等待依赖或外部协同"
+                      : "",
+                  })
+                }
+                className={cn(!visibleDetail.isBlocked && "text-fg-muted hover:text-danger")}
+              >
+                <AlertOctagon className="h-3.5 w-3.5" />
+                <span>{visibleDetail.isBlocked ? "解除阻塞" : "标记阻塞"}</span>
+              </Button>
             )}
             {canEdit && visibleDetail && !showLoading && (
               <IconButton
@@ -576,246 +850,494 @@ export function TaskDetailDrawer({
           </div>
         </div>
 
-        {/* Body */}
-        <div className="flex-1 space-y-5 overflow-y-auto px-5 py-5">
+        {/* Single-Column Document Flow */}
+        <div className="flex-1 overflow-y-auto px-5 py-6 sm:px-7">
           {showLoading || !detail || !visibleDetail ? (
-            <div className="flex items-center justify-center gap-2 py-12 text-caption text-fg-muted">
+            <div className="flex items-center justify-center gap-2 py-16 text-caption text-fg-muted">
               <Spinner size="sm" />
               <span>加载任务详情...</span>
             </div>
           ) : (
-            <>
-              {/* Title & Description */}
-              <div className="space-y-2.5">
-                <input
+            <div className="space-y-5">
+              {/* Conditional Blocker Banner — hidden completely when not blocked */}
+              <Collapse open={detail.isBlocked}>
+                <div className="relative overflow-hidden rounded-card border border-danger-border bg-danger-soft p-3.5 pl-4.5">
+                  <span className="absolute inset-y-0 left-0 w-[3px] bg-danger-solid" />
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="flex items-center gap-2 text-label font-semibold text-danger">
+                      <AlertOctagon className="h-4 w-4 shrink-0" />
+                      当前任务已标记阻塞（不改变工作流阶段）
+                    </span>
+                    {canEdit && (
+                      <Button
+                        variant="danger"
+                        size="xs"
+                        onClick={() => void patchField({ isBlocked: false, blockReason: "" })}
+                      >
+                        解除阻塞
+                      </Button>
+                    )}
+                  </div>
+                  <div className="mt-2.5">
+                    {canEdit ? (
+                      <Input
+                        size="sm"
+                        aria-label="阻塞原因"
+                        value={blockReason}
+                        onFocus={() => {
+                          focusedFieldRef.current = "blockReason";
+                        }}
+                        onChange={(e) => setBlockReason(e.target.value)}
+                        onBlur={() => {
+                          focusedFieldRef.current = null;
+                          if (blockReason !== detail.blockReason) {
+                            void patchField({ isBlocked: true, blockReason });
+                          }
+                        }}
+                        placeholder="填写具体卡点或等待外部协同的原因..."
+                        className="bg-surface/95"
+                      />
+                    ) : (
+                      <p className="text-label text-fg-secondary">
+                        {detail.blockReason || "未填写具体阻塞原因"}
+                      </p>
+                    )}
+                  </div>
+                </div>
+              </Collapse>
+
+              {/* Parent Task Link (for subtasks) */}
+              {detail.parent && (
+                <button
+                  type="button"
+                  onClick={() => onSelectTask(detail.parent!.id)}
+                  className="inline-flex max-w-full items-center gap-1.5 rounded-control bg-subtle/80 px-2.5 py-1 text-caption text-fg-secondary transition-colors hover:bg-hover hover:text-fg"
+                >
+                  <CornerDownRight className="h-3 w-3 shrink-0 text-fg-muted" />
+                  <span className="shrink-0 font-mono-code font-medium text-accent">
+                    {detail.parent.key}
+                  </span>
+                  <span className="truncate">{detail.parent.title}</span>
+                </button>
+              )}
+
+              {/* Full Multi-Line Auto-Growing Title */}
+              <div>
+                <AutoGrowTextarea
                   disabled={!canEdit}
                   aria-label="任务标题"
+                  minRows={1}
                   value={title}
                   onFocus={() => {
                     focusedFieldRef.current = "title";
                   }}
                   onChange={(e) => setTitle(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" && !e.shiftKey) {
+                      e.preventDefault();
+                      e.currentTarget.blur();
+                    } else if (e.key === "Escape") {
+                      e.stopPropagation();
+                      setTitle(detail.title);
+                      focusedFieldRef.current = null;
+                      e.currentTarget.blur();
+                    }
+                  }}
                   onBlur={() => {
                     focusedFieldRef.current = null;
-                    if (title.trim() && title.trim() !== detail.title) {
-                      void patchField({ title: title.trim() });
+                    const cleaned = title.replace(/\s+/g, " ").trim();
+                    if (cleaned && cleaned !== detail.title) {
+                      setTitle(cleaned);
+                      void patchField({ title: cleaned });
                     } else {
                       setTitle(detail.title);
                     }
                   }}
-                  className="w-full rounded-control bg-transparent text-page-title font-semibold text-fg outline-none transition-shadow duration-[var(--duration-fast)] focus:ring-2 focus:ring-accent-soft disabled:opacity-70"
-                />
-                <Textarea
-                  disabled={!canEdit}
-                  aria-label="任务描述"
-                  rows={3}
-                  value={description}
-                  onFocus={() => {
-                    focusedFieldRef.current = "description";
-                  }}
-                  onChange={(e) => setDescription(e.target.value)}
-                  onBlur={() => {
-                    focusedFieldRef.current = null;
-                    if (description !== detail.description) void patchField({ description });
-                  }}
-                  placeholder="补充任务需求背景、接口约定或验收标准..."
-                  className="resize-none text-body leading-relaxed text-fg-secondary"
+                  placeholder="输入任务标题..."
+                  className={cn(
+                    "-mx-2 w-[calc(100%+1rem)] rounded-control bg-transparent px-2 py-1 text-[1.375rem] leading-[1.35] font-semibold tracking-[-0.02em] text-fg outline-none transition-colors duration-[var(--duration-fast)]",
+                    canEdit
+                      ? "hover:bg-subtle/70 focus:bg-surface focus:ring-2 focus:ring-accent-soft"
+                      : "cursor-default"
+                  )}
                 />
               </div>
 
-              {/* Blocker Callout Control */}
-              <div
-                className={cn(
-                  "relative overflow-hidden rounded-card p-4 transition-colors duration-[var(--duration-fast)]",
-                  detail.isBlocked
-                    ? "bg-danger-soft pl-5"
-                    : "bg-subtle"
-                )}
-              >
-                {detail.isBlocked && (
-                  <span className="absolute inset-y-0 left-0 w-[3px] bg-danger-solid" />
-                )}
-                <div className="flex items-center justify-between gap-2">
-                  <span className="flex items-center gap-2 text-label font-medium text-fg">
-                    <AlertOctagon
-                      className={cn("h-4 w-4", detail.isBlocked ? "text-danger" : "text-fg-muted")}
-                    />
-                    独立阻塞标记（不改变当前阶段）
-                  </span>
-                  <Button
-                    variant={detail.isBlocked ? "danger" : "secondary"}
-                    size="xs"
-                    disabled={!canEdit}
-                    onClick={() =>
-                      void patchField({
-                        isBlocked: !detail.isBlocked,
-                        blockReason: !detail.isBlocked ? blockReason || "等待依赖或外部协同" : "",
-                      })
-                    }
-                  >
-                    {detail.isBlocked ? "解除阻塞" : "标记阻塞"}
-                  </Button>
-                </div>
-                <Collapse open={detail.isBlocked}>
-                  <div className="mt-3 flex gap-2">
-                    <Input
-                      size="sm"
+              {/* Notion / Apple-Style Borderless Properties Grid */}
+              <div className="space-y-1">
+                {/* Row 1: Status & Priority */}
+                <div className="grid grid-cols-1 gap-x-5 gap-y-1 sm:grid-cols-2">
+                  <PropertyRow icon={<CircleDot className="h-3.5 w-3.5" />} label="状态">
+                    <PropertySelect
+                      ariaLabel="工作流状态"
                       disabled={!canEdit}
-                      aria-label="阻塞原因"
-                      value={blockReason}
-                      onFocus={() => {
-                        focusedFieldRef.current = "blockReason";
-                      }}
-                      onChange={(e) => setBlockReason(e.target.value)}
-                      onBlur={() => {
-                        focusedFieldRef.current = null;
-                        if (blockReason !== detail.blockReason) {
-                          void patchField({ isBlocked: true, blockReason });
-                        }
-                      }}
-                      placeholder="填写具体卡点原因..."
+                      value={detail.statusId}
+                      options={statusSelectOptions}
+                      minPopoverWidth={180}
+                      onChange={(nextId) => void patchField({ statusId: nextId })}
+                      renderValue={() => (
+                        <StatusPill name={detail.status.name} color={detail.status.color} />
+                      )}
                     />
-                  </div>
-                </Collapse>
-              </div>
+                  </PropertyRow>
 
-              {/* Property Grid */}
-              <div className="grid grid-cols-2 gap-3.5 rounded-card bg-subtle p-5">
-                <Field label="工作流状态">
-                  <Select
-                    size="sm"
-                    disabled={!canEdit}
-                    value={detail.statusId}
-                    onChange={(e) => void patchField({ statusId: e.target.value })}
+                  <PropertyRow icon={<Flag className="h-3.5 w-3.5" />} label="优先级">
+                    <PropertySelect
+                      ariaLabel="优先级"
+                      disabled={!canEdit}
+                      value={detail.priority}
+                      options={prioritySelectOptions}
+                      minPopoverWidth={150}
+                      onChange={(nextPriority) => void patchField({ priority: nextPriority })}
+                      renderValue={() => <PriorityBadge priority={detail.priority} />}
+                    />
+                  </PropertyRow>
+                </div>
+
+                {/* Row 2: Assignee & Role Tag */}
+                <div className="grid grid-cols-1 gap-x-5 gap-y-1 sm:grid-cols-2">
+                  <PropertyRow
+                    icon={<UserIcon className="h-3.5 w-3.5" />}
+                    label="负责人"
+                    hint={!isAdmin ? "仅管理员可改派" : undefined}
                   >
-                    {detail.projectStatuses.map((s) => (
-                      <option key={s.id} value={s.id}>
-                        {s.name}
-                      </option>
-                    ))}
-                  </Select>
-                </Field>
+                    <PropertySelect
+                      ariaLabel="负责人"
+                      disabled={!canReassign}
+                      value={detail.assigneeId ?? ""}
+                      options={assigneeSelectOptions}
+                      minPopoverWidth={240}
+                      onChange={(nextId) => void patchField({ assigneeId: nextId || null })}
+                      renderValue={() =>
+                        detail.assignee ? (
+                          <div
+                            title={
+                              detail.assignee.title
+                                ? `${detail.assignee.name} · ${detail.assignee.title}`
+                                : detail.assignee.name
+                            }
+                            className="flex min-w-0 items-center gap-2"
+                          >
+                            <Avatar
+                              name={detail.assignee.name}
+                              color={detail.assignee.avatarColor}
+                              src={detail.assignee.avatarUrl}
+                              size="xs"
+                            />
+                            <span className="truncate text-label font-medium text-fg">
+                              {detail.assignee.name}
+                            </span>
+                          </div>
+                        ) : (
+                          <span className="text-label text-fg-muted">未指派</span>
+                        )
+                      }
+                    />
+                  </PropertyRow>
 
-                <Field label={isAdmin ? "负责人" : "负责人（仅管理员可改派）"}>
-                  <Select
-                    size="sm"
-                    disabled={!canReassign}
-                    value={detail.assigneeId ?? ""}
-                    onChange={(e) => void patchField({ assigneeId: e.target.value || null })}
-                  >
-                    <option value="">未指派</option>
-                    {assigneeOptions.map((u) => (
-                      <option key={u.id} value={u.id}>
-                        {u.name}（{u.title}）
-                      </option>
-                    ))}
-                  </Select>
-                </Field>
+                  <PropertyRow icon={<Tag className="h-3.5 w-3.5" />} label="角色标签">
+                    {editingRoleTag && canEdit ? (
+                      <Input
+                        size="xs"
+                        autoFocus
+                        aria-label="角色标签"
+                        value={roleTagInput}
+                        onFocus={() => {
+                          focusedFieldRef.current = "roleTag";
+                        }}
+                        onChange={(e) => setRoleTagInput(e.target.value)}
+                        placeholder="后端 / 前端 / 联调 / 测试"
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter") {
+                            e.preventDefault();
+                            e.currentTarget.blur();
+                          } else if (e.key === "Escape") {
+                            e.stopPropagation();
+                            setRoleTagInput(detail.roleTag ?? "");
+                            focusedFieldRef.current = null;
+                            setEditingRoleTag(false);
+                          }
+                        }}
+                        onBlur={() => {
+                          focusedFieldRef.current = null;
+                          setEditingRoleTag(false);
+                          const nextVal = roleTagInput.trim() || null;
+                          if (nextVal !== detail.roleTag) {
+                            void patchField({ roleTag: nextVal });
+                          }
+                        }}
+                        className="h-7 bg-surface"
+                      />
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={!canEdit}
+                        onClick={() => {
+                          if (canEdit) setEditingRoleTag(true);
+                        }}
+                        className={cn(
+                          "flex w-full items-center rounded-control px-2 py-1 text-left transition-colors",
+                          canEdit ? "cursor-pointer hover:bg-hover/80" : "cursor-default"
+                        )}
+                      >
+                        {detail.roleTag ? (
+                          <RoleTagBadge tag={detail.roleTag} />
+                        ) : (
+                          <span className="text-label text-fg-muted">
+                            {canEdit ? "添加标签..." : "未设置"}
+                          </span>
+                        )}
+                      </button>
+                    )}
+                  </PropertyRow>
+                </div>
 
-                <Field label="优先级">
-                  <Select
-                    size="sm"
-                    disabled={!canEdit}
-                    value={detail.priority}
-                    onChange={(e) => void patchField({ priority: e.target.value })}
-                  >
-                    <option value="URGENT">紧急</option>
-                    <option value="HIGH">高</option>
-                    <option value="MEDIUM">中</option>
-                    <option value="LOW">低</option>
-                  </Select>
-                </Field>
-
-                <Field label={`所属模块${detail.parentId ? "（跟随父任务）" : ""}`}>
-                  <Select
-                    size="sm"
+                {/* Row 3: Module (Full width — never truncates long module names) */}
+                <PropertyRow
+                  icon={<Layers className="h-3.5 w-3.5" />}
+                  label="所属模块"
+                  hint={detail.parentId ? "跟随父任务" : undefined}
+                >
+                  <PropertySelect
+                    ariaLabel="所属模块"
                     disabled={!canEdit || Boolean(detail.parentId)}
                     value={detail.moduleId ?? ""}
-                    onChange={(e) => void patchField({ moduleId: e.target.value || null })}
-                  >
-                    <option value="">未归属模块</option>
-                    {detail.projectModules.map((m) => (
-                      <option key={m.id} value={m.id}>
-                        {m.name}
-                      </option>
-                    ))}
-                  </Select>
-                </Field>
-
-                <Field label="开始日期">
-                  <Input
-                    size="sm"
-                    disabled={!canEdit}
-                    type="date"
-                    value={detail.startDate ?? ""}
-                    onChange={(e) => void patchField({ startDate: e.target.value || null })}
-                    className="font-mono-code"
+                    options={moduleSelectOptions}
+                    minPopoverWidth={280}
+                    onChange={(nextModId) => void patchField({ moduleId: nextModId || null })}
+                    renderValue={() =>
+                      detail.module ? (
+                        <div className="flex items-center gap-2">
+                          <span
+                            className="h-2 w-2 shrink-0 rounded-full"
+                            style={{ backgroundColor: detail.module.color }}
+                            aria-hidden="true"
+                          />
+                          <span className="break-words text-label text-fg">
+                            {detail.module.name}
+                          </span>
+                          {detail.parentId && (
+                            <span className="shrink-0 text-micro text-fg-muted">（跟随父任务）</span>
+                          )}
+                        </div>
+                      ) : (
+                        <span className="text-label text-fg-muted">未归属模块</span>
+                      )
+                    }
                   />
-                </Field>
+                </PropertyRow>
 
-                <Field label="截止日期（改晚自动顺延）">
-                  <Input
-                    size="sm"
-                    disabled={!canEdit}
-                    type="date"
-                    value={detail.dueDate ?? ""}
-                    onChange={(e) => void patchField({ dueDate: e.target.value || null })}
-                    className="font-mono-code"
-                  />
-                </Field>
+                {/* Row 4: Compact Inline Schedule Range */}
+                <PropertyRow icon={<Calendar className="h-3.5 w-3.5" />} label="排期计划">
+                  <div className="flex flex-wrap items-center gap-1.5 px-1">
+                    <input
+                      aria-label="开始日期"
+                      disabled={!canEdit}
+                      type="date"
+                      value={detail.startDate ?? ""}
+                      onChange={(e) => void patchField({ startDate: e.target.value || null })}
+                      className={cn(
+                        "h-7 rounded-control border border-transparent bg-transparent px-1.5 font-mono-code text-caption text-fg outline-none transition-colors",
+                        canEdit
+                          ? "cursor-pointer hover:bg-hover/80 focus:border-accent focus:bg-surface focus:ring-2 focus:ring-accent-soft"
+                          : "cursor-default opacity-80"
+                      )}
+                    />
+                    <ArrowRight className="h-3 w-3 shrink-0 text-fg-muted/70" />
+                    <input
+                      aria-label="截止日期（改晚自动顺延）"
+                      disabled={!canEdit}
+                      type="date"
+                      value={detail.dueDate ?? ""}
+                      onChange={(e) => void patchField({ dueDate: e.target.value || null })}
+                      className={cn(
+                        "h-7 rounded-control border border-transparent bg-transparent px-1.5 font-mono-code text-caption outline-none transition-colors",
+                        isOverdue ? "font-medium text-warning" : "text-fg",
+                        canEdit
+                          ? "cursor-pointer hover:bg-hover/80 focus:border-accent focus:bg-surface focus:ring-2 focus:ring-accent-soft"
+                          : "cursor-default opacity-80"
+                      )}
+                    />
+                    <span className="ml-auto hidden text-micro text-fg-muted/75 sm:inline">
+                      截止改晚自动顺延下游
+                    </span>
+                  </div>
+                </PropertyRow>
 
-                <Field label="预估工时 (h)" required>
-                  <Input
-                    size="sm"
-                    disabled={!canEdit}
-                    required
-                    type="number"
-                    min="0.5"
-                    max="10000"
-                    step="0.5"
-                    value={estHoursInput}
-                    onFocus={() => {
-                      focusedFieldRef.current = "estimatedHours";
-                    }}
-                    onChange={(e) => setEstHoursInput(e.target.value)}
-                    onBlur={() => {
-                      focusedFieldRef.current = null;
-                      const nextVal = Number(estHoursInput);
-                      if (!estHoursInput.trim() || !Number.isFinite(nextVal) || nextVal <= 0) {
-                        onToast({ title: "预估工时不能为空且必须大于 0", variant: "error" });
-                        setEstHoursInput(String(detail.estimatedHours));
-                        return;
-                      }
-                      if (nextVal !== detail.estimatedHours) {
-                        void patchField({ estimatedHours: nextVal });
-                      }
-                    }}
-                    className="font-mono-code"
-                  />
-                </Field>
+                {/* Row 5: Compact Inline Effort Progress */}
+                <PropertyRow icon={<Clock className="h-3.5 w-3.5" />} label="工时进度">
+                  <div className="flex flex-wrap items-center gap-2.5 px-2 py-0.5">
+                    <div className="inline-flex items-baseline gap-1 font-mono-code text-caption">
+                      <span className="font-semibold text-fg">{detail.loggedHours}h</span>
+                      <span className="text-fg-muted">/</span>
+                      {editingEstHours && canEdit ? (
+                        <input
+                          autoFocus
+                          aria-label="预估工时 (h)"
+                          type="number"
+                          min="0.5"
+                          max="10000"
+                          step="0.5"
+                          value={estHoursInput}
+                          onFocus={() => {
+                            focusedFieldRef.current = "estimatedHours";
+                          }}
+                          onChange={(e) => setEstHoursInput(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter") {
+                              e.preventDefault();
+                              e.currentTarget.blur();
+                            } else if (e.key === "Escape") {
+                              e.stopPropagation();
+                              setEstHoursInput(String(detail.estimatedHours));
+                              focusedFieldRef.current = null;
+                              setEditingEstHours(false);
+                            }
+                          }}
+                          onBlur={() => {
+                            focusedFieldRef.current = null;
+                            setEditingEstHours(false);
+                            const nextVal = Number(estHoursInput);
+                            if (
+                              !estHoursInput.trim() ||
+                              !Number.isFinite(nextVal) ||
+                              nextVal <= 0
+                            ) {
+                              onToast({
+                                title: "预估工时不能为空且必须大于 0",
+                                variant: "error",
+                              });
+                              setEstHoursInput(String(detail.estimatedHours));
+                              return;
+                            }
+                            if (nextVal !== detail.estimatedHours) {
+                              void patchField({ estimatedHours: nextVal });
+                            }
+                          }}
+                          className="w-14 rounded border border-accent bg-surface px-1 py-0.5 font-mono-code text-caption text-fg outline-none"
+                        />
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={!canEdit}
+                          title={canEdit ? "点击修改预估工时" : undefined}
+                          onClick={() => {
+                            if (canEdit) setEditingEstHours(true);
+                          }}
+                          className={cn(
+                            "rounded px-1 py-0.5 text-fg-secondary transition-colors",
+                            canEdit && "cursor-pointer hover:bg-hover hover:text-fg"
+                          )}
+                        >
+                          预估 {detail.estimatedHours}h
+                        </button>
+                      )}
+                    </div>
 
-                <Field label="角色标签">
-                  <Input
-                    size="sm"
-                    disabled={!canEdit}
-                    value={roleTagInput}
-                    onFocus={() => {
-                      focusedFieldRef.current = "roleTag";
-                    }}
-                    onChange={(e) => setRoleTagInput(e.target.value)}
-                    placeholder="后端 / 前端 / 联调 / 测试"
-                    onBlur={() => {
-                      focusedFieldRef.current = null;
-                      const nextVal = roleTagInput.trim() || null;
-                      if (nextVal !== detail.roleTag) {
-                        void patchField({ roleTag: nextVal });
-                      }
-                    }}
-                  />
-                </Field>
+                    <div className="flex items-center gap-2">
+                      <ProgressBar
+                        percent={effortPercent}
+                        height="h-1.5"
+                        color={isOverBudget ? "var(--status-danger-solid)" : undefined}
+                        ariaLabel="工时消耗进度"
+                        className="w-24 sm:w-28"
+                      />
+                      <span
+                        className={cn(
+                          "font-mono-code text-micro",
+                          isOverBudget ? "font-semibold text-danger" : "text-fg-muted"
+                        )}
+                      >
+                        {effortPercent}%
+                      </span>
+                    </div>
+
+                    {canEdit && (
+                      <button
+                        type="button"
+                        onClick={() => jumpToTab("time")}
+                        className="ml-auto text-caption font-medium text-accent transition-opacity hover:underline"
+                      >
+                        + 补录
+                      </button>
+                    )}
+                  </div>
+                </PropertyRow>
               </div>
 
-              {/* Subtasks */}
+              <Divider />
+
+              {/* Clean Document-Style Description (Pure Reading Surface; Edit via Button Only) */}
+              <section className="space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="text-caption font-semibold text-fg-muted">任务描述</span>
+                  {canEdit && !editingDescription && (
+                    <button
+                      type="button"
+                      onClick={() => setEditingDescription(true)}
+                      className="inline-flex items-center gap-1 rounded-control px-2 py-0.5 text-caption text-fg-muted transition-colors hover:bg-hover hover:text-fg"
+                    >
+                      <Pencil className="h-3 w-3" />
+                      <span>{detail.description.trim() ? "编辑" : "添加描述"}</span>
+                    </button>
+                  )}
+                </div>
+
+                {editingDescription ? (
+                  <div className="overflow-hidden rounded-card border border-accent bg-surface ring-[3px] ring-accent-soft">
+                    <AutoGrowTextarea
+                      ref={descTextareaRef}
+                      aria-label="任务描述"
+                      minRows={5}
+                      value={description}
+                      onFocus={() => {
+                        focusedFieldRef.current = "description";
+                      }}
+                      onChange={(e) => setDescription(e.target.value)}
+                      onKeyDown={(e) => {
+                        if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
+                          e.preventDefault();
+                          handleSaveDescription();
+                        } else if (e.key === "Escape") {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          handleCancelDescription();
+                        }
+                      }}
+                      placeholder="补充任务需求背景、接口约定、分点清单或验收标准（支持基础 Markdown）..."
+                      className="min-h-[140px] w-full bg-transparent px-3.5 py-3 text-body leading-[1.7] text-fg outline-none placeholder:text-fg-muted"
+                    />
+                    <div className="flex items-center justify-between gap-2 border-t border-hairline bg-subtle/60 px-3 py-2">
+                      <span className="text-micro text-fg-muted">
+                        支持标题、列表、代码块与链接 · Ctrl+Enter 保存
+                      </span>
+                      <div className="flex items-center gap-1.5">
+                        <Button
+                          variant="ghost"
+                          size="xs"
+                          onMouseDown={(e) => e.preventDefault()}
+                          onClick={handleCancelDescription}
+                        >
+                          取消
+                        </Button>
+                        <Button variant="primary" size="xs" onClick={handleSaveDescription}>
+                          保存描述
+                        </Button>
+                      </div>
+                    </div>
+                  </div>
+                ) : detail.description.trim() ? (
+                  <div className="py-0.5">
+                    <TaskDescriptionRenderer content={detail.description} />
+                  </div>
+                ) : (
+                  <p className="py-1 text-body text-fg-muted">暂无任务描述</p>
+                )}
+              </section>
+
+              <Divider />
+
+              {/* Subtasks Section (Parent Tasks Only) */}
               {!detail.parentId &&
                 (() => {
                   const subTotal = detail.subtasks.length;
@@ -824,36 +1346,82 @@ export function TaskDetailDrawer({
                   ).length;
                   const subPercent = subTotal === 0 ? 0 : Math.round((subDone / subTotal) * 100);
                   return (
-                    <div className="space-y-2.5">
-                      <div className="flex items-center justify-between">
-                        <span className="flex items-center gap-1.5 text-label font-semibold text-fg">
-                          <GitBranch className="h-3.5 w-3.5 text-fg-muted" />
-                          子任务分工 {subTotal > 0 ? `(${subDone}/${subTotal})` : "(0)"}
-                        </span>
-                        {subTotal > 0 && (
-                          <Text as="span" variant="mono" tone="muted">
-                            {subPercent}%
-                          </Text>
+                    <section className="space-y-3">
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2">
+                          <span className="flex items-center gap-1.5 text-label font-semibold text-fg">
+                            <GitBranch className="h-3.5 w-3.5 text-fg-muted" />
+                            子任务分工
+                          </span>
+                          <span className="font-mono-code text-caption text-fg-muted">
+                            {subTotal > 0 ? `${subDone}/${subTotal}` : "0"}
+                          </span>
+                          {subTotal > 0 && (
+                            <span className="font-mono-code text-micro text-fg-muted">
+                              ({subPercent}%)
+                            </span>
+                          )}
+                        </div>
+                        {canEdit && (
+                          <Button
+                            variant="ghost"
+                            size="xs"
+                            onClick={() => setShowSubtaskForm((v) => !v)}
+                            className="text-fg-secondary hover:text-fg"
+                          >
+                            {showSubtaskForm ? (
+                              <>
+                                <X className="h-3 w-3" />
+                                <span>收起</span>
+                              </>
+                            ) : (
+                              <>
+                                <Plus className="h-3 w-3" />
+                                <span>添加子任务</span>
+                              </>
+                            )}
+                          </Button>
                         )}
                       </div>
+
                       {subTotal > 0 && <ProgressBar percent={subPercent} height="h-1" />}
 
-                      {detail.subtasks.length > 0 && (
-                        <Card elevation="flat" className="divide-y divide-hairline overflow-hidden bg-sidebar">
+                      {subTotal > 0 ? (
+                        <Card
+                          elevation="flat"
+                          className="divide-y divide-hairline overflow-hidden bg-surface"
+                        >
                           {detail.subtasks.map((sub) => (
                             <div
                               key={sub.id}
                               onClick={() => onSelectTask(sub.id)}
-                              className="flex cursor-pointer items-center justify-between gap-2 px-3 py-2 transition-colors duration-[var(--duration-fast)] hover:bg-hover"
+                              className="group flex cursor-pointer items-center justify-between gap-3 px-3.5 py-2.5 transition-colors duration-[var(--duration-fast)] hover:bg-hover/70"
                             >
                               <div className="flex min-w-0 items-center gap-2">
-                                <Text as="span" variant="mono" tone="muted">
+                                <span
+                                  className="h-2 w-2 shrink-0 rounded-full"
+                                  style={{ backgroundColor: sub.status.color }}
+                                  title={sub.status.name}
+                                />
+                                <Text as="span" variant="mono" tone="muted" className="shrink-0">
                                   {sub.key}
                                 </Text>
                                 <RoleTagBadge tag={sub.roleTag} />
-                                <Text as="span" variant="caption" className="truncate">
+                                <span
+                                  title={sub.title}
+                                  className={cn(
+                                    "truncate text-label text-fg transition-colors group-hover:text-accent",
+                                    sub.status.category === "DONE" && "text-fg-muted line-through"
+                                  )}
+                                >
                                   {sub.title}
-                                </Text>
+                                </span>
+                                {sub.isBlocked && (
+                                  <AlertOctagon
+                                    className="h-3.5 w-3.5 shrink-0 text-danger"
+                                    aria-label="已阻塞"
+                                  />
+                                )}
                               </div>
                               <div className="flex shrink-0 items-center gap-2">
                                 <Text as="span" variant="mono" tone="muted">
@@ -872,383 +1440,537 @@ export function TaskDetailDrawer({
                             </div>
                           ))}
                         </Card>
+                      ) : (
+                        !showSubtaskForm && (
+                          <div className="flex items-center justify-between rounded-control bg-subtle/45 px-3.5 py-2 text-caption text-fg-muted">
+                            <span>暂无子任务拆解</span>
+                            {canEdit && (
+                              <button
+                                type="button"
+                                onClick={() => setShowSubtaskForm(true)}
+                                className="inline-flex items-center gap-1 font-medium text-accent hover:underline"
+                              >
+                                <Plus className="h-3 w-3" />
+                                <span>拆分子任务</span>
+                              </button>
+                            )}
+                          </div>
+                        )
                       )}
 
                       {canEdit && (
-                        <form onSubmit={handleAddSubtask} className="flex flex-wrap gap-1.5">
-                          <Input
-                            size="sm"
-                            aria-label="子任务角色标签"
-                            value={newSubRole}
-                            onChange={(e) => setNewSubRole(e.target.value)}
-                            className="w-14"
-                            placeholder="角色"
-                          />
-                          <Input
-                            size="sm"
-                            aria-label="子任务标题"
-                            required
-                            value={newSubTitle}
-                            onChange={(e) => setNewSubTitle(e.target.value)}
-                            placeholder="快速添加子任务..."
-                            className="min-w-[140px] flex-1"
-                          />
-                          <Input
-                            size="sm"
-                            aria-label="子任务预估工时"
-                            required
-                            type="number"
-                            min="0.5"
-                            max="10000"
-                            step="0.5"
-                            value={newSubHours}
-                            onChange={(e) => setNewSubHours(e.target.value)}
-                            title="预估工时 (h)"
-                            placeholder="工时h"
-                            className="w-16 font-mono-code"
-                          />
-                          <Select
-                            size="sm"
-                            aria-label="子任务负责人"
-                            disabled={!isAdmin}
-                            value={isAdmin ? newSubAssignee : currentUser.id}
-                            onChange={(e) => setNewSubAssignee(e.target.value)}
-                            className="w-20 px-1.5"
+                        <Collapse open={showSubtaskForm}>
+                          <form
+                            onSubmit={handleAddSubtask}
+                            className="space-y-2.5 rounded-card border border-hairline bg-subtle/55 p-3.5"
                           >
-                            {isAdmin && <option value="">负责人</option>}
-                            {assignableUsers.map((u) => (
-                              <option key={u.id} value={u.id}>
-                                {u.name}
-                              </option>
-                            ))}
-                          </Select>
-                          <Button
-                            type="submit"
-                            variant="primary"
-                            size="sm"
-                            loading={addingSubtask}
-                            title="添加子任务"
-                            aria-label="添加子任务"
-                            className="px-2.5"
-                          >
-                            {!addingSubtask && <Plus className="h-3.5 w-3.5" />}
-                          </Button>
-                        </form>
+                            <Input
+                              size="sm"
+                              aria-label="子任务标题"
+                              required
+                              value={newSubTitle}
+                              onChange={(e) => setNewSubTitle(e.target.value)}
+                              placeholder="输入子任务标题，例如：完成读卡器串口驱动封装..."
+                              className="bg-surface"
+                            />
+                            <div className="flex flex-wrap items-center gap-2">
+                              <Input
+                                size="sm"
+                                aria-label="子任务角色标签"
+                                value={newSubRole}
+                                onChange={(e) => setNewSubRole(e.target.value)}
+                                className="w-24 bg-surface"
+                                placeholder="角色标签"
+                              />
+                              <div className="relative w-24">
+                                <Input
+                                  size="sm"
+                                  aria-label="子任务预估工时"
+                                  required
+                                  type="number"
+                                  min="0.5"
+                                  max="10000"
+                                  step="0.5"
+                                  value={newSubHours}
+                                  onChange={(e) => setNewSubHours(e.target.value)}
+                                  title="预估工时 (h)"
+                                  placeholder="工时"
+                                  className="bg-surface pr-6 font-mono-code"
+                                />
+                                <span className="pointer-events-none absolute top-1/2 right-2.5 -translate-y-1/2 font-mono-code text-micro text-fg-muted">
+                                  h
+                                </span>
+                              </div>
+                              <Select
+                                size="sm"
+                                aria-label="子任务负责人"
+                                disabled={!isAdmin}
+                                value={isAdmin ? newSubAssignee : currentUser.id}
+                                onChange={(e) => setNewSubAssignee(e.target.value)}
+                                className="min-w-[130px] flex-1 bg-surface"
+                              >
+                                {isAdmin && <option value="">负责人（可选）</option>}
+                                {assignableUsers.map((u) => (
+                                  <option key={u.id} value={u.id}>
+                                    {u.name}
+                                  </option>
+                                ))}
+                              </Select>
+                              <div className="ml-auto flex items-center gap-1.5">
+                                <Button
+                                  type="button"
+                                  variant="ghost"
+                                  size="sm"
+                                  onClick={() => setShowSubtaskForm(false)}
+                                >
+                                  取消
+                                </Button>
+                                <Button
+                                  type="submit"
+                                  variant="primary"
+                                  size="sm"
+                                  loading={addingSubtask}
+                                >
+                                  <Plus className="h-3.5 w-3.5" />
+                                  <span>创建</span>
+                                </Button>
+                              </div>
+                            </div>
+                          </form>
+                        </Collapse>
                       )}
-                    </div>
+                    </section>
                   );
                 })()}
 
-              {/* Dependencies (DAG) */}
-              <div className="space-y-2.5">
-                <div className="flex items-center gap-1.5 text-label font-semibold text-fg">
-                  <Link2 className="h-3.5 w-3.5 text-fg-muted" />
-                  前后置依赖 (Finish-to-Start)
-                </div>
+              {/* Bottom Lightweight Tabs: Dependencies / Git / Time Logs / Audit */}
+              <section ref={tabsAnchorRef} className="space-y-3.5 pt-1">
+                <Tabs<DrawerTab>
+                  value={activeTab}
+                  onChange={setActiveTab}
+                  ariaLabel="任务关联与记录"
+                  className="w-full"
+                  options={[
+                    {
+                      value: "deps",
+                      label: "前后置依赖",
+                      count: depTotal,
+                      icon: <Link2 className="h-3.5 w-3.5" />,
+                    },
+                    {
+                      value: "git",
+                      label: "Git 关联",
+                      count: gitTotal,
+                      icon: <GitCommitHorizontal className="h-3.5 w-3.5" />,
+                    },
+                    {
+                      value: "time",
+                      label: "工时记录",
+                      count: timeLogTotal,
+                      icon: <Clock className="h-3.5 w-3.5" />,
+                    },
+                    {
+                      value: "activity",
+                      label: "操作审计",
+                      count: activityTotal,
+                      icon: <History className="h-3.5 w-3.5" />,
+                    },
+                  ]}
+                />
 
-                {detail.predecessors.length > 0 && (
-                  <div className="space-y-1">
-                    <Text variant="caption" tone="muted">
-                      前置任务：
-                    </Text>
-                    <Card elevation="flat" className="divide-y divide-hairline overflow-hidden bg-sidebar">
-                      {detail.predecessors.map((p) => (
-                        <div
-                          key={p.dependencyId}
-                          className="flex items-center justify-between px-3 py-2 text-caption"
-                        >
-                          <button
-                            type="button"
-                            onClick={() => onSelectTask(p.taskId)}
-                            className="flex min-w-0 items-center gap-2 text-left transition-colors hover:text-accent"
-                          >
-                            <Text as="span" variant="mono" tone="muted">
-                              {p.key}
-                            </Text>
-                            <span className="truncate">{p.title}</span>
-                          </button>
-                          {canEdit && (
-                            <Button
-                              variant="ghost"
-                              size="xs"
-                              disabled={removingDepId === p.dependencyId}
-                              onClick={() => void handleRemoveDependency(p.dependencyId)}
-                              className="h-6 px-2 text-fg-muted hover:text-danger"
-                            >
-                              {removingDepId === p.dependencyId ? "移除中" : "移除"}
-                            </Button>
-                          )}
+                {/* TAB 1: Dependencies */}
+                {activeTab === "deps" && (
+                  <div className="space-y-3">
+                    {detail.predecessors.length === 0 && detail.successors.length === 0 && (
+                      <div className="rounded-control bg-subtle/40 px-4 py-3.5 text-center text-caption text-fg-muted">
+                        尚未配置前后置依赖（Finish-to-Start）。
+                      </div>
+                    )}
+
+                    {detail.predecessors.length > 0 && (
+                      <div className="space-y-1.5">
+                        <div className="flex items-center gap-1.5 text-caption font-medium text-fg-muted">
+                          <ArrowUpRight className="h-3.5 w-3.5" />
+                          <span>前置任务（需先完成）</span>
                         </div>
-                      ))}
-                    </Card>
+                        <Card
+                          elevation="flat"
+                          className="divide-y divide-hairline overflow-hidden bg-surface"
+                        >
+                          {detail.predecessors.map((p) => (
+                            <div
+                              key={p.dependencyId}
+                              className="flex items-center justify-between gap-2 px-3.5 py-2 text-label"
+                            >
+                              <button
+                                type="button"
+                                onClick={() => onSelectTask(p.taskId)}
+                                className="flex min-w-0 flex-1 items-center gap-2 text-left transition-colors hover:text-accent"
+                              >
+                                <span
+                                  className="h-2 w-2 shrink-0 rounded-full"
+                                  style={{ backgroundColor: p.status.color }}
+                                  title={p.status.name}
+                                />
+                                <Text as="span" variant="mono" tone="muted" className="shrink-0">
+                                  {p.key}
+                                </Text>
+                                <span className="truncate">{p.title}</span>
+                              </button>
+                              <div className="flex shrink-0 items-center gap-2">
+                                <StatusPill name={p.status.name} color={p.status.color} />
+                                {canEdit && (
+                                  <Button
+                                    variant="ghost"
+                                    size="xs"
+                                    disabled={removingDepId === p.dependencyId}
+                                    onClick={() => void handleRemoveDependency(p.dependencyId)}
+                                    className="h-6 px-2 text-fg-muted hover:text-danger"
+                                  >
+                                    {removingDepId === p.dependencyId ? "移除中" : "移除"}
+                                  </Button>
+                                )}
+                              </div>
+                            </div>
+                          ))}
+                        </Card>
+                      </div>
+                    )}
+
+                    {detail.successors.length > 0 && (
+                      <div className="space-y-1.5">
+                        <div className="flex items-center gap-1.5 text-caption font-medium text-fg-muted">
+                          <ArrowDownRight className="h-3.5 w-3.5" />
+                          <span>下游任务（本任务延期将自动顺延）</span>
+                        </div>
+                        <Card
+                          elevation="flat"
+                          className="divide-y divide-hairline overflow-hidden bg-surface"
+                        >
+                          {detail.successors.map((s) => (
+                            <div
+                              key={s.dependencyId}
+                              className="flex items-center justify-between gap-2 px-3.5 py-2 text-label"
+                            >
+                              <button
+                                type="button"
+                                onClick={() => onSelectTask(s.taskId)}
+                                className="flex min-w-0 flex-1 items-center gap-2 text-left transition-colors hover:text-accent"
+                              >
+                                <span
+                                  className="h-2 w-2 shrink-0 rounded-full"
+                                  style={{ backgroundColor: s.status.color }}
+                                  title={s.status.name}
+                                />
+                                <Text as="span" variant="mono" tone="muted" className="shrink-0">
+                                  {s.key}
+                                </Text>
+                                <span className="truncate">{s.title}</span>
+                              </button>
+                              <div className="flex shrink-0 items-center gap-2">
+                                <StatusPill name={s.status.name} color={s.status.color} />
+                                <Text as="span" variant="mono" tone="muted">
+                                  {s.startDate || "未排"}
+                                </Text>
+                              </div>
+                            </div>
+                          ))}
+                        </Card>
+                      </div>
+                    )}
+
+                    {canEdit && (
+                      <form onSubmit={handleAddDependency} className="flex gap-2">
+                        <Select
+                          size="sm"
+                          aria-label="选择前置任务"
+                          value={selectedPredId}
+                          onChange={(e) => setSelectedPredId(e.target.value)}
+                          className="flex-1"
+                        >
+                          <option value="">选择前置任务（防循环依赖检测）...</option>
+                          {candidatePredecessors.map((t) => (
+                            <option key={t.id} value={t.id}>
+                              {t.key} · {t.title}
+                            </option>
+                          ))}
+                        </Select>
+                        <Button
+                          type="submit"
+                          variant="secondary"
+                          size="sm"
+                          loading={addingDep}
+                          disabled={!selectedPredId}
+                        >
+                          建立前置
+                        </Button>
+                      </form>
+                    )}
                   </div>
                 )}
 
-                {detail.successors.length > 0 && (
-                  <div className="space-y-1">
-                    <Text variant="caption" tone="muted">
-                      下游任务（本任务延期自动顺延）：
-                    </Text>
-                    <Card elevation="flat" className="divide-y divide-hairline overflow-hidden bg-sidebar">
-                      {detail.successors.map((s) => (
-                        <div
-                          key={s.dependencyId}
-                          className="flex items-center justify-between px-3 py-2 text-caption"
-                        >
-                          <button
-                            type="button"
-                            onClick={() => onSelectTask(s.taskId)}
-                            className="flex min-w-0 items-center gap-2 text-left transition-colors hover:text-accent"
+                {/* TAB 2: Git Activities */}
+                {activeTab === "git" && (
+                  <div className="space-y-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <Text as="span" variant="caption" tone="muted">
+                        按功能显式归属 Commit、PR、Branch、Tag 或 Release（不自动流转状态）
+                      </Text>
+                      {canEdit && (
+                        <Button variant="secondary" size="xs" onClick={handleOpenGitLinkModal}>
+                          <Plus className="h-3 w-3" />
+                          <span>关联 Git 动作</span>
+                        </Button>
+                      )}
+                    </div>
+
+                    {detail.gitLinks && detail.gitLinks.length > 0 ? (
+                      <Card
+                        elevation="flat"
+                        className="divide-y divide-hairline overflow-hidden bg-surface"
+                      >
+                        {detail.gitLinks.map((g) => {
+                          const stateBadgeTone = getGitStateBadgeTone(g.state);
+                          const safeUrl = /^https?:\/\//i.test(g.url);
+                          const isUnlinking = unlinkingGitEventId === g.gitEventId;
+                          return (
+                            <div
+                              key={g.id}
+                              className="flex flex-col gap-1.5 px-3.5 py-2.5 text-caption"
+                            >
+                              <div className="flex items-center justify-between gap-2">
+                                <div className="flex min-w-0 items-center gap-1.5">
+                                  <GitEventKindIcon kind={g.kind} />
+                                  <GitEventKindBadge kind={g.kind} />
+                                  <Badge tone="neutral" size="xs" className="font-mono-code">
+                                    {g.repoFullName ||
+                                      (g.provider === "GIT" ? "本地 Git" : "GitHub")}
+                                  </Badge>
+                                  <Text as="span" variant="mono" className="shrink-0 font-semibold">
+                                    {g.ref}
+                                  </Text>
+                                </div>
+                                <div className="flex shrink-0 items-center gap-1.5">
+                                  <Badge
+                                    tone={stateBadgeTone}
+                                    size="xs"
+                                    className="font-mono-code"
+                                  >
+                                    {g.state}
+                                  </Badge>
+                                  {safeUrl && (
+                                    <a
+                                      href={g.url}
+                                      target="_blank"
+                                      rel="noopener noreferrer"
+                                      title="打开代码链接"
+                                      className="text-fg-muted transition-colors hover:text-accent"
+                                    >
+                                      <ExternalLink className="h-3.5 w-3.5" />
+                                    </a>
+                                  )}
+                                  {canEdit && (
+                                    <button
+                                      type="button"
+                                      disabled={Boolean(unlinkingGitEventId)}
+                                      title="解除关联（保留项目 Git 记录）"
+                                      onClick={() => void handleUnlinkGitEvent(g.gitEventId)}
+                                      className="rounded p-0.5 text-fg-muted transition-colors hover:text-danger disabled:opacity-40"
+                                    >
+                                      <Unlink
+                                        className={cn("h-3.5 w-3.5", isUnlinking && "animate-pulse")}
+                                      />
+                                    </button>
+                                  )}
+                                </div>
+                              </div>
+
+                              <div className="flex items-center justify-between gap-2 pl-5">
+                                <Text as="span" variant="label" tone="secondary" className="truncate">
+                                  {g.title}
+                                </Text>
+                                <div className="flex shrink-0 items-center gap-1.5 text-micro text-fg-muted">
+                                  {g.actorType === "AGENT" && (
+                                    <Badge tone="accent" size="xs">
+                                      MCP
+                                    </Badge>
+                                  )}
+                                  {g.author && <span>{g.author}</span>}
+                                  {g.occurredAt && (
+                                    <span className="font-mono-code">
+                                      {formatCompactDateTime(g.occurredAt)}
+                                    </span>
+                                  )}
+                                </div>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </Card>
+                    ) : (
+                      <div className="rounded-control bg-subtle/40 px-4 py-4 text-center text-caption text-fg-muted">
+                        暂无关联的 Git 动作。可点击右上角「关联 Git 动作」挑选归属，或通过 MCP 显式关联。
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* TAB 3: Time Logs */}
+                {activeTab === "time" && (
+                  <div className="space-y-3">
+                    {canEdit && (
+                      <form
+                        onSubmit={handleLogTime}
+                        className="flex flex-wrap items-center gap-2 rounded-card border border-hairline bg-subtle/45 p-2.5"
+                      >
+                        <div className="relative w-20">
+                          <Input
+                            size="sm"
+                            aria-label="工时（小时）"
+                            type="number"
+                            step="0.5"
+                            min="0.5"
+                            max="200"
+                            value={logHours}
+                            onChange={(e) => setLogHours(e.target.value)}
+                            className="bg-surface pr-6 font-mono-code"
+                          />
+                          <span className="pointer-events-none absolute top-1/2 right-2.5 -translate-y-1/2 font-mono-code text-micro text-fg-muted">
+                            h
+                          </span>
+                        </div>
+                        <Input
+                          size="sm"
+                          aria-label="工时说明"
+                          value={logNote}
+                          onChange={(e) => setLogNote(e.target.value)}
+                          placeholder="补录实际耗时说明（可选）..."
+                          className="min-w-[160px] flex-1 bg-surface"
+                        />
+                        <Button type="submit" variant="primary" size="sm" loading={loggingTime}>
+                          登记工时
+                        </Button>
+                      </form>
+                    )}
+
+                    {detail.timeLogs.length > 0 ? (
+                      <Card
+                        elevation="flat"
+                        className="divide-y divide-hairline overflow-hidden bg-surface"
+                      >
+                        {detail.timeLogs.map((l) => (
+                          <div
+                            key={l.id}
+                            className="flex items-center justify-between gap-3 px-3.5 py-2.5 text-caption"
                           >
-                            <Text as="span" variant="mono" tone="muted">
-                              {s.key}
+                            <div className="flex min-w-0 items-center gap-2.5">
+                              <Avatar
+                                name={l.user.name}
+                                color={l.user.avatarColor}
+                                src={l.user.avatarUrl}
+                                size="xs"
+                              />
+                              <div className="min-w-0">
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <span className="font-medium text-fg">{l.user.name}</span>
+                                  <Badge tone="neutral" size="xs" className="font-mono-code">
+                                    +{l.hours}h
+                                  </Badge>
+                                </div>
+                                {l.note && (
+                                  <p className="mt-0.5 truncate text-caption text-fg-secondary">
+                                    {l.note}
+                                  </p>
+                                )}
+                              </div>
+                            </div>
+                            <Text
+                              as="span"
+                              variant="micro"
+                              tone="muted"
+                              className="shrink-0 font-mono-code"
+                            >
+                              {l.loggedDate}
                             </Text>
-                            <span className="truncate">{s.title}</span>
-                          </button>
-                          <Text as="span" variant="mono" tone="muted">
-                            {s.startDate || "未排"}
+                          </div>
+                        ))}
+                      </Card>
+                    ) : (
+                      <div className="rounded-control bg-subtle/40 px-4 py-4 text-center text-caption text-fg-muted">
+                        暂无实际工时记录（已记 {detail.loggedHours}h / 预估 {detail.estimatedHours}h）
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* TAB 4: Activity Audit Log */}
+                {activeTab === "activity" && (
+                  <Card
+                    elevation="flat"
+                    className="divide-y divide-hairline overflow-hidden bg-surface"
+                  >
+                    {detail.activities.map((a) => (
+                      <div key={a.id} className="flex items-start gap-2.5 px-3.5 py-2.5 text-caption">
+                        <Avatar
+                          name={a.actorUser?.name ?? "系统"}
+                          color={a.actorUser?.avatarColor ?? "#52525b"}
+                          src={a.actorUser?.avatarUrl}
+                          size="xs"
+                          className="mt-0.5"
+                        />
+                        <div className="min-w-0 flex-1">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <Text as="span" variant="caption" className="font-medium">
+                              {a.actorUser?.name ?? "系统"}
+                            </Text>
+                            {a.actorType === "AGENT" && <AgentBadge tokenName={a.mcpTokenName} />}
+                            <Text
+                              as="span"
+                              variant="micro"
+                              tone="muted"
+                              className="ml-auto font-mono-code"
+                            >
+                              {new Date(a.createdAt).toLocaleString("zh-CN", {
+                                month: "2-digit",
+                                day: "2-digit",
+                                hour: "2-digit",
+                                minute: "2-digit",
+                              })}
+                            </Text>
+                          </div>
+                          <Text variant="caption" tone="secondary" className="mt-0.5 leading-relaxed">
+                            {a.summary}
                           </Text>
                         </div>
-                      ))}
-                    </Card>
-                  </div>
-                )}
-
-                {canEdit && (
-                  <form onSubmit={handleAddDependency} className="flex gap-2">
-                    <Select
-                      size="sm"
-                      aria-label="选择前置任务"
-                      value={selectedPredId}
-                      onChange={(e) => setSelectedPredId(e.target.value)}
-                      className="flex-1"
-                    >
-                      <option value="">选择前置任务（防循环依赖检测）...</option>
-                      {candidatePredecessors.map((t) => (
-                        <option key={t.id} value={t.id}>
-                          {t.key} · {t.title}
-                        </option>
-                      ))}
-                    </Select>
-                    <Button
-                      type="submit"
-                      variant="secondary"
-                      size="sm"
-                      loading={addingDep}
-                      disabled={!selectedPredId}
-                    >
-                      建立前置
-                    </Button>
-                  </form>
-                )}
-              </div>
-
-              {/* Lightweight Time Logging */}
-              <div className="space-y-2.5 rounded-card border border-hairline bg-sidebar p-3.5">
-                <div className="flex items-center justify-between">
-                  <span className="flex items-center gap-1.5 text-label font-semibold text-fg">
-                    <Clock className="h-3.5 w-3.5 text-fg-muted" />
-                    实际耗时补录
-                  </span>
-                  <Text as="span" variant="mono" tone="secondary">
-                    已记 {detail.loggedHours}h / 预估 {detail.estimatedHours}h
-                  </Text>
-                </div>
-
-                {canEdit && (
-                  <form onSubmit={handleLogTime} className="flex gap-1.5">
-                    <Input
-                      size="sm"
-                      aria-label="工时（小时）"
-                      type="number"
-                      step="0.5"
-                      min="0.5"
-                      max="200"
-                      value={logHours}
-                      onChange={(e) => setLogHours(e.target.value)}
-                      className="w-16 font-mono-code"
-                    />
-                    <Input
-                      size="sm"
-                      aria-label="工时说明"
-                      value={logNote}
-                      onChange={(e) => setLogNote(e.target.value)}
-                      placeholder="简短说明（可选）..."
-                      className="flex-1"
-                    />
-                    <Button type="submit" variant="primary" size="sm" loading={loggingTime}>
-                      登记
-                    </Button>
-                  </form>
-                )}
-
-                {detail.timeLogs.length > 0 && (
-                  <div className="space-y-1.5 pt-1">
-                    {detail.timeLogs.slice(0, 4).map((l) => (
-                      <div
-                        key={l.id}
-                        className="flex items-center justify-between text-caption text-fg-secondary"
-                      >
-                        <span>
-                          {l.user.name} ·{" "}
-                          <strong className="font-mono-code text-fg">{l.hours}h</strong>
-                          {l.note ? ` — ${l.note}` : ""}
-                        </span>
-                        <Text as="span" variant="micro" tone="muted" className="font-mono-code">
-                          {l.loggedDate}
-                        </Text>
                       </div>
                     ))}
-                  </div>
-                )}
-              </div>
-
-              {/* Linked Git Activities (Full, untruncated, supports all Git action kinds & multiple commits) */}
-              <div className="space-y-2.5 rounded-card border border-hairline bg-sidebar p-3.5">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="flex items-center gap-1.5 text-label font-semibold text-fg">
-                    <GitCommitHorizontal className="h-3.5 w-3.5 text-fg-muted" />
-                    关联的 Git 动作 ({detail.gitLinks?.length ?? 0})
-                  </span>
-                  {canEdit ? (
-                    <Button variant="secondary" size="xs" onClick={handleOpenGitLinkModal}>
-                      <Plus className="h-3 w-3" />
-                      <span>关联 Git 动作</span>
-                    </Button>
-                  ) : (
-                    <Text as="span" variant="micro" tone="muted">
-                      按功能显式归属（全量记录）
-                    </Text>
-                  )}
-                </div>
-
-                {detail.gitLinks && detail.gitLinks.length > 0 ? (
-                  <Card elevation="flat" className="divide-y divide-hairline overflow-hidden">
-                    {detail.gitLinks.map((g) => {
-                      const stateBadgeTone = getGitStateBadgeTone(g.state);
-                      const safeUrl = /^https?:\/\//i.test(g.url);
-                      const isUnlinking = unlinkingGitEventId === g.gitEventId;
-                      return (
-                        <div
-                          key={g.id}
-                          className="flex flex-col gap-1.5 px-2.5 py-2 text-caption"
-                        >
-                          <div className="flex items-center justify-between gap-2">
-                            <div className="flex min-w-0 items-center gap-1.5">
-                              <GitEventKindIcon kind={g.kind} />
-                              <GitEventKindBadge kind={g.kind} />
-                              <Badge tone="neutral" size="xs" className="font-mono-code">
-                                {g.repoFullName || (g.provider === "GIT" ? "本地 Git" : "GitHub")}
-                              </Badge>
-                              <Text as="span" variant="mono" className="shrink-0 font-semibold">
-                                {g.ref}
-                              </Text>
-                            </div>
-                            <div className="flex shrink-0 items-center gap-1.5">
-                              <Badge tone={stateBadgeTone} size="xs" className="font-mono-code">
-                                {g.state}
-                              </Badge>
-                              {safeUrl && (
-                                <a
-                                  href={g.url}
-                                  target="_blank"
-                                  rel="noopener noreferrer"
-                                  title="打开代码链接"
-                                  className="text-fg-muted transition-colors hover:text-accent"
-                                >
-                                  <ExternalLink className="h-3 w-3" />
-                                </a>
-                              )}
-                              {canEdit && (
-                                <button
-                                  type="button"
-                                  disabled={Boolean(unlinkingGitEventId)}
-                                  title="解除关联（保留项目 Git 记录）"
-                                  onClick={() => void handleUnlinkGitEvent(g.gitEventId)}
-                                  className="rounded p-0.5 text-fg-muted transition-colors hover:text-danger disabled:opacity-40"
-                                >
-                                  <Unlink className={cn("h-3 w-3", isUnlinking && "animate-pulse")} />
-                                </button>
-                              )}
-                            </div>
-                          </div>
-
-                          <div className="flex items-center justify-between gap-2 pl-5">
-                            <Text as="span" variant="caption" tone="secondary" className="truncate">
-                              {g.title}
-                            </Text>
-                            <div className="flex shrink-0 items-center gap-1.5 text-micro text-fg-muted">
-                              {g.actorType === "AGENT" && (
-                                <Badge tone="accent" size="xs">
-                                  MCP
-                                </Badge>
-                              )}
-                              {g.author && <span>{g.author}</span>}
-                              {g.occurredAt && (
-                                <span className="font-mono-code">
-                                  {formatCompactDateTime(g.occurredAt)}
-                                </span>
-                              )}
-                            </div>
-                          </div>
-                        </div>
-                      );
-                    })}
+                    {detail.activities.length === 0 && (
+                      <div className="p-4 text-center text-caption text-fg-muted">暂无操作记录</div>
+                    )}
                   </Card>
-                ) : (
-                  <Text variant="caption" tone="muted">
-                    暂无关联的 Git 动作。可点击右上角「关联 Git 动作」从项目已同步的提交/PR/分支中挑选归属，或通过 MCP 显式关联。
-                  </Text>
+                )}
+              </section>
+
+              {/* Quiet Meta Footer */}
+              <div className="flex flex-wrap items-center justify-between gap-2 border-t border-hairline pt-4 pb-2 text-micro text-fg-muted">
+                <span className="inline-flex items-center gap-1.5">
+                  <FolderKanban className="h-3 w-3" />
+                  <span>{detail.projectName}</span>
+                </span>
+                {detail.creator && (
+                  <span className="inline-flex items-center gap-1.5">
+                    <span>创建人</span>
+                    <Avatar
+                      name={detail.creator.name}
+                      color={detail.creator.avatarColor}
+                      src={detail.creator.avatarUrl}
+                      size="xs"
+                    />
+                    <span className="text-fg-secondary">{detail.creator.name}</span>
+                  </span>
                 )}
               </div>
-
-              {/* Dual-Track Activity Audit Log */}
-              <div className="space-y-2 pb-4">
-                <Text variant="label" className="font-semibold">
-                  操作审计记录
-                </Text>
-                <Card elevation="flat" className="divide-y divide-hairline overflow-hidden bg-sidebar">
-                  {detail.activities.map((a) => (
-                    <div key={a.id} className="flex items-start gap-2.5 px-3 py-2.5 text-caption">
-                      <Avatar
-                        name={a.actorUser?.name ?? "系统"}
-                        color={a.actorUser?.avatarColor ?? "#52525b"}
-                        src={a.actorUser?.avatarUrl}
-                        size="xs"
-                        className="mt-0.5"
-                      />
-                      <div className="min-w-0 flex-1">
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <Text as="span" variant="caption" className="font-medium">
-                            {a.actorUser?.name ?? "系统"}
-                          </Text>
-                          {a.actorType === "AGENT" && <AgentBadge tokenName={a.mcpTokenName} />}
-                          <Text
-                            as="span"
-                            variant="micro"
-                            tone="muted"
-                            className="ml-auto font-mono-code"
-                          >
-                            {new Date(a.createdAt).toLocaleString("zh-CN", {
-                              month: "2-digit",
-                              day: "2-digit",
-                              hour: "2-digit",
-                              minute: "2-digit",
-                            })}
-                          </Text>
-                        </div>
-                        <Text variant="caption" tone="secondary" className="mt-0.5">
-                          {a.summary}
-                        </Text>
-                      </div>
-                    </div>
-                  ))}
-                  {detail.activities.length === 0 && (
-                    <div className="p-4 text-center text-caption text-fg-muted">暂无操作记录</div>
-                  )}
-                </Card>
-              </div>
-            </>
+            </div>
           )}
         </div>
       </Drawer>
@@ -1378,7 +2100,11 @@ export function TaskDetailDrawer({
                             <Text as="span" variant="mono" className="font-semibold">
                               {ev.ref}
                             </Text>
-                            <Badge tone={getGitStateBadgeTone(ev.state)} size="xs" className="font-mono-code">
+                            <Badge
+                              tone={getGitStateBadgeTone(ev.state)}
+                              size="xs"
+                              className="font-mono-code"
+                            >
                               {ev.state}
                             </Badge>
                             {ev.isUnlinked ? (
