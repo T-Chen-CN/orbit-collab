@@ -178,7 +178,7 @@ function KanbanCard({
       )}
 
       {/* Layer 3: Quiet borderless metadata footer */}
-      <div className="mt-3 flex items-center justify-between gap-2 text-caption text-fg-muted">
+      <div className="mt-3 flex flex-wrap items-center justify-between gap-x-2 gap-y-1.5 text-caption text-fg-muted">
         <div className="flex min-w-0 items-center gap-2.5 whitespace-nowrap tabular-nums">
           {task.subtaskCount > 0 && (
             <span className="inline-flex items-center gap-1 font-mono-code">
@@ -211,7 +211,20 @@ function KanbanCard({
           ) : null}
         </div>
         {task.assignee && (
-          <Avatar name={task.assignee.name} color={task.assignee.avatarColor} src={task.assignee.avatarUrl} size="sm" />
+          <span
+            className="ml-auto inline-flex min-w-0 max-w-[104px] items-center gap-1.5"
+            title={task.assignee.name}
+          >
+            <Avatar
+              name={task.assignee.name}
+              color={task.assignee.avatarColor}
+              src={task.assignee.avatarUrl}
+              size="xs"
+            />
+            <span className="truncate font-medium text-fg-secondary">
+              {task.assignee.name}
+            </span>
+          </span>
         )}
       </div>
     </div>

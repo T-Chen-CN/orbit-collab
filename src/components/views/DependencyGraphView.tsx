@@ -1339,7 +1339,7 @@ export function DependencyGraphView({
                     height: GRAPH_NODE_HEIGHT,
                   }}
                   className={cn(
-                    "group absolute flex flex-col justify-between rounded-card border p-3.5 transition-[opacity,border-color,box-shadow] duration-[var(--duration-fast)]",
+                    "group absolute flex flex-col justify-between rounded-card border px-3.5 py-3 transition-[opacity,border-color,box-shadow] duration-[var(--duration-fast)]",
                     cardSurfaceClass,
                     isDragging
                       ? "z-10 cursor-grabbing shadow-ds-popover"
@@ -1358,102 +1358,151 @@ export function DependencyGraphView({
                     dimmed ? "opacity-25" : isContextRef && !isSelected ? "opacity-75" : undefined
                   )}
                 >
-                  {/* Row 1: Status dot + Key + Semantic Tag + Detail shortcut */}
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex min-w-0 items-center gap-1.5">
-                      <span
-                        className={cn(
-                          "h-2 w-2 shrink-0 rounded-pill",
-                          isBlockerRoot
-                            ? "bg-white"
-                            : isBlockerChain
-                              ? "bg-danger-solid"
-                              : isDone
-                                ? "bg-success-solid"
-                                : isInProgress
-                                  ? "bg-accent"
-                                  : "bg-fg-muted"
-                        )}
-                        title={task.status.name}
-                      />
-                      <span
-                        className={cn(
-                          "shrink-0 font-mono-code text-caption font-medium tabular-nums",
-                          isBlockerRoot ? "text-white/90" : "text-fg-secondary"
-                        )}
-                      >
-                        {task.key}
-                      </span>
-                      {isBlockerRoot ? (
-                        <span className="inline-flex shrink-0 items-center rounded-md bg-white/20 px-1.5 py-0.5 text-micro font-semibold leading-none text-white">
-                          阻塞点
+                  <div>
+                    {/* Row 1: Status dot + Key + Semantic Tag + Detail shortcut */}
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex min-w-0 items-center gap-1.5">
+                        <span
+                          className={cn(
+                            "h-2 w-2 shrink-0 rounded-pill",
+                            isBlockerRoot
+                              ? "bg-white"
+                              : isBlockerChain
+                                ? "bg-danger-solid"
+                                : isDone
+                                  ? "bg-success-solid"
+                                  : isInProgress
+                                    ? "bg-accent"
+                                    : "bg-fg-muted"
+                          )}
+                          title={task.status.name}
+                        />
+                        <span
+                          className={cn(
+                            "shrink-0 font-mono-code text-caption font-medium tabular-nums",
+                            isBlockerRoot ? "text-white/90" : "text-fg-secondary"
+                          )}
+                        >
+                          {task.key}
                         </span>
-                      ) : isBlockerChain ? (
-                        <Badge tone="danger" size="xs">
-                          链路受阻
-                        </Badge>
-                      ) : isContextRef ? (
-                        <Badge tone="neutral" size="xs">
-                          跨模块
-                        </Badge>
-                      ) : null}
+                        {isBlockerRoot ? (
+                          <span className="inline-flex shrink-0 items-center rounded-md bg-white/20 px-1.5 py-0.5 text-micro font-semibold leading-none text-white">
+                            阻塞点
+                          </span>
+                        ) : isBlockerChain ? (
+                          <Badge tone="danger" size="xs">
+                            链路受阻
+                          </Badge>
+                        ) : isContextRef ? (
+                          <Badge tone="neutral" size="xs">
+                            跨模块
+                          </Badge>
+                        ) : null}
+                      </div>
+
+                      <div className="flex shrink-0 items-center gap-1">
+                        {!isBlockerRoot && <PriorityBadge priority={task.priority} compact />}
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onSelectTask(id);
+                          }}
+                          title="打开任务详情"
+                          aria-label={`打开 ${task.key} 任务详情`}
+                          className={cn(
+                            "inline-flex h-5 w-5 items-center justify-center rounded-md opacity-0 transition-opacity group-hover:opacity-100",
+                            isBlockerRoot
+                              ? "text-white/85 hover:bg-white/20 hover:text-white"
+                              : "text-fg-muted hover:bg-hover hover:text-fg"
+                          )}
+                        >
+                          <ArrowUpRight className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
                     </div>
 
-                    <div className="flex shrink-0 items-center gap-1">
-                      {!isBlockerRoot && <PriorityBadge priority={task.priority} compact />}
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          onSelectTask(id);
-                        }}
-                        title="打开任务详情"
-                        aria-label={`打开 ${task.key} 任务详情`}
-                        className={cn(
-                          "inline-flex h-5 w-5 items-center justify-center rounded-md opacity-0 transition-opacity group-hover:opacity-100",
-                          isBlockerRoot
-                            ? "text-white/85 hover:bg-white/20 hover:text-white"
-                            : "text-fg-muted hover:bg-hover hover:text-fg"
-                        )}
-                      >
-                        <ArrowUpRight className="h-3.5 w-3.5" />
-                      </button>
-                    </div>
-                  </div>
-
-                  {/* Row 2: Crisp 2-Line Title */}
-                  <div
-                    className={cn(
-                      "line-clamp-2 text-label font-medium leading-snug",
-                      isBlockerRoot ? "text-white" : "text-fg"
-                    )}
-                  >
-                    {task.title}
-                  </div>
-
-                  {/* Row 3: Module + Due Date + Assignee Avatar */}
-                  <div
-                    className={cn(
-                      "flex items-center justify-between gap-2 text-caption",
-                      isBlockerRoot ? "text-white/80" : "text-fg-secondary"
-                    )}
-                  >
-                    <div className="flex min-w-0 items-center gap-2">
-                      {mod && (
-                        <span className="inline-flex max-w-[118px] items-center gap-1.5 truncate">
-                          <span
-                            className="h-1.5 w-1.5 shrink-0 rounded-pill"
-                            style={{
-                              backgroundColor: isBlockerRoot ? "rgba(255,255,255,0.85)" : mod.color,
-                            }}
-                          />
-                          <span className="truncate">{mod.name}</span>
-                        </span>
+                    {/* Row 2: Crisp 2-Line Title */}
+                    <div
+                      className={cn(
+                        "mt-1 line-clamp-2 text-label font-medium leading-snug",
+                        isBlockerRoot ? "text-white" : "text-fg"
                       )}
+                    >
+                      {task.title}
+                    </div>
+                  </div>
+
+                  {/* Row 3 & 4: Full-width Module + Footer (Assignee Avatar & Name + Due Date) */}
+                  <div className="space-y-1.5">
+                    {mod && (
+                      <div
+                        className={cn(
+                          "flex items-center gap-1.5 text-caption leading-tight",
+                          isBlockerRoot ? "text-white/80" : "text-fg-muted"
+                        )}
+                        title={mod.name}
+                      >
+                        <span
+                          className="h-1.5 w-1.5 shrink-0 rounded-pill"
+                          style={{
+                            backgroundColor: isBlockerRoot ? "rgba(255,255,255,0.85)" : mod.color,
+                          }}
+                        />
+                        <span className="truncate">{mod.name}</span>
+                      </div>
+                    )}
+
+                    <div
+                      className={cn(
+                        "flex items-center justify-between gap-2 text-caption",
+                        isBlockerRoot ? "text-white/80" : "text-fg-secondary"
+                      )}
+                    >
+                      {task.assignee ? (
+                        <span
+                          className="flex min-w-0 items-center gap-1.5"
+                          title={task.assignee.name}
+                        >
+                          {isBlockerRoot ? (
+                            task.assignee.avatarUrl ? (
+                              <Avatar
+                                name={task.assignee.name}
+                                color={task.assignee.avatarColor}
+                                src={task.assignee.avatarUrl}
+                                size="xs"
+                                className="ring-white/30"
+                              />
+                            ) : (
+                              <span className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-pill bg-white/22 text-micro font-semibold leading-none text-white">
+                                {task.assignee.name.slice(-1)}
+                              </span>
+                            )
+                          ) : (
+                            <Avatar
+                              name={task.assignee.name}
+                              color={task.assignee.avatarColor}
+                              src={task.assignee.avatarUrl}
+                              size="xs"
+                            />
+                          )}
+                          <span
+                            className={cn(
+                              "truncate font-medium",
+                              isBlockerRoot ? "text-white/95" : "text-fg-secondary"
+                            )}
+                          >
+                            {task.assignee.name}
+                          </span>
+                        </span>
+                      ) : (
+                        <span />
+                      )}
+
                       {task.dueDate && (
                         <span
                           className={cn(
-                            "inline-flex shrink-0 items-center gap-0.5 font-mono-code tabular-nums",
+                            "inline-flex shrink-0 items-center gap-1 font-mono-code tabular-nums",
                             !isBlockerRoot && task.isOverdue && !isDone && "font-medium text-warning"
                           )}
                         >
@@ -1462,22 +1511,6 @@ export function DependencyGraphView({
                         </span>
                       )}
                     </div>
-                    {task.assignee &&
-                      (isBlockerRoot ? (
-                        <span
-                          title={task.assignee.name}
-                          className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-pill bg-white/22 text-micro font-semibold leading-none text-white"
-                        >
-                          {task.assignee.name.slice(-1)}
-                        </span>
-                      ) : (
-                        <Avatar
-                          name={task.assignee.name}
-                          color={task.assignee.avatarColor}
-                          src={task.assignee.avatarUrl}
-                          size="xs"
-                        />
-                      ))}
                   </div>
                 </div>
               );

@@ -1,7 +1,7 @@
 import type { DependencyItem, TaskItem } from "./types/orbit";
 
 export const GRAPH_NODE_WIDTH = 268;
-export const GRAPH_NODE_HEIGHT = 104;
+export const GRAPH_NODE_HEIGHT = 128;
 export const GRAPH_DUMMY_HEIGHT = 36;
 export const GRAPH_COL_GAP = 84;
 export const GRAPH_ROW_GAP = 22;
