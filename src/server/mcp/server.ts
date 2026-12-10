@@ -448,7 +448,7 @@ export function createOrbitMcpServer(
       {
         title: "创建任务或子任务",
         description:
-          "在项目中创建新任务或子任务（受当前 Token 的项目白名单和仅本人任务策略约束）。Web UI 面向人类阅读与勾选验收：请为较大任务编写结构化 Markdown 正文与 - [ ] 验收清单（详见 orbit://docs/task-authoring）。",
+          "在项目中创建新任务或子任务（受当前 Token 的项目白名单和仅本人任务策略约束）。Web UI 面向人类阅读与勾选验收：请为较大任务编写结构化 Markdown 正文与 - [ ] 验收清单（详见 orbit://docs/task-authoring）；创建前后请先审视现有任务主线，按是否影响主线交付决定是否调用 manage_task_dependency 接入主线（详见 orbit://docs/planning-and-gantt）。",
         inputSchema: {
           project: z.string().describe("项目 ID 或 Key（例如 CORE）"),
           title: z
@@ -501,7 +501,7 @@ export function createOrbitMcpServer(
       {
         title: "拆分父任务为子任务链",
         description:
-          "将一个父任务按研发环节拆分为多条子任务并分配负责人，默认自动串联先后置依赖链。每条子任务支持传入精简 Markdown description（核心交付 + 2-3 条 - [ ] 验收点）。",
+          "将一个父任务按研发环节拆分为多条子任务并分配负责人，默认自动串联先后置依赖链（并行/汇聚场景可传 chainDependencies=false 再手动建边）。每条子任务支持传入精简 Markdown description（核心交付 + 2-3 条 - [ ] 验收点）；拆解后按 orbit://docs/planning-and-gantt 研判起止执行任务是否需接入项目主线。",
         inputSchema: {
           parentTask: z.string().describe("父任务 ID 或编号（例如 CORE-6）"),
           chainDependencies: z

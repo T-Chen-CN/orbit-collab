@@ -113,7 +113,7 @@ function buildInstructions(ruleBullets, referenceDocs, { includeBridgeRules }) {
 
   const sopSummary = [
     "- 批量查询或写操作前，若不确定当前账号角色、权限范围或受限项目，先调用 `whoami` 确认；`MEMBER` 账号仅允许修改本人任务。",
-    "- 调用 `create_task` 或 `split_subtasks` 时必须提供大于 0 的 `estimatedHours`（预估工时，单位小时）；若修改任务排期触发非预期下游 FS 级联顺延，可用 `restore_schedule_batch` 撤销。",
+    "- 调用 `create_task` 或 `split_subtasks` 时必须提供大于 0 的 `estimatedHours`（预估工时，单位小时）；创建或拆解任务时先审视项目现有主线拓扑，按是否影响主线交付决定是否用 `manage_task_dependency` 接入主线（独立可补强/内部任务保持独立）；若修改任务排期触发非预期下游 FS 级联顺延，可用 `restore_schedule_batch` 撤销。",
     `- 官方 Skill 采用按需拆分结构：总纲与场景路由见 MCP Resource \`${ROOT_SKILL_URI}\`${topicPointer}。执行复杂排期、Git 归因、站会/复盘或管理员配置前，请按需读取对应专题资源。`,
   ];
 
