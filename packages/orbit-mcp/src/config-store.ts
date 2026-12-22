@@ -124,6 +124,71 @@ export function saveConfig(config: OrbitConfigFile, configPath = resolveConfigPa
   fs.renameSync(tmpPath, configPath);
 }
 
+const LOCK_STALE_MS = 15_000;
+const LOCK_WAIT_TIMEOUT_MS = 12_000;
+
+function sleepMs(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/**
+ * Coordinates cross-process access (e.g. multiple IDE/CLI MCP bridge processes sharing `~/.orbit/config.json`)
+ * using an atomic directory lock (`fs.mkdirSync`) so concurrent OAuth refresh rotations never race
+ * and trigger server-side refresh-token replay revocation.
+ */
+export async function withConfigLock<T>(
+  configPath = resolveConfigPath(),
+  fn: () => Promise<T>
+): Promise<T> {
+  const dir = path.dirname(configPath);
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const lockDir = `${configPath}.lock`;
+  const deadline = Date.now() + LOCK_WAIT_TIMEOUT_MS;
+  let acquired = false;
+
+  while (Date.now() < deadline) {
+    try {
+      fs.mkdirSync(lockDir, { mode: 0o700 });
+      try {
+        fs.writeFileSync(path.join(lockDir, "owner"), `${process.pid}:${Date.now()}`, {
+          mode: 0o600,
+        });
+      } catch {
+        // best-effort metadata
+      }
+      acquired = true;
+      break;
+    } catch (err) {
+      const code = err && typeof err === "object" && "code" in err ? (err as { code?: string }).code : "";
+      if (code !== "EEXIST") {
+        break;
+      }
+      try {
+        const stat = fs.statSync(lockDir);
+        if (Date.now() - stat.mtimeMs > LOCK_STALE_MS) {
+          fs.rmSync(lockDir, { recursive: true, force: true });
+          continue;
+        }
+      } catch {
+        continue;
+      }
+      await sleepMs(40 + Math.floor(Math.random() * 40));
+    }
+  }
+
+  try {
+    return await fn();
+  } finally {
+    if (acquired) {
+      try {
+        fs.rmSync(lockDir, { recursive: true, force: true });
+      } catch {
+        // ignore cleanup race
+      }
+    }
+  }
+}
+
 export function upsertProfile(
   profile: OrbitProfile,
   options?: { setActive?: boolean; configPath?: string }

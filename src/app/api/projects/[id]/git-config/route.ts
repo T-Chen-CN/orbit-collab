@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { requireActor } from "@/server/auth/session";
-import { handleApiError, ok } from "@/server/http";
+import { handleApiError, ok, readBoundedJson } from "@/server/http";
 import {
   getProjectGitIntegration,
   updateProjectGitConfig,
@@ -33,7 +33,7 @@ export async function PATCH(
   try {
     const actor = await requireActor(request);
     const { id } = await context.params;
-    const body = patchSchema.parse(await request.json());
+    const body = patchSchema.parse(await readBoundedJson(request));
     const config = await updateProjectGitConfig(actor, id, body, getPublicOrigin(request));
     return ok({ config });
   } catch (err) {

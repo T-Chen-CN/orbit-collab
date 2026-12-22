@@ -323,7 +323,24 @@ export async function registerOAuthClient(input: {
     })
     .catch(() => {});
 
-  const totalClients = await prisma.oAuthClient.count();
+  let totalClients = await prisma.oAuthClient.count();
+  if (totalClients >= MAX_OAUTH_CLIENTS) {
+    // Evict oldest unapproved ephemeral registrations (lastUsedAt === null) so registration floods cannot DoS new logins
+    const ephemeralVictims = await prisma.oAuthClient.findMany({
+      where: { lastUsedAt: null },
+      orderBy: { createdAt: "asc" },
+      take: 250,
+      select: { id: true },
+    });
+    if (ephemeralVictims.length > 0) {
+      await prisma.oAuthClient
+        .deleteMany({
+          where: { id: { in: ephemeralVictims.map((c) => c.id) } },
+        })
+        .catch(() => {});
+      totalClients = await prisma.oAuthClient.count();
+    }
+  }
   if (totalClients >= MAX_OAUTH_CLIENTS) {
     throw new OAuthProtocolError(
       "server_error",
@@ -472,7 +489,8 @@ export async function approveAuthorizationCode(
   const customTrimmed = typeof input.customName === "string" ? input.customName.trim() : "";
   const clientName = (customTrimmed || client.clientName).slice(0, 80);
   const effectiveScopes = normalizeTokenScopes(actor.role, input.scopes);
-  const effectiveOnlyAssignedToSelf = actor.role !== "ADMIN";
+  const effectiveOnlyAssignedToSelf =
+    actor.role !== "ADMIN" ? true : Boolean(input.onlyAssignedToSelf);
   const allowedIds =
     input.allowedProjectIds && input.allowedProjectIds.length > 0
       ? Array.from(new Set(input.allowedProjectIds)).slice(0, 100)
@@ -618,7 +636,8 @@ export async function exchangeAuthorizationCode(input: {
     userRole,
     safeJsonParse<string[]>(record.scopesJson, ["read"])
   );
-  const effectiveOnlyAssignedToSelf = userRole !== "ADMIN";
+  const effectiveOnlyAssignedToSelf =
+    userRole !== "ADMIN" || Boolean(record.onlyAssignedToSelf);
 
   const tokens = generateOAuthTokens();
   const now = Date.now();
@@ -825,6 +844,8 @@ export async function refreshOAuthToken(refreshToken: string, clientId?: string)
     userRole,
     safeJsonParse<string[]>(existing.scopesJson, ["read"])
   );
+  const effectiveOnlyAssignedToSelf =
+    userRole !== "ADMIN" || Boolean(existing.onlyAssignedToSelf);
 
   const next = generateOAuthTokens();
   const expiresAt = new Date(now + ACCESS_TOKEN_TTL_SECONDS * 1000);
@@ -846,7 +867,7 @@ export async function refreshOAuthToken(refreshToken: string, clientId?: string)
         refreshTokenHash: next.refreshHash,
         refreshExpiresAt: nextRefreshExpiresAt,
         scopesJson: JSON.stringify(scopes),
-        onlyAssignedToSelf: userRole !== "ADMIN",
+        onlyAssignedToSelf: effectiveOnlyAssignedToSelf,
         expiresAt,
         lastUsedAt: new Date(now),
       },

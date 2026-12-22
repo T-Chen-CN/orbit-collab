@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { handleApiError, ok } from "@/server/http";
+import { handleApiError, ok, readBoundedJson } from "@/server/http";
 import { enforceRateLimit } from "@/server/security/rate-limit";
 import { validateAuthorizationRequest } from "@/server/services/oauth.service";
 
@@ -16,7 +16,7 @@ const verifySchema = z.object({
 export async function POST(request: Request) {
   try {
     enforceRateLimit(request, "oauth-authorize-validate", 60, 5 * 60_000);
-    const body = verifySchema.parse(await request.json());
+    const body = verifySchema.parse(await readBoundedJson(request, 32 * 1024));
     const validation = await validateAuthorizationRequest(body.clientId, body.redirectUri);
     return ok(validation);
   } catch (err) {

@@ -26,6 +26,7 @@ import {
   resolveConfigPath,
   switchActiveProfile,
   upsertProfile,
+  withConfigLock,
   type OrbitProfile,
 } from "./config-store";
 import {
@@ -363,30 +364,43 @@ export function createOrbitBridgeServer(options: OrbitBridgeOptions) {
     const existing = inFlightRefresh.get(profile.name);
     if (existing) return existing;
 
-    const op = (async () => {
-      if (!profile.refreshToken) {
+    const op = withConfigLock(configPath, async () => {
+      // Re-read disk inside cross-process lock: if another IDE/CLI process already rotated the token,
+      // adopt its newly persisted credentials instead of replaying the consumed refresh_token!
+      const latestOnDisk = loadConfig(configPath).profiles[profile.name];
+      if (
+        latestOnDisk?.accessToken &&
+        latestOnDisk.accessToken !== profile.accessToken &&
+        (typeof latestOnDisk.expiresAt !== "number" ||
+          latestOnDisk.expiresAt - Date.now() >= REFRESH_SKEW_MS)
+      ) {
+        return latestOnDisk;
+      }
+
+      const candidate = latestOnDisk?.refreshToken ? latestOnDisk : profile;
+      if (!candidate.refreshToken) {
         throw new RemoteUnauthorizedError(
           `Orbit 实例 ${profile.serverUrl} 的访问令牌已过期且无刷新令牌，请调用 orbit_connect 重新授权。`
         );
       }
       const rotated = await refreshOAuthAccessToken({
-        serverUrl: profile.serverUrl,
-        clientId: profile.clientId,
-        refreshToken: profile.refreshToken,
+        serverUrl: candidate.serverUrl,
+        clientId: candidate.clientId,
+        refreshToken: candidate.refreshToken,
         fetchImpl,
       });
       const updated: OrbitProfile = {
-        ...profile,
-        clientId: rotated.clientId || profile.clientId,
+        ...candidate,
+        clientId: rotated.clientId || candidate.clientId,
         accessToken: rotated.accessToken,
         refreshToken: rotated.refreshToken,
         expiresAt: rotated.expiresAt,
-        scope: rotated.scope ?? profile.scope,
+        scope: rotated.scope ?? candidate.scope,
         updatedAt: new Date().toISOString(),
       };
       upsertProfile(updated, { setActive: true, configPath });
       return updated;
-    })().finally(() => {
+    }).finally(() => {
       inFlightRefresh.delete(profile.name);
     });
 

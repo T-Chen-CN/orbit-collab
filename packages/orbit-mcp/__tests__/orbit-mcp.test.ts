@@ -21,6 +21,7 @@ import {
   resolveActiveProfile,
   switchActiveProfile,
   upsertProfile,
+  withConfigLock,
 } from "../src/config-store";
 
 const tempDirs: string[] = [];
@@ -91,6 +92,27 @@ describe("orbit-mcp config-store", () => {
     expect(cleared.removedName).toBe("prod");
     expect(cleared.remainingProfiles).toEqual(["staging"]);
     expect(loadConfig(cfgPath).activeProfile).toBe("staging");
+  });
+
+  it("serializes concurrent token refresh sections via withConfigLock across parallel callers", async () => {
+    const cfgPath = makeTempConfigPath();
+    const order: string[] = [];
+
+    const first = withConfigLock(cfgPath, async () => {
+      order.push("first-enter");
+      await new Promise((r) => setTimeout(r, 90));
+      order.push("first-exit");
+      return 1;
+    });
+    const second = withConfigLock(cfgPath, async () => {
+      order.push("second-enter");
+      order.push("second-exit");
+      return 2;
+    });
+
+    const [r1, r2] = await Promise.all([first, second]);
+    expect([r1, r2]).toEqual([1, 2]);
+    expect(order).toEqual(["first-enter", "first-exit", "second-enter", "second-exit"]);
   });
 });
 

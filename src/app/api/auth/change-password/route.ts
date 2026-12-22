@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { requireActor, setSessionCookie } from "@/server/auth/session";
-import { handleApiError, ok } from "@/server/http";
+import { handleApiError, ok, readBoundedJson } from "@/server/http";
 import { enforceRateLimit } from "@/server/security/rate-limit";
 import * as userService from "@/server/services/user.service";
 
@@ -13,7 +13,7 @@ export async function POST(request: Request) {
   try {
     enforceRateLimit(request, "auth-change-password", 10, 5 * 60_000);
     const actor = await requireActor(request);
-    const body = changePasswordSchema.parse(await request.json());
+    const body = changePasswordSchema.parse(await readBoundedJson(request));
     const result = await userService.changeMyPassword(actor, body);
     // Refresh current browser cookie preserving sessionId while invalidating all other sessions
     await setSessionCookie(actor.userId, result.tokenVersion, actor.sessionId);

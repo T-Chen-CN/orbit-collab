@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { requireActor } from "@/server/auth/session";
-import { handleApiError, ok } from "@/server/http";
+import { handleApiError, ok, readBoundedJson } from "@/server/http";
 import * as taskService from "@/server/services/task.service";
 
 const createTaskSchema = z.object({
@@ -47,7 +47,7 @@ export async function GET(request: Request) {
 export async function POST(request: Request) {
   try {
     const actor = await requireActor(request);
-    const body = createTaskSchema.parse(await request.json());
+    const body = createTaskSchema.parse(await readBoundedJson(request));
     const task = await taskService.createTask(actor, {
       projectIdOrKey: body.projectId,
       moduleId: body.moduleId,

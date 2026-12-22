@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { requireActor } from "@/server/auth/session";
-import { handleApiError, ok } from "@/server/http";
+import { handleApiError, ok, readBoundedJson } from "@/server/http";
 import { enforceRateLimit } from "@/server/security/rate-limit";
 import * as userService from "@/server/services/user.service";
 
@@ -18,7 +18,7 @@ export async function PATCH(request: Request) {
   try {
     enforceRateLimit(request, "auth-update-profile", 30, 5 * 60_000);
     const actor = await requireActor(request);
-    const body = updateProfileSchema.parse(await request.json());
+    const body = updateProfileSchema.parse(await readBoundedJson(request));
     const user = await userService.updateMyProfile(actor, body);
     return ok({ user });
   } catch (err) {

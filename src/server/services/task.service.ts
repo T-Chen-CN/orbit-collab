@@ -196,6 +196,11 @@ async function syncParentTaskStatus(
   if (!parentTask || siblings.length === 0) return null;
 
   const allDone = siblings.every((s) => s.status.category === "DONE");
+  const anyStarted = siblings.some((s) =>
+    s.status.category === "IN_PROGRESS" ||
+    s.status.category === "REVIEW" ||
+    s.status.category === "DONE"
+  );
   if (allDone && parentTask.status.category !== "DONE") {
     const doneStatus = projectStatuses.find((s) => s.category === "DONE");
     if (doneStatus) {
@@ -216,6 +221,19 @@ async function syncParentTaskStatus(
         data: { statusId: reopenStatus.id },
       });
       return `父任务 ${parentTask.key} 已自动重新打开为「${reopenStatus.name}」`;
+    }
+  } else if (
+    !allDone &&
+    anyStarted &&
+    (parentTask.status.category === "TODO" || parentTask.status.category === "BACKLOG")
+  ) {
+    const inProgressStatus = projectStatuses.find((s) => s.category === "IN_PROGRESS");
+    if (inProgressStatus) {
+      await tx.task.update({
+        where: { id: parentTask.id },
+        data: { statusId: inProgressStatus.id },
+      });
+      return `父任务 ${parentTask.key} 已随子任务推进自动切换为「${inProgressStatus.name}」`;
     }
   }
   return null;
