@@ -1,6 +1,6 @@
 # Orbit（星轨协作）部署与开发指南
 
-本指南覆盖 **生产环境单机 Docker Compose 部署（PostgreSQL 16 + Next.js Standalone + Caddy 自动 HTTPS）** 与 **本地 PostgreSQL 16 开发环境**，确保 Web 协同、SSE 实时推送、**跨桌面端官方 AI 插件与远程 MCP OAuth 2.1 授权** 与 **GitHub / GitLab / Gitee Webhook** 全部开箱即用。
+本指南覆盖 **生产环境单机 Docker Compose 部署（PostgreSQL 16 + Next.js Standalone + Caddy 自动 HTTPS）** 与 **本地 PostgreSQL 16 开发环境**，确保 Web 协同、SSE 实时推送、**跨桌面端官方 AI 插件与远程 MCP OAuth 2.1 授权** 与 **GitHub / Gitee 双平台代码仓联动及 Webhook 实时采集** 全部开箱即用。
 
 > **部署形态说明**：Orbit 面向中小研发团队的 **单机单实例部署**，实时事件总线（SSE）与接口限流器运行在进程内存中，无需额外运维 Redis。请勿将同一数据库挂载给多个并行 `orbit` 容器副本；如需横向扩容，需先将 `src/server/realtime/bus.ts` 与 `src/server/security/rate-limit.ts` 接入共享后端。
 
@@ -74,16 +74,16 @@ https://orbit.your-company.com/api/mcp
 
 ---
 
-## 四、配置 GitHub 代码仓一键联动
+## 四、配置 GitHub / Gitee 双平台代码仓联动
 
-1. 使用管理员账号登录 Orbit，进入左侧 **「GitHub 代码联动」** 页面。
-2. 点击 **「一键连接 GitHub」**，在弹窗中复制 8 位设备授权码并打开 GitHub 设备授权页完成确认（基于 RFC 8628 Device Flow，无需配置回调域名与 Client Secret，授权令牌在数据库中使用 AES-256-GCM 加密存储）。
-   - 若使用自建 GitHub OAuth App，在 GitHub Developer Settings 中勾选 **Enable Device Flow** 并将 `Client ID` 填入 `.env` 的 `ORBIT_GITHUB_OAUTH_CLIENT_ID`。
-3. 授权完成后，在任意项目中点击 **「绑定仓库」** 勾选一个或多个 GitHub 仓库：
-   - **公网 HTTPS 实例**：Orbit 自动调用 GitHub API 在目标仓库安装 Webhook（`X-Hub-Signature-256` HMAC-SHA256 验签，`push` 与 `pull_request` 事件），轮换密钥或解绑仓库时自动同步远端。
-   - **本地 / 内网实例**：可随时点击已绑定仓库右侧的 **「立即同步」** 主动拉取最近 Commit 与 PR。
-4. 研发人员在 Commit 信息、PR 标题或分支名中包含任务编号（如 `feat(CORE-8): 实现分布式锁`），系统将自动记录关联并在真实开启/合并 PR 时按规则推进状态（仅标签/描述编辑或 Draft PR 不会误改任务状态，且已完成任务不会被回退）。
-5. 如需绕过自动安装，也可展开页面中的 **「高级 · 手动 GitHub Webhook 凭据」** 复制 Payload URL 与 Secret 手动配置。
+1. 使用管理员账号登录 Orbit，进入左侧 **「代码仓联动」** 页面，在顶部切换 **GitHub** 或 **Gitee（码云）**：
+   - **连接 GitHub**：点击 **「一键连接 GitHub」**，在弹窗中复制 8 位设备授权码并打开 GitHub 设备授权页完成确认（基于 RFC 8628 Device Flow，无需配置回调域名与 Client Secret；自建应用可设置 `ORBIT_GITHUB_OAUTH_CLIENT_ID`）。
+   - **连接 Gitee（码云）**：点击 **「连接 Gitee 账号」**，直接粘贴 Gitee 私人令牌（勾选 `user_info`、`projects`、`pull_requests`、`hook` 权限，零 `.env` 配置开箱即用），或配置 `ORBIT_GITEE_CLIENT_ID` / `ORBIT_GITEE_CLIENT_SECRET` 后使用 OAuth 2.0 一键跳转授权。所有令牌在数据库中均采用 `HKDF-SHA256` + `AES-256-GCM` 加密存储。
+2. 连接完成后，在任意项目中点击 **「绑定仓库」** 搜索并勾选一个或多个 GitHub / Gitee 仓库：
+   - **公网 HTTPS 实例**：Orbit 自动调用对应平台 OpenAPI 在目标仓库安装 Webhook（GitHub 使用 `X-Hub-Signature-256` HMAC-SHA256 验签，Gitee 使用 `encryption_type=1` 签名密钥 `X-Gitee-Timestamp` + `X-Gitee-Token` HMAC-SHA256 验签，同时兼容 Gitee WebHook 密码模式），轮换密钥或解绑仓库时自动同步远端。
+   - **本地 / 内网实例**：可随时点击已绑定仓库右侧的 **「立即同步」** 主动拉取全量 Commit、PR、分支、标签与发布记录。
+3. **显式任务归属（无正则猜测、不自动篡改任务状态）**：Webhook 与主动同步将全量捕获仓库动作并原样入库，未关联任务的动作显性标记为「未归属」，由研发成员在网页端或通过 AI Agent（`link_task_git_events`）显式归属至对应任务；需要流转任务状态时通过看板或 `transition_task_status` 独立执行。
+4. 如需绕过自动安装，也可展开页面中的 **「高级 · 手动 Webhook 凭据」** 复制 Payload URL 与 Secret 在 GitHub / Gitee 仓库后台手动配置。
 
 ---
 

@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { requireActor } from "@/server/auth/session";
-import { handleApiError, ok } from "@/server/http";
+import { handleApiError, ok, readBoundedJson } from "@/server/http";
 import {
   listProjectGitEvents,
   recordProjectGitEvent,
@@ -10,7 +10,7 @@ export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 const recordEventSchema = z.object({
-  provider: z.enum(["GITHUB", "GIT"]).optional(),
+  provider: z.enum(["GITHUB", "GITEE", "GIT"]).optional(),
   repoFullName: z.string().max(150).optional(),
   kind: z.string().max(40).optional(),
   ref: z.string().max(160).optional(),
@@ -35,12 +35,18 @@ export async function GET(
     const attribution =
       rawAttr === "unlinked" || rawAttr === "linked" || rawAttr === "all" ? rawAttr : "all";
 
+    const rawLimit = searchParams.get("limit");
+    const parsedLimit = rawLimit ? Number(rawLimit) : undefined;
     const data = await listProjectGitEvents(actor, id, {
       attribution,
       kind: searchParams.get("kind") || undefined,
       repoFullName: searchParams.get("repo") || undefined,
       taskIdOrKey: searchParams.get("task") || undefined,
       search: searchParams.get("q") || undefined,
+      limit:
+        parsedLimit && Number.isFinite(parsedLimit) && parsedLimit > 0
+          ? Math.floor(parsedLimit)
+          : undefined,
     });
     return ok(data);
   } catch (err) {
@@ -55,7 +61,7 @@ export async function POST(
   try {
     const actor = await requireActor(request);
     const { id } = await context.params;
-    const body = recordEventSchema.parse(await request.json());
+    const body = recordEventSchema.parse(await readBoundedJson(request));
     const result = await recordProjectGitEvent(actor, id, body);
     return ok(result, 201);
   } catch (err) {

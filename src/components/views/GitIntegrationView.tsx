@@ -48,7 +48,7 @@ import {
   Spinner,
   Text,
 } from "@/design-system";
-import { githubApi, projectsApi, tasksApi } from "@/client/api";
+import { giteeApi, githubApi, projectsApi, tasksApi } from "@/client/api";
 import { canRoleEditTask, cn } from "@/shared/utils";
 import type {
   GitEventItem,
@@ -56,6 +56,7 @@ import type {
   GitHubDeviceFlowStartPayload,
   GitHubRemoteRepoItem,
   GitIntegrationPayload,
+  HostingProvider,
   ProjectGitHubRepoItem,
   ProjectWorkspaceData,
   ToastItem,
@@ -94,11 +95,31 @@ function GitHubMark({ className }: { className?: string }) {
   );
 }
 
+function GiteeMark({ className }: { className?: string }) {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      fill="currentColor"
+      aria-hidden="true"
+      className={cn("h-4 w-4", className)}
+    >
+      <path d="M11.984 0A12 12 0 0 0 0 12a12 12 0 0 0 12 12 12 12 0 0 0 12-12A12 12 0 0 0 12 0a12 12 0 0 0-.016 0zm6.09 5.333c.328 0 .593.266.592.593v1.482a.594.594 0 0 1-.593.592H9.777c-.982 0-1.778.796-1.778 1.778v5.63c0 .327.266.592.593.592h5.63c.982 0 1.778-.796 1.778-1.778v-.296a.593.593 0 0 0-.592-.593h-4.15a.592.592 0 0 1-.592-.592v-1.482a.593.593 0 0 1 .593-.592h6.815c.327 0 .593.265.593.592v3.408a4 4 0 0 1-4 4H5.926a.593.593 0 0 1-.593-.593V9.778a4.444 4.444 0 0 1 4.445-4.444h8.296Z" />
+    </svg>
+  );
+}
+
 const GITHUB_MANUAL_STEPS = [
   "进入 GitHub 仓库 Settings → Webhooks → Add webhook",
   "Payload URL 填入上方地址，Content type 选择 application/json",
   "Secret 粘贴上方 Webhook 密钥（系统使用 X-Hub-Signature-256 HMAC-SHA256 验签）",
   "触发事件勾选 Pushes、Pull requests、Branch or tag creation/deletion、Releases 即可全量采集",
+];
+
+const GITEE_MANUAL_STEPS = [
+  "进入 Gitee 仓库 管理 → WebHooks → 添加 WebHook",
+  "URL 填入上方 Payload URL",
+  "勾选「WebHook 签名密钥」（推荐，HMAC-SHA256 验签）或「WebHook 密码」并粘贴上方密钥",
+  "事件勾选 Push、Tag Push、Pull Request 即可实时全量采集",
 ];
 
 export function GitIntegrationView({
@@ -123,13 +144,23 @@ export function GitIntegrationView({
   const [loading, setLoading] = useState(true);
   const [copiedField, setCopiedField] = useState<string | null>(null);
   const [manualOpen, setManualOpen] = useState(false);
+  const [activePlatform, setActivePlatform] = useState<HostingProvider>("GITHUB");
+  const platformAutoInitRef = useRef(false);
 
   // Confirm dialogs
   const [rotateConfirmOpen, setRotateConfirmOpen] = useState(false);
   const [disconnectConfirmOpen, setDisconnectConfirmOpen] = useState(false);
   const [disconnecting, setDisconnecting] = useState(false);
+  const [giteeDisconnectConfirmOpen, setGiteeDisconnectConfirmOpen] = useState(false);
+  const [giteeDisconnecting, setGiteeDisconnecting] = useState(false);
   const [unbindTarget, setUnbindTarget] = useState<ProjectGitHubRepoItem | null>(null);
   const [unbinding, setUnbinding] = useState(false);
+
+  // Gitee PAT / OAuth Connect modal state
+  const [giteeModalOpen, setGiteeModalOpen] = useState(false);
+  const [giteePatInput, setGiteePatInput] = useState("");
+  const [giteeConnecting, setGiteeConnecting] = useState(false);
+  const [giteeConnectError, setGiteeConnectError] = useState("");
 
   // Per-repo & config busy states
   const [syncingRepoId, setSyncingRepoId] = useState<string | null>(null);
@@ -146,6 +177,7 @@ export function GitIntegrationView({
 
   // Repo Picker modal state
   const [pickerOpen, setPickerOpen] = useState(false);
+  const [pickerPlatform, setPickerPlatform] = useState<HostingProvider>("GITHUB");
   const [pickerLoading, setPickerLoading] = useState(false);
   const [pickerError, setPickerError] = useState("");
   const [remoteRepos, setRemoteRepos] = useState<GitHubRemoteRepoItem[]>([]);
@@ -200,6 +232,36 @@ export function GitIntegrationView({
     };
   }, []);
 
+  // Handle Gitee OAuth redirect toast params if present in URL
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const url = new URL(window.location.href);
+    const oauthState = url.searchParams.get("gitee_oauth");
+    const oauthErr = url.searchParams.get("gitee_error");
+    if (!oauthState && !oauthErr) return;
+
+    if (oauthState === "connected") {
+      setActivePlatform("GITEE");
+      platformAutoInitRef.current = true;
+      onToastRef.current({
+        title: "已成功授权连接 Gitee 账号",
+        description: "现在可以点击「绑定仓库」选择要追踪的 Gitee 代码仓。",
+        variant: "success",
+      });
+    } else if (oauthErr) {
+      setActivePlatform("GITEE");
+      onToastRef.current({
+        title: "Gitee OAuth 授权未完成",
+        description: oauthErr,
+        variant: "error",
+      });
+    }
+
+    url.searchParams.delete("gitee_oauth");
+    url.searchParams.delete("gitee_error");
+    window.history.replaceState({}, "", url.pathname + url.search + url.hash);
+  }, []);
+
   const loadConfig = useCallback(async () => {
     abortControllerRef.current?.abort();
     const controller = new AbortController();
@@ -213,6 +275,16 @@ export function GitIntegrationView({
       });
       if (seq !== reqSeqRef.current) return;
       setData(res);
+      if (!platformAutoInitRef.current) {
+        platformAutoInitRef.current = true;
+        const hasGh = Boolean(res.github?.connection);
+        const hasGitee =
+          Boolean(res.gitee?.connection) ||
+          res.boundRepos.some((r) => r.provider === "GITEE");
+        if (!hasGh && hasGitee) {
+          setActivePlatform("GITEE");
+        }
+      }
     } catch (err) {
       if (
         controller.signal.aborted ||
@@ -388,30 +460,87 @@ export function GitIntegrationView({
     }
   }
 
-  const fetchRemoteReposPage = useCallback(async (page: number, append: boolean) => {
-    setPickerLoading(true);
-    setPickerError("");
-    try {
-      const res = await githubApi.listRemoteRepos({ page });
-      setRemoteRepos((prev) => (append ? [...prev, ...res.repos] : res.repos));
-      setRemotePage(page);
-      setRemoteHasMore(res.hasMore);
-    } catch (err) {
-      setPickerError(err instanceof Error ? err.message : "拉取 GitHub 仓库列表失败");
-    } finally {
-      setPickerLoading(false);
+  async function handleConnectGiteePat(e: React.FormEvent) {
+    e.preventDefault();
+    if (!isAdmin || giteeConnecting) return;
+    const trimmed = giteePatInput.trim();
+    if (!trimmed) {
+      setGiteeConnectError("请粘贴你的 Gitee 私人令牌（Personal Access Token）。");
+      return;
     }
-  }, []);
+    setGiteeConnecting(true);
+    setGiteeConnectError("");
+    try {
+      const res = await giteeApi.connectWithPat(trimmed);
+      setGiteePatInput("");
+      setGiteeModalOpen(false);
+      setActivePlatform("GITEE");
+      await loadConfig();
+      onToast({
+        title: `已连接 Gitee 账号 @${res.connection.login}`,
+        description: "令牌已通过 AES-256-GCM 加密存储，现在可一键绑定 Gitee 仓库并自动安装 WebHook。",
+        variant: "success",
+      });
+    } catch (err) {
+      setGiteeConnectError(err instanceof Error ? err.message : "验证 Gitee 私人令牌失败");
+    } finally {
+      setGiteeConnecting(false);
+    }
+  }
 
-  function handleOpenRepoPicker() {
+  async function handleDisconnectGitee() {
+    if (!isAdmin || giteeDisconnecting) return;
+    setGiteeDisconnecting(true);
+    try {
+      await giteeApi.disconnect();
+      setGiteeDisconnectConfirmOpen(false);
+      await loadConfig();
+      onToast({ title: "已断开 Gitee 账号连接", variant: "success" });
+    } catch (err) {
+      onToast({
+        title: err instanceof Error ? err.message : "断开 Gitee 连接失败",
+        variant: "error",
+      });
+    } finally {
+      setGiteeDisconnecting(false);
+    }
+  }
+
+  const fetchRemoteReposPage = useCallback(
+    async (page: number, append: boolean, provider: HostingProvider) => {
+      setPickerLoading(true);
+      setPickerError("");
+      try {
+        const res =
+          provider === "GITEE"
+            ? await giteeApi.listRemoteRepos({ page })
+            : await githubApi.listRemoteRepos({ page });
+        setRemoteRepos((prev) => (append ? [...prev, ...res.repos] : res.repos));
+        setRemotePage(page);
+        setRemoteHasMore(res.hasMore);
+      } catch (err) {
+        setPickerError(
+          err instanceof Error
+            ? err.message
+            : `拉取 ${provider === "GITEE" ? "Gitee" : "GitHub"} 仓库列表失败`
+        );
+      } finally {
+        setPickerLoading(false);
+      }
+    },
+    []
+  );
+
+  function handleOpenRepoPicker(provider: HostingProvider) {
     if (!isAdmin) return;
+    setPickerPlatform(provider);
     setPickerOpen(true);
     setPickerQuery("");
     setManualRepoInput("");
     setRemoteRepos([]);
     setRemotePage(1);
     setRemoteHasMore(false);
-    void fetchRemoteReposPage(1, false);
+    void fetchRemoteReposPage(1, false, provider);
   }
 
   async function handleBindRepo(repoFullName: string) {
@@ -419,27 +548,28 @@ export function GitIntegrationView({
     const target = repoFullName.trim();
     if (!target) return;
 
+    const platformLabel = pickerPlatform === "GITEE" ? "Gitee" : "GitHub";
     setBindingRepoName(target);
     try {
-      const res = await githubApi.bindProjectRepo(workspace.project.id, target);
+      const res = await githubApi.bindProjectRepo(workspace.project.id, target, pickerPlatform);
       await loadConfig();
       setManualRepoInput("");
       if (res.webhookInstalled) {
         onToast({
-          title: `已绑定 ${res.repo.repoFullName}`,
-          description: "已自动安装 GitHub Webhook，实时全量采集提交、PR、分支、标签与发布动态。",
+          title: `已绑定 ${platformLabel} 仓库 ${res.repo.repoFullName}`,
+          description: `已自动安装 ${platformLabel} Webhook，实时全量采集提交、PR、分支、标签与发布动态。`,
           variant: "success",
         });
       } else if (res.repo.webhookStatus === "LOCAL_ONLY") {
         onToast({
-          title: `已绑定 ${res.repo.repoFullName}`,
-          description: "本地/内网环境无法接收 GitHub Webhook，可点击「立即同步」全量拉取记录。",
+          title: `已绑定 ${platformLabel} 仓库 ${res.repo.repoFullName}`,
+          description: `本地/内网环境无法接收 ${platformLabel} Webhook，可点击「立即同步」全量拉取记录。`,
           variant: "default",
         });
       } else {
         onToast({
           title: `已绑定 ${res.repo.repoFullName}（Webhook 未自动安装）`,
-          description: res.repo.webhookError || "请检查仓库 Admin 权限，或使用「立即同步」。",
+          description: res.repo.webhookError || "请检查仓库管理员权限，或使用「立即同步」。",
           variant: "warning",
         });
       }
@@ -482,12 +612,13 @@ export function GitIntegrationView({
 
   async function handleRepairWebhook(repo: ProjectGitHubRepoItem) {
     if (!isAdmin || repairingRepoId) return;
+    const platformLabel = repo.provider === "GITEE" ? "Gitee" : "GitHub";
     setRepairingRepoId(repo.id);
     try {
       await githubApi.repairRepoWebhook(workspace.project.id, repo.id);
       await loadConfig();
       onToast({
-        title: `已为 ${repo.repoFullName} 安装/更新 GitHub Webhook`,
+        title: `已为 ${repo.repoFullName} 安装/更新 ${platformLabel} Webhook`,
         description: "已订阅 Push、PR、Branch/Tag 与 Release 全量事件。",
         variant: "success",
       });
@@ -570,12 +701,17 @@ export function GitIntegrationView({
   const isUnconfigured = activeData?.config.configured === false;
   const ghConnection = activeData?.github.connection ?? null;
   const oauthConfigured = activeData?.github.oauthConfigured ?? false;
+  const giteeConnection = activeData?.gitee?.connection ?? null;
+  const giteeOAuthConfigured = activeData?.gitee?.oauthConfigured ?? false;
   const boundRepos = useMemo(() => activeData?.boundRepos ?? [], [activeData]);
   const allEvents = useMemo(() => activeData?.events ?? [], [activeData]);
   const summary = activeData?.summary ?? { totalEvents: 0, linkedEvents: 0, unlinkedEvents: 0 };
 
   const boundFullNameSet = useMemo(
-    () => new Set(boundRepos.map((r) => r.repoFullName.toLowerCase())),
+    () =>
+      new Set(
+        boundRepos.map((r) => `${r.provider ?? "GITHUB"}:${r.repoFullName.toLowerCase()}`)
+      ),
     [boundRepos]
   );
 
@@ -756,7 +892,7 @@ export function GitIntegrationView({
     <FadeIn className="mx-auto max-w-[1200px] space-y-8 px-6 py-8 md:px-8">
       <PageHeader
         title="代码仓与全量 Git 动作追踪"
-        description="通过 GitHub Webhook 与主动同步全量采集项目仓库的 Commit、PR、Branch、Tag、Release 等所有 Git 动作。系统不依赖正则猜测，也不自动修改任务状态；未归属任何任务的动作将显性标出，支持页面手动归属或通过 MCP 关联。"
+        description="支持同时连接 GitHub 与 Gitee（码云），通过 Webhook 与主动同步全量采集项目仓库的 Commit、PR、Branch、Tag、Release 等所有 Git 动作。系统不依赖正则猜测，也不自动修改任务状态；未归属任何任务的动作将显性标出，支持页面手动归属或通过 MCP 关联。"
         actions={
           <div className="flex items-center gap-2">
             {canWrite && (
@@ -781,29 +917,182 @@ export function GitIntegrationView({
       {/* Top Row: GitHub Connection & Bound Repos (7 cols) + Attribution Summary & Webhook Status (5 cols) */}
       <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
         <div className="space-y-5 lg:col-span-7">
-          {/* Card 1: Workspace GitHub OAuth Device Flow Connection & Bound Repos */}
+          {/* Card 1: Workspace Dual-Platform (GitHub + Gitee) Connection & Bound Repos */}
           <Card padding="md" className="space-y-4">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2 text-label font-semibold text-fg">
-                <GitHubMark className="h-4 w-4 text-fg" />
-                <span>GitHub 一键授权与项目仓库</span>
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-1 rounded-control border border-hairline bg-sidebar p-0.5">
+                <button
+                  type="button"
+                  onClick={() => setActivePlatform("GITHUB")}
+                  className={cn(
+                    "inline-flex items-center gap-1.5 rounded-[5px] px-2.5 py-1 text-caption font-medium transition-colors",
+                    activePlatform === "GITHUB"
+                      ? "bg-surface text-fg shadow-xs"
+                      : "text-fg-secondary hover:text-fg"
+                  )}
+                >
+                  <GitHubMark className="h-3.5 w-3.5" />
+                  <span>GitHub</span>
+                  {ghConnection && (
+                    <span
+                      className="h-1.5 w-1.5 rounded-full bg-success"
+                      title={`已连接 @${ghConnection.login}`}
+                    />
+                  )}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setActivePlatform("GITEE")}
+                  className={cn(
+                    "inline-flex items-center gap-1.5 rounded-[5px] px-2.5 py-1 text-caption font-medium transition-colors",
+                    activePlatform === "GITEE"
+                      ? "bg-surface text-fg shadow-xs"
+                      : "text-fg-secondary hover:text-fg"
+                  )}
+                >
+                  <GiteeMark className="h-3.5 w-3.5" />
+                  <span>Gitee（码云）</span>
+                  {giteeConnection && (
+                    <span
+                      className="h-1.5 w-1.5 rounded-full bg-success"
+                      title={`已连接 @${giteeConnection.login}`}
+                    />
+                  )}
+                </button>
               </div>
+
               <Badge
-                tone={ghConnection ? "success" : "neutral"}
+                tone={
+                  (activePlatform === "GITEE" ? giteeConnection : ghConnection)
+                    ? "success"
+                    : "neutral"
+                }
                 shape="pill"
                 size="md"
                 className="gap-1.5"
               >
                 <ShieldCheck className="h-3 w-3" />
-                {!activeData ? "加载中..." : ghConnection ? "已授权连接" : "未连接"}
+                {!activeData
+                  ? "加载中..."
+                  : (activePlatform === "GITEE" ? giteeConnection : ghConnection)
+                    ? "已授权连接"
+                    : "未连接"}
               </Badge>
             </div>
 
             {!activeData ? (
               <div className="flex items-center gap-2 py-4 text-caption text-fg-muted">
                 <Spinner size="sm" />
-                <span>正在读取 GitHub 授权状态...</span>
+                <span>正在读取代码平台授权状态...</span>
               </div>
+            ) : activePlatform === "GITEE" ? (
+              giteeConnection ? (
+                <div className="flex flex-wrap items-center justify-between gap-3 rounded-card border border-hairline bg-sidebar px-4 py-3">
+                  <div className="flex min-w-0 items-center gap-3">
+                    {isSafeHttpUrl(giteeConnection.avatarUrl) ? (
+                      // eslint-disable-next-line @next/next/no-img-element
+                      <img
+                        src={giteeConnection.avatarUrl}
+                        alt={giteeConnection.login}
+                        referrerPolicy="no-referrer"
+                        className="h-9 w-9 shrink-0 rounded-full border border-hairline object-cover"
+                      />
+                    ) : (
+                      <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-hairline bg-subtle text-fg">
+                        <GiteeMark className="h-4 w-4" />
+                      </div>
+                    )}
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <Text as="span" variant="label" className="truncate font-semibold">
+                          {giteeConnection.name || giteeConnection.login}
+                        </Text>
+                        {isSafeHttpUrl(giteeConnection.profileUrl) ? (
+                          <a
+                            href={giteeConnection.profileUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1 font-mono-code text-caption text-accent hover:underline"
+                          >
+                            @{giteeConnection.login}
+                            <ExternalLink className="h-3 w-3" />
+                          </a>
+                        ) : (
+                          <span className="font-mono-code text-caption text-fg-muted">
+                            @{giteeConnection.login}
+                          </span>
+                        )}
+                        <Badge tone="neutral" size="xs">
+                          {giteeConnection.authMethod === "OAUTH" ? "OAuth 2.0" : "私人令牌"}
+                        </Badge>
+                      </div>
+                      <Text variant="micro" tone="muted" className="mt-0.5">
+                        团队共享授权 · 连接于 {formatShortTime(giteeConnection.connectedAt)}
+                        {giteeConnection.connectedBy
+                          ? `（由 ${giteeConnection.connectedBy.name} 授权）`
+                          : ""}
+                      </Text>
+                    </div>
+                  </div>
+
+                  {isAdmin && (
+                    <div className="flex shrink-0 items-center gap-2">
+                      <Button
+                        variant="secondary"
+                        size="xs"
+                        onClick={() => {
+                          setGiteeConnectError("");
+                          setGiteePatInput("");
+                          setGiteeModalOpen(true);
+                        }}
+                      >
+                        <RefreshCw className="h-3 w-3" />
+                        <span>更新令牌</span>
+                      </Button>
+                      <Button
+                        variant="subtle"
+                        size="xs"
+                        className="text-danger hover:not-disabled:border-danger-border hover:not-disabled:text-danger"
+                        onClick={() => setGiteeDisconnectConfirmOpen(true)}
+                      >
+                        <Unlink className="h-3 w-3" />
+                        <span>断开</span>
+                      </Button>
+                    </div>
+                  )}
+                </div>
+              ) : (
+                <div className="flex flex-wrap items-center justify-between gap-4 rounded-card border border-hairline bg-sidebar p-4">
+                  <div className="min-w-0 flex-1 space-y-1">
+                    <Text variant="label" className="font-semibold">
+                      连接 Gitee（码云）私人令牌或 OAuth
+                    </Text>
+                    <Text variant="caption" tone="secondary" className="leading-relaxed">
+                      无需配置环境变量，直接填入 Gitee 私人令牌（AES-256-GCM 加密存储）即可一键搜索绑定个人或企业组织下的
+                      Gitee 仓库、自动配置 HMAC-SHA256 签名 WebHook，并随时全量同步历史提交、PR、分支与标签。
+                    </Text>
+                  </div>
+                  {isAdmin ? (
+                    <Button
+                      variant="primary"
+                      size="sm"
+                      onClick={() => {
+                        setGiteeConnectError("");
+                        setGiteePatInput("");
+                        setGiteeModalOpen(true);
+                      }}
+                      className="shrink-0"
+                    >
+                      <GiteeMark className="h-3.5 w-3.5" />
+                      <span>连接 Gitee 账号</span>
+                    </Button>
+                  ) : (
+                    <Text as="span" variant="caption" tone="muted" className="shrink-0">
+                      仅管理员可授权连接
+                    </Text>
+                  )}
+                </div>
+              )
             ) : ghConnection ? (
               <div className="flex flex-wrap items-center justify-between gap-3 rounded-card border border-hairline bg-sidebar px-4 py-3">
                 <div className="flex min-w-0 items-center gap-3">
@@ -922,33 +1211,59 @@ export function GitIntegrationView({
                     当前项目已绑定仓库 ({boundRepos.length})
                   </Text>
                 </div>
-                {isAdmin && ghConnection && (
-                  <Button variant="primary" size="xs" onClick={handleOpenRepoPicker}>
-                    <Plus className="h-3.5 w-3.5" />
-                    <span>绑定仓库</span>
-                  </Button>
+                {isAdmin && (ghConnection || giteeConnection) && (
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {ghConnection && (
+                      <Button
+                        variant={
+                          activePlatform === "GITHUB" || !giteeConnection ? "primary" : "secondary"
+                        }
+                        size="xs"
+                        onClick={() => handleOpenRepoPicker("GITHUB")}
+                      >
+                        <Plus className="h-3.5 w-3.5" />
+                        <span>{giteeConnection ? "绑定 GitHub 仓" : "绑定仓库"}</span>
+                      </Button>
+                    )}
+                    {giteeConnection && (
+                      <Button
+                        variant={
+                          activePlatform === "GITEE" || !ghConnection ? "primary" : "secondary"
+                        }
+                        size="xs"
+                        onClick={() => handleOpenRepoPicker("GITEE")}
+                      >
+                        <Plus className="h-3.5 w-3.5" />
+                        <span>{ghConnection ? "绑定 Gitee 仓" : "绑定 Gitee 仓库"}</span>
+                      </Button>
+                    )}
+                  </div>
                 )}
               </div>
 
               {activeData && !activeData.isPublicWebhookOrigin && boundRepos.length > 0 && (
                 <Alert tone="info" icon={<Info className="h-4 w-4" />}>
-                  检测到当前 Orbit 访问地址为本地或内网环境，GitHub 无法回调推送 Webhook；可随时点击仓库右侧的「立即同步」全量拉取最新提交、PR、分支、标签与发布记录。
+                  检测到当前 Orbit 访问地址为本地或内网环境，外部代码平台无法回调推送 Webhook；可随时点击仓库右侧的「立即同步」全量拉取最新提交、PR、分支、标签与发布记录。
                 </Alert>
               )}
 
               {boundRepos.length === 0 ? (
                 <div className="rounded-card border border-dashed border-hairline bg-subtle/40 px-4 py-6 text-center">
                   <Text variant="caption" tone="muted">
-                    {ghConnection
+                    {ghConnection || giteeConnection
                       ? isAdmin
-                        ? "当前项目尚未绑定 GitHub 仓库，点击右上角「绑定仓库」勾选一个或多个代码仓即可开始全量采集。"
-                        : "当前项目尚未绑定 GitHub 仓库，请联系管理员绑定。"
-                      : "完成上方 GitHub 一键授权后，即可在此为当前项目绑定一个或多个代码仓库。"}
+                        ? "当前项目尚未绑定代码仓库，点击右上角「绑定仓库」勾选一个或多个 GitHub / Gitee 代码仓即可开始全量采集。"
+                        : "当前项目尚未绑定代码仓库，请联系管理员绑定。"
+                      : "在上方连接 GitHub 或 Gitee（码云）账号后，即可在此为当前项目绑定一个或多个代码仓库。"}
                   </Text>
                 </div>
               ) : (
                 <div className="divide-y divide-hairline overflow-hidden rounded-card border border-hairline">
                   {boundRepos.map((repo) => {
+                    const isGiteeRepo = repo.provider === "GITEE";
+                    const repoPlatformConnected = isGiteeRepo
+                      ? Boolean(giteeConnection)
+                      : Boolean(ghConnection);
                     const isSyncing = syncingRepoId === repo.id;
                     const isRepairing = repairingRepoId === repo.id;
                     const statusBadge =
@@ -985,6 +1300,14 @@ export function GitIntegrationView({
                                 {repo.repoFullName}
                               </span>
                             )}
+                            <Badge tone="neutral" size="xs" className="gap-1">
+                              {isGiteeRepo ? (
+                                <GiteeMark className="h-2.5 w-2.5" />
+                              ) : (
+                                <GitHubMark className="h-2.5 w-2.5" />
+                              )}
+                              <span>{isGiteeRepo ? "Gitee" : "GitHub"}</span>
+                            </Badge>
                             <Badge tone="neutral" size="xs">
                               {repo.isPrivate ? "私有" : "公开"}
                             </Badge>
@@ -1010,7 +1333,7 @@ export function GitIntegrationView({
 
                         <div className="flex shrink-0 flex-wrap items-center gap-1.5">
                           {isAdmin &&
-                            ghConnection &&
+                            repoPlatformConnected &&
                             activeData?.isPublicWebhookOrigin && (
                               <Button
                                 variant="secondary"
@@ -1020,7 +1343,7 @@ export function GitIntegrationView({
                                 title={
                                   repo.webhookStatus === "ACTIVE"
                                     ? "更新远端 Webhook 订阅事件（Push/PR/Branch/Tag/Release）"
-                                    : "安装 GitHub Webhook"
+                                    : `安装 ${isGiteeRepo ? "Gitee" : "GitHub"} Webhook`
                                 }
                                 onClick={() => void handleRepairWebhook(repo)}
                               >
@@ -1030,7 +1353,7 @@ export function GitIntegrationView({
                                 </span>
                               </Button>
                             )}
-                          {canWrite && ghConnection && (
+                          {canWrite && repoPlatformConnected && (
                             <Button
                               variant="secondary"
                               size="xs"
@@ -1183,7 +1506,7 @@ export function GitIntegrationView({
             >
               <div className="flex items-center gap-2 text-caption font-medium text-fg-secondary">
                 <Webhook className="h-3.5 w-3.5 text-fg-muted" />
-                <span>高级 · 手动 GitHub Webhook 凭据（备用）</span>
+                <span>高级 · 手动 GitHub / Gitee Webhook 凭据（备用）</span>
               </div>
               <div className="flex items-center gap-2">
                 <Badge
@@ -1241,7 +1564,7 @@ export function GitIntegrationView({
                 <div className="space-y-1.5">
                   <div className="flex items-center justify-between text-caption">
                     <span className="font-medium text-fg-secondary">
-                      Webhook Secret（X-Hub-Signature-256）
+                      Webhook Secret（GitHub X-Hub-Signature-256 / Gitee 签名密钥或密码）
                     </span>
                     {!isAdmin && <span className="text-fg-muted">仅管理员可见完整密钥</span>}
                   </div>
@@ -1297,12 +1620,14 @@ export function GitIntegrationView({
 
                 <div className="rounded-card border border-hairline bg-sidebar p-3.5">
                   <Text as="div" variant="caption" className="mb-2 font-semibold text-fg">
-                    手动配置步骤（如需绕过自动安装）
+                    {activePlatform === "GITEE" ? "Gitee" : "GitHub"} 手动配置步骤（如需绕过自动安装）
                   </Text>
                   <ol className="list-decimal space-y-1 pl-4 text-caption leading-relaxed text-fg-secondary">
-                    {GITHUB_MANUAL_STEPS.map((step, idx) => (
-                      <li key={idx}>{step}</li>
-                    ))}
+                    {(activePlatform === "GITEE" ? GITEE_MANUAL_STEPS : GITHUB_MANUAL_STEPS).map(
+                      (step, idx) => (
+                        <li key={idx}>{step}</li>
+                      )
+                    )}
                   </ol>
                 </div>
               </div>
@@ -1441,8 +1766,18 @@ export function GitIntegrationView({
                         <GitEventKindIcon kind={ev.kind} />
                         <GitEventKindBadge kind={ev.kind} />
                         <Badge tone="neutral" size="xs" className="font-mono-code">
-                          {ev.repoFullName || (ev.provider === "GIT" ? "本地 Git" : "GitHub")}
+                          {ev.repoFullName ||
+                            (ev.provider === "GIT"
+                              ? "本地 Git"
+                              : ev.provider === "GITEE"
+                                ? "Gitee"
+                                : "GitHub")}
                         </Badge>
+                        {ev.repoFullName && ev.provider === "GITEE" && (
+                          <Badge tone="neutral" size="xs">
+                            Gitee
+                          </Badge>
+                        )}
                         <Text as="span" variant="mono" className="shrink-0 font-semibold">
                           {ev.ref}
                         </Text>
@@ -1470,7 +1805,7 @@ export function GitIntegrationView({
                             href={ev.url}
                             target="_blank"
                             rel="noopener noreferrer"
-                            title="在 GitHub 中打开"
+                            title={ev.provider === "GITEE" ? "在 Gitee 中打开" : "在 GitHub 中打开"}
                             className="mt-0.5 shrink-0 text-fg-muted transition-colors hover:text-accent"
                           >
                             <ExternalLink className="h-3.5 w-3.5" />
@@ -1779,13 +2114,13 @@ export function GitIntegrationView({
 
           <Field
             label="Git 链接 URL（可选）"
-            hint="粘贴 GitHub Commit / PR / Branch / Release 链接时会自动补全仓库与引用标识"
+            hint="粘贴 GitHub 或 Gitee 的 Commit / PR / Branch / Release 链接时会自动补全仓库与引用标识"
           >
             <Input
               size="sm"
               value={recUrl}
               onChange={(e) => setRecUrl(e.target.value)}
-              placeholder="https://github.com/owner/repo/commit/..."
+              placeholder="https://gitee.com/owner/repo/commit/... 或 https://github.com/..."
             />
           </Field>
 
@@ -2019,15 +2354,52 @@ export function GitIntegrationView({
         </div>
       </Modal>
 
-      {/* Modal 4: GitHub Repository Picker Modal */}
+      {/* Modal 4: GitHub / Gitee Repository Picker Modal */}
       <Modal
         open={pickerOpen}
         onClose={() => setPickerOpen(false)}
-        title={`为项目 ${workspace.project.key} 绑定 GitHub 仓库`}
+        title={`为项目 ${workspace.project.key} 绑定 ${
+          pickerPlatform === "GITEE" ? "Gitee（码云）" : "GitHub"
+        } 仓库`}
         subtitle="选择仓库后将自动配置全量 Webhook 采集（本地/内网环境可点击立即同步）"
         maxWidth="max-w-xl"
       >
         <div className="space-y-4">
+          {ghConnection && giteeConnection && (
+            <div className="flex items-center gap-1 rounded-control border border-hairline bg-sidebar p-0.5">
+              <button
+                type="button"
+                onClick={() => {
+                  if (pickerPlatform !== "GITHUB") handleOpenRepoPicker("GITHUB");
+                }}
+                className={cn(
+                  "inline-flex flex-1 items-center justify-center gap-1.5 rounded-[5px] px-2.5 py-1.5 text-caption font-medium transition-colors",
+                  pickerPlatform === "GITHUB"
+                    ? "bg-surface text-fg shadow-xs"
+                    : "text-fg-secondary hover:text-fg"
+                )}
+              >
+                <GitHubMark className="h-3.5 w-3.5" />
+                <span>GitHub 仓库</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  if (pickerPlatform !== "GITEE") handleOpenRepoPicker("GITEE");
+                }}
+                className={cn(
+                  "inline-flex flex-1 items-center justify-center gap-1.5 rounded-[5px] px-2.5 py-1.5 text-caption font-medium transition-colors",
+                  pickerPlatform === "GITEE"
+                    ? "bg-surface text-fg shadow-xs"
+                    : "text-fg-secondary hover:text-fg"
+                )}
+              >
+                <GiteeMark className="h-3.5 w-3.5" />
+                <span>Gitee（码云）仓库</span>
+              </button>
+            </div>
+          )}
+
           <div className="flex items-center gap-2">
             <div className="relative flex-1">
               <Search className="pointer-events-none absolute top-1/2 left-3 h-3.5 w-3.5 -translate-y-1/2 text-fg-muted" />
@@ -2042,7 +2414,7 @@ export function GitIntegrationView({
               variant="secondary"
               size="sm"
               disabled={pickerLoading}
-              onClick={() => void fetchRemoteReposPage(1, false)}
+              onClick={() => void fetchRemoteReposPage(1, false, pickerPlatform)}
             >
               <RefreshCw className={cn("h-3.5 w-3.5", pickerLoading && "animate-spin")} />
               <span>刷新</span>
@@ -2059,21 +2431,25 @@ export function GitIntegrationView({
             {pickerLoading && remoteRepos.length === 0 ? (
               <div className="flex items-center justify-center gap-2 py-10 text-caption text-fg-muted">
                 <Spinner size="sm" />
-                <span>正在拉取你的 GitHub 仓库列表...</span>
+                <span>
+                  正在拉取你的 {pickerPlatform === "GITEE" ? "Gitee" : "GitHub"} 仓库列表...
+                </span>
               </div>
             ) : filteredRemoteRepos.length === 0 ? (
               <div className="py-10 text-center text-caption text-fg-muted">
                 {pickerQuery
                   ? "没有匹配该关键词的仓库，可在下方直接输入 owner/repo 绑定。"
-                  : "未获取到可访问的 GitHub 仓库。"}
+                  : `未获取到可访问的 ${pickerPlatform === "GITEE" ? "Gitee" : "GitHub"} 仓库。`}
               </div>
             ) : (
               filteredRemoteRepos.map((repo) => {
-                const alreadyBound = boundFullNameSet.has(repo.fullName.toLowerCase());
+                const alreadyBound = boundFullNameSet.has(
+                  `${pickerPlatform}:${repo.fullName.toLowerCase()}`
+                );
                 const isBindingThis = bindingRepoName === repo.fullName;
                 return (
                   <div
-                    key={repo.id}
+                    key={`${pickerPlatform}-${repo.id || repo.fullName}`}
                     className="flex items-center justify-between gap-3 px-3.5 py-2.5 hover:bg-subtle/60"
                   >
                     <div className="min-w-0 flex-1">
@@ -2131,7 +2507,7 @@ export function GitIntegrationView({
                 variant="secondary"
                 size="xs"
                 loading={pickerLoading}
-                onClick={() => void fetchRemoteReposPage(remotePage + 1, true)}
+                onClick={() => void fetchRemoteReposPage(remotePage + 1, true, pickerPlatform)}
               >
                 加载更多仓库
               </Button>
@@ -2165,6 +2541,101 @@ export function GitIntegrationView({
         </div>
       </Modal>
 
+      {/* Modal 5: Gitee PAT / OAuth Connect Modal */}
+      <Modal
+        open={giteeModalOpen}
+        onClose={() => {
+          if (!giteeConnecting) setGiteeModalOpen(false);
+        }}
+        title="连接 Gitee（码云）账号"
+        subtitle="支持私人令牌（开箱即用，推荐）或 OAuth 2.0 授权，令牌使用 AES-256-GCM 加密落库"
+        maxWidth="max-w-md"
+      >
+        <form onSubmit={handleConnectGiteePat} className="space-y-4">
+          {giteeConnectError && (
+            <Alert tone="danger" icon={<AlertTriangle className="h-4 w-4" />}>
+              {giteeConnectError}
+            </Alert>
+          )}
+
+          <div className="space-y-2 rounded-card border border-hairline bg-sidebar p-3.5 text-caption">
+            <div className="flex items-center justify-between gap-2">
+              <Text as="span" variant="caption" className="font-semibold text-fg">
+                获取 Gitee 私人令牌（30 秒完成）
+              </Text>
+              <a
+                href="https://gitee.com/profile/personal_access_tokens/new"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1 font-medium text-accent hover:underline"
+              >
+                <span>打开 Gitee 生成令牌</span>
+                <ExternalLink className="h-3 w-3" />
+              </a>
+            </div>
+            <Text variant="micro" tone="secondary" className="leading-relaxed">
+              建议勾选权限：<code className="font-mono-code">user_info</code>、
+              <code className="font-mono-code">projects</code>、
+              <code className="font-mono-code">pull_requests</code>、
+              <code className="font-mono-code">hook</code>（用于拉取组织/个人仓库、同步动态并自动创建
+              WebHook）。
+            </Text>
+          </div>
+
+          <Field label="Gitee 私人令牌（Personal Access Token）" required>
+            <Input
+              type="password"
+              autoComplete="off"
+              value={giteePatInput}
+              onChange={(e) => setGiteePatInput(e.target.value)}
+              placeholder="粘贴 Gitee 生成的 32 位私人令牌..."
+              className="font-mono-code"
+            />
+          </Field>
+
+          {giteeOAuthConfigured && (
+            <div className="space-y-2 border-t border-hairline pt-3">
+              <Text variant="micro" tone="muted">
+                或使用当前实例已配置的 Gitee OAuth 应用授权：
+              </Text>
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                className="w-full"
+                onClick={() => {
+                  window.location.href = giteeApi.getOAuthStartUrl();
+                }}
+              >
+                <GiteeMark className="h-3.5 w-3.5" />
+                <span>通过 Gitee OAuth 2.0 一键跳转授权</span>
+              </Button>
+            </div>
+          )}
+
+          <div className="flex justify-end gap-2 border-t border-hairline pt-3">
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              disabled={giteeConnecting}
+              onClick={() => setGiteeModalOpen(false)}
+            >
+              取消
+            </Button>
+            <Button
+              type="submit"
+              variant="primary"
+              size="sm"
+              loading={giteeConnecting}
+              disabled={!giteePatInput.trim()}
+            >
+              验证并连接
+            </Button>
+          </div>
+        </form>
+      </Modal>
+
       {/* Confirm Dialogs */}
       <ConfirmDialog
         open={rotateConfirmOpen}
@@ -2172,7 +2643,7 @@ export function GitIntegrationView({
         onConfirm={() => void handleUpdateWebhookConfig({ rotateSecret: true })}
         loading={savingConfig}
         title="确认轮换 Webhook 密钥"
-        description="旧密钥将立即失效。已自动托管 Webhook 的绑定仓库将同步更新新密钥；如您曾在其他仓库手动配置过旧密钥，请一并更新。"
+        description="旧密钥将立即失效。已自动托管 Webhook 的 GitHub 与 Gitee 绑定仓库将同步更新新密钥；如您曾在其他仓库手动配置过旧密钥，请一并更新。"
         confirmLabel="确认重置密钥"
         variant="danger"
       />
@@ -2183,7 +2654,18 @@ export function GitIntegrationView({
         onConfirm={() => void handleDisconnectGitHub()}
         loading={disconnecting}
         title="确认断开 GitHub 授权连接"
-        description="断开后将清除已加密保存的 GitHub 授权令牌，后续将无法自动绑定仓库或使用「立即同步」；已安装的仓库 Webhook 仍可继续工作。"
+        description="断开后将清除已加密保存的 GitHub 授权令牌，后续将无法自动绑定 GitHub 仓库或使用「立即同步」；已安装的仓库 Webhook 仍可继续工作。"
+        confirmLabel="确认断开"
+        variant="danger"
+      />
+
+      <ConfirmDialog
+        open={giteeDisconnectConfirmOpen}
+        onClose={() => setGiteeDisconnectConfirmOpen(false)}
+        onConfirm={() => void handleDisconnectGitee()}
+        loading={giteeDisconnecting}
+        title="确认断开 Gitee 授权连接"
+        description="断开后将清除已加密保存的 Gitee 令牌，后续将无法自动绑定 Gitee 仓库或对其执行「立即同步」；已安装的仓库 WebHook 仍可继续工作。"
         confirmLabel="确认断开"
         variant="danger"
       />
@@ -2193,7 +2675,7 @@ export function GitIntegrationView({
         onClose={() => setUnbindTarget(null)}
         onConfirm={() => void handleUnbindRepo()}
         loading={unbinding}
-        title="确认解绑 GitHub 仓库"
+        title={`确认解绑 ${unbindTarget?.provider === "GITEE" ? "Gitee" : "GitHub"} 仓库`}
         description={
           unbindTarget
             ? `解绑 ${unbindTarget.repoFullName} 后，Orbit 将尝试自动移除该仓库中托管的 Webhook（已采集的历史 Git 动作及任务归属记录会完整保留）。`

@@ -29,6 +29,7 @@ model User {
   oauthAuthCodes    OAuthAuthCode[]
   activities        ActivityLog[]
   githubConnections GitHubConnection[] @relation("GitHubConnectedBy")
+  giteeConnections  GiteeConnection[]  @relation("GiteeConnectedBy")
   taskGitLinks      TaskGitLink[]      @relation("TaskGitLinkedBy")
 }
 
@@ -141,9 +142,32 @@ model GitHubConnection {
   @@index([connectedByUserId])
 }
 
+model GiteeConnection {
+  id                    String    @id @default(cuid())
+  singletonKey          String    @unique @default("default")
+  giteeUserId           Int
+  login                 String
+  name                  String    @default("")
+  avatarUrl             String    @default("")
+  profileUrl            String    @default("")
+  scopes                String    @default("")
+  authMethod            String    @default("PAT") // PAT | OAUTH
+  accessTokenEncrypted  String
+  refreshTokenEncrypted String?
+  tokenExpiresAt        DateTime?
+  connectedByUserId     String?
+  connectedAt           DateTime  @default(now())
+  updatedAt             DateTime  @updatedAt
+
+  connectedBy User? @relation("GiteeConnectedBy", fields: [connectedByUserId], references: [id], onDelete: SetNull)
+
+  @@index([connectedByUserId])
+}
+
 model ProjectGitHubRepo {
   id              String    @id @default(cuid())
   projectId       String
+  provider        String    @default("GITHUB") // GITHUB | GITEE
   githubRepoId    Int
   repoOwner       String
   repoName        String
@@ -160,8 +184,9 @@ model ProjectGitHubRepo {
 
   project Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
 
-  @@unique([projectId, repoFullName])
+  @@unique([projectId, provider, repoFullName])
   @@index([projectId])
+  @@index([projectId, provider])
   @@index([repoFullName])
 }
 

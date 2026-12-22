@@ -50,12 +50,16 @@ export const githubApi = {
     );
   },
 
-  bindProjectRepo(projectId: string, repoFullName: string) {
+  bindProjectRepo(
+    projectId: string,
+    repoFullName: string,
+    provider: "GITHUB" | "GITEE" = "GITHUB"
+  ) {
     return apiFetch<{ repo: ProjectGitHubRepoItem; webhookInstalled: boolean }>(
       `/api/projects/${enc(projectId)}/github-repos`,
       {
         method: "POST",
-        body: JSON.stringify({ repoFullName }),
+        body: JSON.stringify({ repoFullName, provider }),
       }
     );
   },

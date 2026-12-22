@@ -391,16 +391,23 @@ export function createOrbitMcpServer(
     {
       title: "查看项目 Git 联动配置",
       description:
-        "查看指定项目的 GitHub 代码仓绑定状态、Webhook 接收配置、未归属统计及全量 Git 动作记录（密钥自动脱敏）。",
+        "查看指定项目的 GitHub / Gitee 代码仓绑定状态、Webhook 接收配置、未归属统计及最新 Git 动作记录（密钥自动脱敏）。",
       inputSchema: {
         project: z.string().describe("项目 ID 或 Key（例如 CORE）"),
+        limit: z
+          .number()
+          .int()
+          .min(1)
+          .max(2000)
+          .optional()
+          .describe("可选：返回最新 Git 动作条数上限，默认 500"),
       },
       annotations: READ_ANNOTATIONS,
     },
-    async ({ project }) =>
+    async ({ project, limit }) =>
       safeTool(async () => {
         const proj = await projectService.resolveProjectId(actor, project);
-        return gitWebhookService.getProjectGitIntegration(actor, proj.id, origin);
+        return gitWebhookService.getProjectGitIntegration(actor, proj.id, origin, { limit });
       })
   );
 
@@ -409,13 +416,17 @@ export function createOrbitMcpServer(
     {
       title: "查询项目全量 Git 动作",
       description:
-        "全量查询项目下的所有 Git 动作（Commit / PR / Branch / Tag / Release / Merge / Revert 等），支持按归属状态筛选（例如 attribution=\"unlinked\" 查出所有尚未归属任务的 Git 动作）。",
+        "查询项目下的 Git 动作（Commit / PR / Branch / Tag / Release / Merge / Revert 等），支持按平台（GITHUB / GITEE / GIT）与归属状态筛选（例如 attribution=\"unlinked\" 查出所有尚未归属任务的 Git 动作）。",
       inputSchema: {
         project: z.string().describe("项目 ID 或 Key（例如 CORE）"),
         attribution: z
           .enum(["all", "unlinked", "linked"])
           .optional()
           .describe("按任务归属状态筛选：all（全部，默认）、unlinked（仅未归属）、linked（仅已归属）"),
+        provider: z
+          .enum(["GITHUB", "GITEE", "GIT"])
+          .optional()
+          .describe("可选：按代码平台来源筛选"),
         kind: z
           .enum(["COMMIT", "PR", "BRANCH", "TAG", "RELEASE", "MERGE", "REVERT", "OTHER"])
           .optional()
@@ -423,17 +434,26 @@ export function createOrbitMcpServer(
         repoFullName: z.string().optional().describe("可选：按仓库全名筛选，如 owner/repo"),
         task: z.string().optional().describe("可选：仅看归属到指定任务 ID 或编号（如 CORE-8）的动作"),
         search: z.string().optional().describe("可选：按 ref / 标题 / 作者 / 仓库名关键词搜索"),
+        limit: z
+          .number()
+          .int()
+          .min(1)
+          .max(2000)
+          .optional()
+          .describe("可选：返回条数上限（1~2000）"),
       },
       annotations: READ_ANNOTATIONS,
     },
-    async ({ project, attribution, kind, repoFullName, task, search }) =>
+    async ({ project, attribution, provider, kind, repoFullName, task, search, limit }) =>
       safeTool(() =>
         gitWebhookService.listProjectGitEvents(actor, project, {
           attribution,
+          provider,
           kind,
           repoFullName,
           taskIdOrKey: task,
           search,
+          limit,
         })
       )
   );
@@ -723,7 +743,7 @@ export function createOrbitMcpServer(
                 kind: z
                   .enum(["COMMIT", "PR", "BRANCH", "TAG", "RELEASE", "MERGE", "REVERT", "OTHER"])
                   .optional()
-                  .describe("Git 动作类型，默认 COMMIT（传 GitHub 链接时可自动推断）"),
+                  .describe("Git 动作类型，默认 COMMIT（传 GitHub / Gitee 链接时可自动推断）"),
                 ref: z
                   .string()
                   .optional()
@@ -735,13 +755,19 @@ export function createOrbitMcpServer(
                   .string()
                   .optional()
                   .describe("可选：仓库全名 owner/repo（项目仅绑定 1 个仓库时可省略自动补全）"),
-                url: z.string().optional().describe("可选：GitHub Commit / PR / Branch / Release 链接"),
+                url: z
+                  .string()
+                  .optional()
+                  .describe("可选：GitHub / Gitee Commit / PR / Branch / Release 链接"),
                 state: z
                   .string()
                   .optional()
                   .describe("可选：动作状态，如 COMMITTED / PUSHED / OPEN / MERGED / CLOSED / ACTIVE / PUBLISHED"),
                 author: z.string().optional().describe("可选：提交者或动作执行者，默认当前成员"),
-                provider: z.enum(["GITHUB", "GIT"]).optional().describe("可选：来源，默认按仓库/链接自动推断"),
+                provider: z
+                  .enum(["GITHUB", "GITEE", "GIT"])
+                  .optional()
+                  .describe("可选：来源（GITHUB / GITEE / GIT），默认按仓库/链接自动推断"),
                 occurredAt: z.string().optional().describe("可选：动作真实发生时间（ISO-8601 字符串）"),
                 metadata: z.record(z.unknown()).optional().describe("可选：附加上下文（如分支名、变更文件摘要等）"),
               })
