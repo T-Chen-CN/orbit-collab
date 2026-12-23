@@ -46,9 +46,63 @@ export const projectsApi = {
     });
   },
 
-  create(input: { key: string; name: string; description?: string; color?: string }) {
+  create(input: {
+    key: string;
+    name: string;
+    description?: string;
+    color?: string;
+    startDate?: string | null;
+    targetDate?: string | null;
+  }) {
     return apiFetch<{ project: { id: string; name: string } }>("/api/projects", {
       method: "POST",
+      body: JSON.stringify(input),
+    });
+  },
+
+  update(
+    projectId: string,
+    input: {
+      name?: string;
+      description?: string;
+      color?: string;
+      startDate?: string | null;
+      targetDate?: string | null;
+    }
+  ) {
+    return apiFetch<{
+      project: {
+        id: string;
+        key: string;
+        name: string;
+        description: string;
+        color: string;
+        startDate: string | null;
+        targetDate: string | null;
+      };
+    }>(`/api/projects/${enc(projectId)}`, {
+      method: "PATCH",
+      body: JSON.stringify(input),
+    });
+  },
+
+  delete(
+    projectId: string,
+    input: {
+      confirmKey: string;
+      confirmPhrase: string;
+    }
+  ) {
+    return apiFetch<{
+      deleted: boolean;
+      projectId: string;
+      projectKey: string;
+      projectName: string;
+      deletedTaskCount: number;
+      remoteWebhooksRemoved: number;
+      webhookWarnings: string[];
+    }>(`/api/projects/${enc(projectId)}`, {
+      method: "DELETE",
       body: JSON.stringify(input),
     });
   },

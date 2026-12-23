@@ -80,10 +80,12 @@ import {
 import {
   createModule,
   createProject,
+  deleteProject,
   deleteWorkflowStatus,
   getProjectWorkspace,
   listProjects,
   reorderWorkflowStatuses,
+  updateProject,
 } from "@/server/services/project.service";
 import { clearRateLimitStoreForTests } from "@/server/security/rate-limit";
 import { getTimeReport } from "@/server/services/report.service";
@@ -1232,7 +1234,7 @@ describe("PostgreSQL Integration: MCP Server Protocol & Role-Scoped Tools", () =
     ]);
 
     const adminTools = await adminClient.listTools();
-    expect(adminTools.tools).toHaveLength(33);
+    expect(adminTools.tools).toHaveLength(34);
     const destructiveNames = adminTools.tools
       .filter((t) => t.annotations?.destructiveHint === true)
       .map((t) => t.name)
@@ -1316,6 +1318,70 @@ describe("PostgreSQL Integration: MCP Server Protocol & Role-Scoped Tools", () =
     });
     expect(delStatusCall.isError).not.toBe(true);
     expect(await prisma.workflowStatus.findUnique({ where: { id: addedStatus.id } })).toBeNull();
+
+    // Project settings update via MCP & direct service validation
+    const updateProjCall = await adminClient.callTool({
+      name: "update_project",
+      arguments: {
+        project: proj.key,
+        name: "MCP 核心协作引擎 V2",
+        description: "升级后的项目目标说明",
+        color: "#0ea5e9",
+        startDate: "2026-06-01",
+        targetDate: "2026-07-15",
+      },
+    });
+    expect(updateProjCall.isError).not.toBe(true);
+    const updatedProjRow = await prisma.project.findUniqueOrThrow({ where: { id: proj.id } });
+    expect(updatedProjRow.name).toBe("MCP 核心协作引擎 V2");
+    expect(updatedProjRow.color).toBe("#0ea5e9");
+    await expect(
+      updateProject(adminActor, proj.id, { startDate: "2026-08-01", targetDate: "2026-07-01" })
+    ).rejects.toThrow(AppError);
+
+    // Anti-misdeletion gates on deleteProject:
+    // 1) Scoped MCP token attached to proj.id so we verify pruning does NOT widen scope to null
+    const scopedToken = await issueTestOAuthToken(adminActor, {
+      name: "Scoped Only MCP",
+      scopes: ["read", "write"],
+      allowedProjectIds: [proj.id],
+    });
+    // 2) Even ADMIN AGENT token is strictly blocked from deleting projects (HUMAN_ONLY_OPERATION)
+    await expect(
+      deleteProject(adminAgent, proj.id, { confirmKey: "MCP", confirmPhrase: "DELETE MCP" })
+    ).rejects.toThrow(PermissionError);
+    // 3) Case-sensitive exact phrase required (lowercase or wrong phrase rejected)
+    await expect(
+      deleteProject(adminActor, proj.id, { confirmKey: "MCP", confirmPhrase: "delete mcp" })
+    ).rejects.toThrow(AppError);
+    await expect(
+      deleteProject(adminActor, proj.id, { confirmKey: "MCP", confirmPhrase: "MCP" })
+    ).rejects.toThrow(AppError);
+    // 4) Human ADMIN with exact phrase deletes project + existing tasks cleanly and writes global audit log
+    const seedTaskBeforeDelete = await adminClient.callTool({
+      name: "create_task",
+      arguments: {
+        project: proj.key,
+        title: "验证带任务级联删除无外键冲突",
+        estimatedHours: 2,
+      },
+    });
+    expect(seedTaskBeforeDelete.isError).not.toBe(true);
+
+    const delRes = await deleteProject(adminActor, proj.id, {
+      confirmKey: "MCP",
+      confirmPhrase: "DELETE MCP",
+    });
+    expect(delRes.deleted).toBe(true);
+    expect(delRes.deletedTaskCount).toBe(1);
+    expect(await prisma.project.findUnique({ where: { id: proj.id } })).toBeNull();
+    expect(await prisma.task.count({ where: { projectId: proj.id } })).toBe(0);
+    const prunedToken = await prisma.mcpToken.findUniqueOrThrow({ where: { id: scopedToken.id } });
+    expect(prunedToken.allowedProjectIdsJson).toBe("[]");
+    const globalAudit = await prisma.activityLog.findFirst({
+      where: { action: "PROJECT_DELETED", projectId: null },
+    });
+    expect(globalAudit?.summary).toContain("MCP 核心协作引擎 V2 (MCP)");
 
     await adminClient.close();
     await adminServer.close();

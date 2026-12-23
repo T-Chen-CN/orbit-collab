@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { requireActor } from "@/server/auth/session";
-import { handleApiError, ok } from "@/server/http";
+import { handleApiError, ok, readBoundedJson } from "@/server/http";
 import { enforceKeyRateLimit, getClientIp } from "@/server/security/rate-limit";
 import { pollGitHubDeviceFlow } from "@/server/services/github-oauth.service";
 
@@ -16,7 +16,7 @@ export async function POST(request: Request) {
     const actor = await requireActor(request);
     const ip = getClientIp(request);
     enforceKeyRateLimit("github-device-poll", `${actor.userId}:${ip}`, 60, 60_000);
-    const { flowId } = pollSchema.parse(await request.json());
+    const { flowId } = pollSchema.parse(await readBoundedJson(request));
     const result = await pollGitHubDeviceFlow(actor, flowId);
     return ok(result);
   } catch (err) {

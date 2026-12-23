@@ -24,10 +24,13 @@ import {
 } from "@/server/security/rate-limit";
 import {
   classifyCommitKind,
+  computeGiteeSignature,
   computeGitHubSignature,
+  inferGiteeEventUrl,
   inferGitHubEventUrl,
   normalizeGitKind,
   normalizeGitRef,
+  parseGiteeEventUrl,
   parseGitHubEventUrl,
   parseGitWebhookEvents,
   sanitizeHttpUrl,
@@ -519,6 +522,29 @@ describe("MCP Role & Token Permission Guard", () => {
     expect(isSelfAssignedOnly(memberHuman)).toBe(true);
     expect(isSelfAssignedOnly(adminHuman)).toBe(false);
 
+    // ADMIN OAuth token constrained with onlyAssignedToSelf=true MUST be strictly sandboxed to own tasks
+    const sandboxedAdminAgent: ActorContext = {
+      ...adminHuman,
+      actorType: "AGENT",
+      tokenName: "Sandboxed Agent",
+      onlyAssignedToSelf: true,
+    };
+    expect(isSelfAssignedOnly(sandboxedAdminAgent)).toBe(true);
+    expect(() =>
+      assertTaskWriteAccess(sandboxedAdminAgent, {
+        projectId: "proj-A",
+        assigneeId: "m1",
+        creatorId: "a1",
+      })
+    ).toThrow(PermissionError);
+    expect(() =>
+      assertTaskWriteAccess(sandboxedAdminAgent, {
+        projectId: "proj-A",
+        assigneeId: "a1",
+        creatorId: "a1",
+      })
+    ).not.toThrow();
+
     // Assigned to self -> allowed
     expect(() =>
       assertTaskWriteAccess(memberHuman, {
@@ -759,6 +785,24 @@ describe("Git Event Normalization, Signature Verification, URL Sanitization & Fu
     expect(inferGitHubEventUrl("acme/web", "RELEASE", "v1.5.0")).toBe(
       "https://github.com/acme/web/releases/tag/v1.5.0"
     );
+
+    // Gitee URL parsing & plural /pulls/{n} inference
+    expect(
+      parseGiteeEventUrl("https://gitee.com/acme-cn/orbit-engine/commit/ABCDEF123456")
+    ).toEqual({
+      repoFullName: "acme-cn/orbit-engine",
+      kind: "COMMIT",
+      ref: "abcdef1",
+      fullSha: "abcdef123456",
+    });
+    expect(parseGiteeEventUrl("https://gitee.com/acme-cn/orbit-engine/pulls/19")).toEqual({
+      repoFullName: "acme-cn/orbit-engine",
+      kind: "PR",
+      ref: "PR #19",
+    });
+    expect(inferGiteeEventUrl("acme-cn/orbit-engine", "PR", "PR #19")).toBe(
+      "https://gitee.com/acme-cn/orbit-engine/pulls/19"
+    );
   });
 
   it("sanitizes untrusted webhook URLs to http/https only", () => {
@@ -790,6 +834,32 @@ describe("Git Event Normalization, Signature Verification, URL Sanitization & Fu
     });
     expect(verifyGitWebhookSignature(genericHeaders, body, secret)).toBe(true);
     expect(verifyGitWebhookSignature(genericHeaders, body, "wrong")).toBe(false);
+
+    // Gitee Password Mode (X-Gitee-Token == secret)
+    const giteePwdHeaders = new Headers({
+      "x-gitee-event": "Push Hook",
+      "x-gitee-token": secret,
+    });
+    expect(verifyGitWebhookSignature(giteePwdHeaders, body, secret)).toBe(true);
+    expect(verifyGitWebhookSignature(giteePwdHeaders, body, "wrong")).toBe(false);
+
+    // Gitee Signing Secret Mode (X-Gitee-Timestamp + Base64 HMAC-SHA256)
+    const tsNow = String(Date.now());
+    const giteeSignedHeaders = new Headers({
+      "x-gitee-event": "Push Hook",
+      "x-gitee-timestamp": tsNow,
+      "x-gitee-token": computeGiteeSignature(tsNow, secret),
+    });
+    expect(verifyGitWebhookSignature(giteeSignedHeaders, body, secret)).toBe(true);
+
+    // Stale replay (> 1h old) MUST be rejected
+    const staleTs = String(Date.now() - 2 * 3600 * 1000);
+    const giteeStaleHeaders = new Headers({
+      "x-gitee-event": "Push Hook",
+      "x-gitee-timestamp": staleTs,
+      "x-gitee-token": computeGiteeSignature(staleTs, secret),
+    });
+    expect(verifyGitWebhookSignature(giteeStaleHeaders, body, secret)).toBe(false);
   });
 
   it("captures ALL GitHub webhook actions (all push commits without cap, PR, branch, tag, release) and strips dangerous URLs", () => {

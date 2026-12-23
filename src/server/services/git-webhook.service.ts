@@ -12,11 +12,21 @@ import type {
   GitHubRepoSyncResult,
   GitIntegrationPayload,
   GitProvider,
+  HostingProvider,
   ProjectGitHubRepoItem,
   ProjectGitHubWebhookStatus,
   TaskGitLinkItem,
 } from "@/shared/types/orbit";
 import { emitRealtime, writeActivityLog } from "./activity.service";
+import {
+  assertHumanAdminForGitee,
+  deleteGiteeRepoWebhook,
+  fetchGiteeRepoMetadata,
+  fetchGiteeRepoRecentActivity,
+  getActiveGiteeTokenOrThrow,
+  getGiteeConnectionStatus,
+  upsertGiteeRepoWebhook,
+} from "./gitee.service";
 import {
   assertHumanAdminForGitHub,
   deleteGitHubRepoWebhook,
@@ -260,6 +270,117 @@ export function inferGitHubEventUrl(
   return "";
 }
 
+export function parseGiteeEventUrl(rawUrl: string): {
+  repoFullName?: string;
+  kind?: GitEventKind;
+  ref?: string;
+  fullSha?: string;
+} {
+  const safe = sanitizeHttpUrl(rawUrl);
+  if (!safe) return {};
+  try {
+    const parsed = new URL(safe);
+    if (parsed.hostname.toLowerCase() !== "gitee.com") return {};
+    const segments = parsed.pathname.split("/").filter(Boolean);
+    if (segments.length < 2) return {};
+    const owner = segments[0];
+    const repo = segments[1].replace(/\.git$/i, "");
+    const repoFullName = `${owner}/${repo}`;
+    if (segments.length < 4) return { repoFullName };
+    const section = segments[2].toLowerCase();
+
+    if ((section === "commit" || section === "commits") && segments[3]) {
+      const sha = segments[3];
+      return {
+        repoFullName,
+        kind: "COMMIT",
+        ref: /^[0-9a-f]{7,40}$/i.test(sha) ? sha.toLowerCase().slice(0, 7) : sha,
+        fullSha: /^[0-9a-f]{8,40}$/i.test(sha) ? sha.toLowerCase() : undefined,
+      };
+    }
+    if ((section === "pulls" || section === "pull") && segments[3] && /^\d+$/.test(segments[3])) {
+      return {
+        repoFullName,
+        kind: "PR",
+        ref: `PR #${segments[3]}`,
+      };
+    }
+    if (section === "tree" && segments[3]) {
+      return {
+        repoFullName,
+        kind: "BRANCH",
+        ref: decodeURIComponent(segments.slice(3).join("/")),
+      };
+    }
+    if (section === "releases" && segments[3]?.toLowerCase() === "tag" && segments[4]) {
+      return {
+        repoFullName,
+        kind: "RELEASE",
+        ref: decodeURIComponent(segments.slice(4).join("/")),
+      };
+    }
+    if (section === "tags" && segments[3]) {
+      return {
+        repoFullName,
+        kind: "TAG",
+        ref: decodeURIComponent(segments.slice(3).join("/")),
+      };
+    }
+    return { repoFullName };
+  } catch {
+    return {};
+  }
+}
+
+export function inferGiteeEventUrl(
+  repoFullName: string,
+  kind: GitEventKind,
+  ref: string,
+  fullSha?: string
+): string {
+  const trimmedRepo = repoFullName.trim().replace(/\.git$/i, "");
+  if (!/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,99}\/[a-zA-Z0-9._-]{1,100}$/.test(trimmedRepo)) {
+    return "";
+  }
+  const base = `https://gitee.com/${trimmedRepo}`;
+  if (COMMIT_LIKE_KINDS.has(kind)) {
+    const target = fullSha || ref;
+    if (/^[0-9a-f]{7,40}$/i.test(target)) {
+      return `${base}/commit/${encodeURIComponent(target)}`;
+    }
+    return "";
+  }
+  if (kind === "PR") {
+    const m = /^PR #(\d+)$/i.exec(ref);
+    return m ? `${base}/pulls/${m[1]}` : "";
+  }
+  if (kind === "BRANCH") {
+    return `${base}/tree/${encodeURIComponent(ref)}`;
+  }
+  if (kind === "TAG" || kind === "RELEASE") {
+    return `${base}/releases/tag/${encodeURIComponent(ref)}`;
+  }
+  return "";
+}
+
+export function parseHostingEventUrl(rawUrl: string): {
+  provider?: HostingProvider;
+  repoFullName?: string;
+  kind?: GitEventKind;
+  ref?: string;
+  fullSha?: string;
+} {
+  const gh = parseGitHubEventUrl(rawUrl);
+  if (gh.repoFullName) {
+    return { provider: "GITHUB", ...gh };
+  }
+  const ge = parseGiteeEventUrl(rawUrl);
+  if (ge.repoFullName) {
+    return { provider: "GITEE", ...ge };
+  }
+  return {};
+}
+
 function defaultStateForKind(kind: GitEventKind): string {
   switch (kind) {
     case "COMMIT":
@@ -284,6 +405,13 @@ export function computeGitHubSignature(rawBody: string, secret: string): string 
   return `sha256=${digest}`;
 }
 
+export function computeGiteeSignature(timestamp: string, secret: string): string {
+  return crypto
+    .createHmac("sha256", secret)
+    .update(`${timestamp}\n${secret}`)
+    .digest("base64");
+}
+
 export function verifyGitWebhookSignature(
   headers: Headers,
   rawBody: string,
@@ -295,8 +423,43 @@ export function verifyGitWebhookSignature(
   if (generic && safeEqualString(generic, secret)) return true;
 
   const sig = headers.get("x-hub-signature-256") ?? "";
-  if (!sig.startsWith("sha256=")) return false;
-  return safeEqualString(sig, computeGitHubSignature(rawBody, secret));
+  if (sig.startsWith("sha256=") && safeEqualString(sig, computeGitHubSignature(rawBody, secret))) {
+    return true;
+  }
+
+  // Gitee dual-mode webhook verification:
+  // 1) Password mode (encryption_type = 0): X-Gitee-Token === secret
+  // 2) Signing key mode (encryption_type = 1): X-Gitee-Token === Base64(HMAC-SHA256(secret, `${timestamp}\n${secret}`))
+  const giteeToken = (headers.get("x-gitee-token") ?? "").trim();
+  if (giteeToken) {
+    if (safeEqualString(giteeToken, secret)) {
+      return true;
+    }
+    const tsRaw = (headers.get("x-gitee-timestamp") ?? "").trim();
+    if (/^\d{10,16}$/.test(tsRaw)) {
+      const tsNum = Number(tsRaw);
+      const tsMs = tsRaw.length <= 10 ? tsNum * 1000 : tsNum;
+      if (Number.isFinite(tsMs) && Math.abs(Date.now() - tsMs) <= 60 * 60 * 1000) {
+        if (safeEqualString(giteeToken, computeGiteeSignature(tsRaw, secret))) {
+          return true;
+        }
+      }
+    }
+  }
+
+  return false;
+}
+
+function detectWebhookProvider(headers: Headers, body: Record<string, unknown>): HostingProvider {
+  if (
+    headers.get("x-gitee-event") ||
+    headers.get("x-gitee-ping") ||
+    headers.get("x-gitee-token") ||
+    typeof body.hook_name === "string"
+  ) {
+    return "GITEE";
+  }
+  return "GITHUB";
 }
 
 function extractRepoFullName(body: Record<string, unknown>): string {
@@ -308,6 +471,45 @@ function extractRepoFullName(body: Record<string, unknown>): string {
   return fullName.slice(0, 150);
 }
 
+function extractGiteeRepoFullName(body: Record<string, unknown>): string {
+  const projObj =
+    body.project && typeof body.project === "object"
+      ? (body.project as Record<string, unknown>)
+      : undefined;
+  const repoObj =
+    body.repository && typeof body.repository === "object"
+      ? (body.repository as Record<string, unknown>)
+      : undefined;
+
+  for (const candidate of [projObj?.path_with_namespace, repoObj?.path_with_namespace]) {
+    if (typeof candidate === "string" && /^[^/\s]+\/[^/\s]+$/.test(candidate.trim())) {
+      return candidate.trim().replace(/\.git$/i, "").slice(0, 150);
+    }
+  }
+
+  for (const urlCandidate of [
+    projObj?.html_url,
+    projObj?.git_http_url,
+    projObj?.url,
+    repoObj?.html_url,
+    repoObj?.git_http_url,
+    repoObj?.url,
+  ]) {
+    if (typeof urlCandidate === "string") {
+      const parsed = parseGiteeEventUrl(urlCandidate);
+      if (parsed.repoFullName && /^[^/\s]+\/[^/\s]+$/.test(parsed.repoFullName)) {
+        return parsed.repoFullName.slice(0, 150);
+      }
+    }
+  }
+
+  const fallback = typeof repoObj?.full_name === "string" ? repoObj.full_name.trim() : "";
+  if (/^[^/\s]+\/[^/\s]+$/.test(fallback)) {
+    return fallback.replace(/\.git$/i, "").slice(0, 150);
+  }
+  return "";
+}
+
 function extractSenderLogin(body: Record<string, unknown>): string {
   const sender =
     body.sender && typeof body.sender === "object"
@@ -317,7 +519,214 @@ function extractSenderLogin(body: Record<string, unknown>): string {
     body.pusher && typeof body.pusher === "object"
       ? (body.pusher as Record<string, unknown>)
       : undefined;
-  return String(sender?.login ?? pusher?.name ?? "Developer").slice(0, 100);
+  return String(
+    sender?.login ?? sender?.user_name ?? sender?.name ?? pusher?.name ?? body.user_name ?? "Developer"
+  ).slice(0, 100);
+}
+
+function isAllZeroGitSha(raw: unknown): boolean {
+  return typeof raw === "string" && /^0{7,40}$/.test(raw.trim());
+}
+
+function parseGiteeWebhookEvents(
+  headers: Headers,
+  body: Record<string, unknown>
+): NormalizedGitEvent[] {
+  const giteePing = (headers.get("x-gitee-ping") ?? "").toLowerCase();
+  const giteeEvent = (headers.get("x-gitee-event") ?? "").toLowerCase().trim();
+  const hookName = typeof body.hook_name === "string" ? body.hook_name.toLowerCase().trim() : "";
+  if (giteePing === "true" || giteeEvent === "ping") {
+    return [];
+  }
+
+  const repoFullName = extractGiteeRepoFullName(body);
+  const senderLogin = extractSenderLogin(body);
+  const events: NormalizedGitEvent[] = [];
+  const rawRef = typeof body.ref === "string" ? body.ref : "";
+
+  // 1. Tag Push Hook
+  if (
+    giteeEvent === "tag push hook" ||
+    hookName === "tag_push_hooks" ||
+    rawRef.startsWith("refs/tags/")
+  ) {
+    const tagName = rawRef.replace(/^refs\/tags\//, "").trim();
+    if (tagName) {
+      const isDelete = body.deleted === true || isAllZeroGitSha(body.after);
+      events.push({
+        provider: "GITEE",
+        repoFullName,
+        kind: "TAG",
+        ref: tagName.slice(0, 160),
+        title: `${isDelete ? "删除" : "创建"}标签 ${tagName}`.slice(0, 240),
+        url: isDelete ? "" : inferGiteeEventUrl(repoFullName, "TAG", tagName),
+        state: isDelete ? "DELETED" : "CREATED",
+        author: senderLogin,
+        occurredAt: new Date(),
+        metadata: { action: isDelete ? "deleted" : "created", refType: "tag" },
+      });
+    }
+    return events;
+  }
+
+  // 2. Push Hook -> all commits + branch create/delete
+  if (
+    giteeEvent === "push hook" ||
+    hookName === "push_hooks" ||
+    (!giteeEvent && !hookName && Array.isArray(body.commits))
+  ) {
+    const branchRef = rawRef.replace(/^refs\/heads\//, "");
+    const rawCommits = Array.isArray(body.commits) ? body.commits : [];
+
+    for (const item of rawCommits) {
+      if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+      const raw = item as Record<string, unknown>;
+      const fullShaRaw = String(raw.id ?? raw.sha ?? "").trim();
+      const shortSha = fullShaRaw ? fullShaRaw.toLowerCase().slice(0, 7) : "commit";
+      const message = String(raw.message ?? "").trim();
+      const firstLine = message.split("\n")[0] || shortSha;
+      const authorObj =
+        raw.author && typeof raw.author === "object"
+          ? (raw.author as Record<string, unknown>)
+          : undefined;
+      const author = String(
+        authorObj?.user_name ?? authorObj?.username ?? authorObj?.name ?? senderLogin
+      ).slice(0, 100);
+      const kind = classifyCommitKind(message);
+      const url =
+        sanitizeHttpUrl(raw.url) ||
+        inferGiteeEventUrl(repoFullName, kind, shortSha, fullShaRaw || undefined);
+
+      events.push({
+        provider: "GITEE",
+        repoFullName,
+        kind,
+        ref: shortSha,
+        title: firstLine.slice(0, 240),
+        url,
+        state: "PUSHED",
+        author,
+        occurredAt: parseDateSafe(raw.timestamp) ?? new Date(),
+        metadata: {
+          ...(fullShaRaw ? { fullSha: fullShaRaw } : {}),
+          ...(branchRef ? { branch: branchRef } : {}),
+        },
+      });
+    }
+
+    if (rawCommits.length === 0 && rawRef.startsWith("refs/heads/") && branchRef) {
+      const isDeleted = body.deleted === true || isAllZeroGitSha(body.after);
+      const isCreated = body.created === true || isAllZeroGitSha(body.before);
+      if (isDeleted) {
+        events.push({
+          provider: "GITEE",
+          repoFullName,
+          kind: "BRANCH",
+          ref: branchRef.slice(0, 160),
+          title: `删除分支 ${branchRef}`.slice(0, 240),
+          url: "",
+          state: "DELETED",
+          author: senderLogin,
+          occurredAt: new Date(),
+          metadata: { action: "deleted" },
+        });
+      } else if (isCreated) {
+        events.push({
+          provider: "GITEE",
+          repoFullName,
+          kind: "BRANCH",
+          ref: branchRef.slice(0, 160),
+          title: `创建分支 ${branchRef}`.slice(0, 240),
+          url: inferGiteeEventUrl(repoFullName, "BRANCH", branchRef),
+          state: "ACTIVE",
+          author: senderLogin,
+          occurredAt: new Date(),
+          metadata: { action: "created" },
+        });
+      }
+    }
+
+    return events;
+  }
+
+  // 3. Pull Request / Merge Request Hook
+  if (
+    giteeEvent === "merge request hook" ||
+    hookName === "merge_request_hooks" ||
+    (body.pull_request && typeof body.pull_request === "object") ||
+    (body.merge_request && typeof body.merge_request === "object")
+  ) {
+    const pr = ((body.pull_request ?? body.merge_request) ?? {}) as Record<string, unknown>;
+    const action = String(body.action ?? body.state ?? "").toLowerCase();
+    const prRawState = String(pr.state ?? body.state ?? "open").toUpperCase();
+    const merged = Boolean(
+      pr.merged || pr.merged_at || prRawState === "MERGED" || action === "merge"
+    );
+    const isDraft = Boolean(pr.draft);
+    const rawNum = pr.number ?? pr.iid ?? body.iid;
+    const num = rawNum ? `PR #${rawNum}` : "PR";
+    const title = String(pr.title ?? body.title ?? num);
+    const headRef = String(
+      (pr.head && typeof pr.head === "object"
+        ? (pr.head as Record<string, unknown>).ref
+        : undefined) ??
+        body.source_branch ??
+        ""
+    );
+    const baseRef = String(
+      (pr.base && typeof pr.base === "object"
+        ? (pr.base as Record<string, unknown>).ref
+        : undefined) ??
+        body.target_branch ??
+        ""
+    );
+    const userObj =
+      (pr.user && typeof pr.user === "object"
+        ? (pr.user as Record<string, unknown>)
+        : undefined) ??
+      (body.author && typeof body.author === "object"
+        ? (body.author as Record<string, unknown>)
+        : undefined);
+
+    const state = merged
+      ? "MERGED"
+      : prRawState === "CLOSED" || action === "closed" || action === "close"
+        ? "CLOSED"
+        : isDraft
+          ? "DRAFT"
+          : "OPEN";
+
+    events.push({
+      provider: "GITEE",
+      repoFullName,
+      kind: "PR",
+      ref: num,
+      title: title.slice(0, 240),
+      url:
+        sanitizeHttpUrl(pr.html_url ?? body.url) ||
+        inferGiteeEventUrl(repoFullName, "PR", num),
+      state,
+      author: String(
+        userObj?.login ?? userObj?.user_name ?? userObj?.name ?? senderLogin
+      ).slice(0, 100),
+      occurredAt:
+        parseDateSafe(pr.merged_at) ??
+        parseDateSafe(pr.updated_at) ??
+        parseDateSafe(pr.created_at) ??
+        new Date(),
+      metadata: {
+        ...(typeof rawNum === "number" ? { number: rawNum } : {}),
+        ...(headRef ? { headRef } : {}),
+        ...(baseRef ? { baseRef } : {}),
+        ...(action ? { action } : {}),
+        draft: isDraft,
+        merged,
+      },
+    });
+    return events;
+  }
+
+  return events;
 }
 
 /**
@@ -331,6 +740,10 @@ export function parseGitWebhookEvents(
 ): NormalizedGitEvent[] {
   if (!body || typeof body !== "object" || Array.isArray(body)) {
     return [];
+  }
+
+  if (detectWebhookProvider(headers, body) === "GITEE") {
+    return parseGiteeWebhookEvents(headers, body);
   }
 
   const ghEvent = (headers.get("x-github-event") ?? "").toLowerCase();
@@ -545,9 +958,16 @@ export function parseGitWebhookEvents(
   return events;
 }
 
+function normalizeProviderValue(raw: string | null | undefined): GitProvider {
+  if (raw === "GIT") return "GIT";
+  if (raw === "GITEE") return "GITEE";
+  return "GITHUB";
+}
+
 function formatBoundRepo(r: {
   id: string;
   projectId: string;
+  provider?: string;
   githubRepoId: number;
   repoOwner: string;
   repoName: string;
@@ -564,6 +984,7 @@ function formatBoundRepo(r: {
   return {
     id: r.id,
     projectId: r.projectId,
+    provider: r.provider === "GITEE" ? "GITEE" : "GITHUB",
     githubRepoId: r.githubRepoId,
     repoOwner: r.repoOwner,
     repoName: r.repoName,
@@ -617,7 +1038,7 @@ function formatGitEventItem(ev: {
   return {
     id: ev.id,
     projectId: ev.projectId,
-    provider: (ev.provider === "GIT" ? "GIT" : "GITHUB") as GitProvider,
+    provider: normalizeProviderValue(ev.provider),
     repoFullName: ev.repoFullName,
     kind: (GIT_EVENT_KIND_SET.has(ev.kind) ? ev.kind : "OTHER") as GitEventKind,
     ref: ev.ref,
@@ -656,7 +1077,7 @@ export function formatTaskGitLinkItem(tl: {
   return {
     id: tl.id,
     gitEventId: tl.gitEvent.id,
-    provider: (tl.gitEvent.provider === "GIT" ? "GIT" : "GITHUB") as GitProvider,
+    provider: normalizeProviderValue(tl.gitEvent.provider),
     repoFullName: tl.gitEvent.repoFullName,
     kind: (GIT_EVENT_KIND_SET.has(tl.gitEvent.kind) ? tl.gitEvent.kind : "OTHER") as GitEventKind,
     ref: tl.gitEvent.ref,
@@ -707,12 +1128,21 @@ async function resolveProjectForGit(actor: ActorContext, projectIdOrKey: string)
 export async function getProjectGitIntegration(
   actor: ActorContext,
   projectId: string,
-  origin: string
+  origin: string,
+  options?: { limit?: number }
 ): Promise<GitIntegrationPayload> {
   assertScope(actor, "read", "查看代码仓与 Git 动作动态");
   assertProjectAccess(actor, projectId);
 
-  const [project, github] = await Promise.all([
+  const safeGiteeStatus = async () => {
+    try {
+      return await getGiteeConnectionStatus();
+    } catch {
+      return { oauthConfigured: false, patSupported: true, connection: null };
+    }
+  };
+
+  const [project, github, gitee] = await Promise.all([
     prisma.project.findFirst({
       where: {
         id: projectId,
@@ -724,34 +1154,40 @@ export async function getProjectGitIntegration(
       },
     }),
     getGitHubConnectionStatus(),
+    safeGiteeStatus(),
   ]);
 
   if (!project) throw new AppError("项目不存在或无权访问。", 404, "PROJECT_NOT_FOUND");
 
   const config = project.gitConfig;
-  const allEvents = await prisma.gitEvent.findMany({
-    where: { projectId: project.id },
-    orderBy: [{ occurredAt: "desc" }, { createdAt: "desc" }],
-    include: {
-      taskLinks: {
-        orderBy: { createdAt: "asc" },
-        include: {
-          task: {
-            select: {
-              id: true,
-              key: true,
-              title: true,
-              status: { select: { name: true, color: true, category: true } },
+  const take = Math.min(Math.max(options?.limit ?? 500, 1), 2000);
+  const [totalEvents, unlinkedEvents, rawEvents] = await Promise.all([
+    prisma.gitEvent.count({ where: { projectId: project.id } }),
+    prisma.gitEvent.count({ where: { projectId: project.id, taskLinks: { none: {} } } }),
+    prisma.gitEvent.findMany({
+      where: { projectId: project.id },
+      orderBy: [{ occurredAt: "desc" }, { createdAt: "desc" }],
+      take,
+      include: {
+        taskLinks: {
+          orderBy: { createdAt: "asc" },
+          include: {
+            task: {
+              select: {
+                id: true,
+                key: true,
+                title: true,
+                status: { select: { name: true, color: true, category: true } },
+              },
             },
           },
         },
       },
-    },
-  });
+    }),
+  ]);
 
-  const events = allEvents.map(formatGitEventItem);
-  const unlinkedEvents = events.filter((e) => e.isUnlinked).length;
-  const linkedEvents = events.length - unlinkedEvents;
+  const events = rawEvents.map(formatGitEventItem);
+  const linkedEvents = Math.max(0, totalEvents - unlinkedEvents);
   const canSeeSecret = actor.role === "ADMIN" && actor.actorType === "HUMAN";
 
   return {
@@ -759,6 +1195,7 @@ export async function getProjectGitIntegration(
     webhookUrl: `${origin}/api/webhooks/git/${project.key}`,
     isPublicWebhookOrigin: isPublicWebhookOrigin(origin),
     github,
+    gitee,
     boundRepos: project.githubRepos.map(formatBoundRepo),
     config: config
       ? {
@@ -774,40 +1211,52 @@ export async function getProjectGitIntegration(
           secretVisible: canSeeSecret,
         },
     summary: {
-      totalEvents: events.length,
+      totalEvents,
       linkedEvents,
       unlinkedEvents,
     },
     events,
+    truncated: totalEvents > events.length,
   };
 }
 
 /**
- * Full (untruncated) query of all Git events in a project with optional filters
- * (attribution = all | unlinked | linked, kind, repoFullName, task, search).
+ * Queries Git events in a project with optional filters
+ * (attribution = all | unlinked | linked, provider, kind, repoFullName, task, search, limit).
  */
 export async function listProjectGitEvents(
   actor: ActorContext,
   projectIdOrKey: string,
   filters?: {
     attribution?: "all" | "unlinked" | "linked";
+    provider?: GitProvider;
     kind?: string;
     repoFullName?: string;
     taskIdOrKey?: string;
     search?: string;
+    limit?: number;
   }
 ): Promise<{
   projectKey: string;
   summary: { totalEvents: number; linkedEvents: number; unlinkedEvents: number };
   events: GitEventItem[];
+  truncated?: boolean;
 }> {
   assertScope(actor, "read", "查看项目 Git 动作列表");
   const project = await resolveProjectForGit(actor, projectIdOrKey);
 
   const normalizedKind = filters?.kind ? normalizeGitKind(filters.kind) : undefined;
+  const providerFilter =
+    filters?.provider === "GITHUB" || filters?.provider === "GITEE" || filters?.provider === "GIT"
+      ? filters.provider
+      : undefined;
   const repoFilter = filters?.repoFullName?.trim();
   const taskFilter = filters?.taskIdOrKey?.trim();
   const searchFilter = filters?.search?.trim();
+  const take =
+    typeof filters?.limit === "number" && Number.isFinite(filters.limit)
+      ? Math.min(Math.max(Math.floor(filters.limit), 1), 2000)
+      : undefined;
 
   const [allCount, unlinkedCount, rawEvents] = await Promise.all([
     prisma.gitEvent.count({ where: { projectId: project.id } }),
@@ -815,6 +1264,7 @@ export async function listProjectGitEvents(
     prisma.gitEvent.findMany({
       where: {
         projectId: project.id,
+        ...(providerFilter ? { provider: providerFilter } : {}),
         ...(normalizedKind ? { kind: normalizedKind } : {}),
         ...(repoFilter ? { repoFullName: { equals: repoFilter, mode: "insensitive" } } : {}),
         ...(filters?.attribution === "unlinked" ? { taskLinks: { none: {} } } : {}),
@@ -842,6 +1292,7 @@ export async function listProjectGitEvents(
           : {}),
       },
       orderBy: [{ occurredAt: "desc" }, { createdAt: "desc" }],
+      ...(take ? { take } : {}),
       include: {
         taskLinks: {
           orderBy: { createdAt: "asc" },
@@ -860,6 +1311,7 @@ export async function listProjectGitEvents(
     }),
   ]);
 
+  const events = rawEvents.map(formatGitEventItem);
   return {
     projectKey: project.key,
     summary: {
@@ -867,7 +1319,8 @@ export async function listProjectGitEvents(
       linkedEvents: allCount - unlinkedCount,
       unlinkedEvents: unlinkedCount,
     },
-    events: rawEvents.map(formatGitEventItem),
+    events,
+    ...(take ? { truncated: events.length >= take && allCount > events.length } : {}),
   };
 }
 
@@ -919,55 +1372,81 @@ export async function updateProjectGitConfig(
     },
   });
 
-  // When rotating secret, automatically push the new secret to bound GitHub repository webhooks
+  // When rotating secret, automatically push the new secret to bound GitHub & Gitee repository webhooks
   const webhookSyncResults: { repoFullName: string; synced: boolean; error?: string }[] = [];
   if (input.rotateSecret && origin && isPublicWebhookOrigin(origin)) {
     const boundRepos = await prisma.projectGitHubRepo.findMany({
       where: { projectId: project.id, remoteWebhookId: { not: null } },
     });
     if (boundRepos.length > 0) {
-      let token: string | null = null;
-      try {
-        const active = await getActiveGitHubTokenOrThrow();
-        token = active.token;
-      } catch {
-        token = null;
+      let ghToken: string | null = null;
+      let giteeToken: string | null = null;
+      if (boundRepos.some((r) => r.provider !== "GITEE")) {
+        try {
+          ghToken = (await getActiveGitHubTokenOrThrow()).token;
+        } catch {
+          ghToken = null;
+        }
       }
-      if (token) {
-        const webhookUrl = `${origin}/api/webhooks/git/${project.key}`;
-        for (const repo of boundRepos) {
-          try {
-            const { hookId } = await upsertGitHubRepoWebhook(
-              token,
-              repo.repoFullName,
-              webhookUrl,
-              updated.webhookSecret,
-              repo.remoteWebhookId
-            );
-            await prisma.projectGitHubRepo.update({
-              where: { id: repo.id },
-              data: {
-                remoteWebhookId: hookId,
-                webhookStatus: "ACTIVE",
-                webhookError: "",
-              },
-            });
-            webhookSyncResults.push({ repoFullName: repo.repoFullName, synced: true });
-          } catch (err) {
-            const message = err instanceof Error ? err.message : "远端 Webhook 密钥同步失败";
-            await prisma.projectGitHubRepo.update({
-              where: { id: repo.id },
-              data: {
-                webhookStatus: "FAILED",
-                webhookError: message.slice(0, 300),
-              },
-            });
-            webhookSyncResults.push({
-              repoFullName: repo.repoFullName,
-              synced: false,
-              error: message,
-            });
-          }
+      if (boundRepos.some((r) => r.provider === "GITEE")) {
+        try {
+          giteeToken = (await getActiveGiteeTokenOrThrow()).token;
+        } catch {
+          giteeToken = null;
+        }
+      }
+
+      const webhookUrl = `${origin}/api/webhooks/git/${project.key}`;
+      for (const repo of boundRepos) {
+        const isGitee = repo.provider === "GITEE";
+        const token = isGitee ? giteeToken : ghToken;
+        if (!token) {
+          webhookSyncResults.push({
+            repoFullName: repo.repoFullName,
+            synced: false,
+            error: `尚未连接 ${isGitee ? "Gitee" : "GitHub"} 授权令牌`,
+          });
+          continue;
+        }
+        try {
+          const { hookId } = isGitee
+            ? await upsertGiteeRepoWebhook(
+                token,
+                repo.repoFullName,
+                webhookUrl,
+                updated.webhookSecret,
+                repo.remoteWebhookId
+              )
+            : await upsertGitHubRepoWebhook(
+                token,
+                repo.repoFullName,
+                webhookUrl,
+                updated.webhookSecret,
+                repo.remoteWebhookId
+              );
+          await prisma.projectGitHubRepo.update({
+            where: { id: repo.id },
+            data: {
+              remoteWebhookId: hookId,
+              webhookStatus: "ACTIVE",
+              webhookError: "",
+            },
+          });
+          webhookSyncResults.push({ repoFullName: repo.repoFullName, synced: true });
+        } catch (err) {
+          const message = err instanceof Error ? err.message : "远端 Webhook 密钥同步失败";
+          await prisma.projectGitHubRepo.update({
+            where: { id: repo.id },
+            data: {
+              webhookStatus: "FAILED",
+              webhookError: message.slice(0, 300),
+            },
+          });
+          webhookSyncResults.push({
+            repoFullName: repo.repoFullName,
+            synced: false,
+            error: message,
+          });
         }
       }
     }
@@ -987,16 +1466,23 @@ export async function updateProjectGitConfig(
 }
 
 /**
- * Binds a GitHub repository to an Orbit project and automatically installs the GitHub Webhook
+ * Binds a GitHub or Gitee repository to an Orbit project and automatically installs the platform Webhook
  * when Orbit is hosted on a publicly reachable origin.
  */
 export async function bindProjectGitHubRepo(
   actor: ActorContext,
   projectId: string,
   repoFullName: string,
-  origin: string
+  origin: string,
+  provider: HostingProvider = "GITHUB"
 ): Promise<{ repo: ProjectGitHubRepoItem; webhookInstalled: boolean }> {
-  assertHumanAdminForGitHub(actor, "绑定 GitHub 仓库");
+  const isGitee = provider === "GITEE";
+  const platformLabel = isGitee ? "Gitee" : "GitHub";
+  if (isGitee) {
+    assertHumanAdminForGitee(actor, "绑定 Gitee 仓库");
+  } else {
+    assertHumanAdminForGitHub(actor, "绑定 GitHub 仓库");
+  }
   assertProjectAccess(actor, projectId);
 
   const project = await prisma.project.findFirst({
@@ -1008,14 +1494,19 @@ export async function bindProjectGitHubRepo(
   });
   if (!project) throw new AppError("项目不存在或无权访问。", 404, "PROJECT_NOT_FOUND");
 
-  const { token } = await getActiveGitHubTokenOrThrow();
-  const meta = await fetchGitHubRepoMetadata(token, repoFullName);
+  const { token } = isGitee
+    ? await getActiveGiteeTokenOrThrow()
+    : await getActiveGitHubTokenOrThrow();
+  const meta = isGitee
+    ? await fetchGiteeRepoMetadata(token, repoFullName)
+    : await fetchGitHubRepoMetadata(token, repoFullName);
   const config = await ensureProjectGitConfigForWrite(project.id);
 
   const existingBinding = await prisma.projectGitHubRepo.findUnique({
     where: {
-      projectId_repoFullName: {
+      projectId_provider_repoFullName: {
         projectId: project.id,
+        provider,
         repoFullName: meta.fullName,
       },
     },
@@ -1029,13 +1520,21 @@ export async function bindProjectGitHubRepo(
   if (isPublicWebhookOrigin(origin)) {
     const webhookUrl = `${origin}/api/webhooks/git/${project.key}`;
     try {
-      const { hookId } = await upsertGitHubRepoWebhook(
-        token,
-        meta.fullName,
-        webhookUrl,
-        config.webhookSecret,
-        existingBinding?.remoteWebhookId
-      );
+      const { hookId } = isGitee
+        ? await upsertGiteeRepoWebhook(
+            token,
+            meta.fullName,
+            webhookUrl,
+            config.webhookSecret,
+            existingBinding?.remoteWebhookId
+          )
+        : await upsertGitHubRepoWebhook(
+            token,
+            meta.fullName,
+            webhookUrl,
+            config.webhookSecret,
+            existingBinding?.remoteWebhookId
+          );
       remoteWebhookId = hookId;
       webhookStatus = "ACTIVE";
       webhookError = "";
@@ -1045,23 +1544,24 @@ export async function bindProjectGitHubRepo(
       webhookError = (
         err instanceof Error
           ? err.message
-          : "自动安装 Webhook 失败，请确认当前 GitHub 账号具备仓库 Admin 权限。"
+          : `自动安装 Webhook 失败，请确认当前 ${platformLabel} 账号具备仓库管理员权限。`
       ).slice(0, 300);
     }
   } else {
     webhookStatus = "LOCAL_ONLY";
-    webhookError =
-      "当前实例位于本地或内网地址，GitHub 无法回调 Webhook；可直接点击「立即同步」全量拉取仓库 Git 动态。";
+    webhookError = `当前实例位于本地或内网地址，${platformLabel} 无法回调 Webhook；可直接点击「立即同步」全量拉取仓库 Git 动态。`;
   }
 
   const saved = await prisma.projectGitHubRepo.upsert({
     where: {
-      projectId_repoFullName: {
+      projectId_provider_repoFullName: {
         projectId: project.id,
+        provider,
         repoFullName: meta.fullName,
       },
     },
     update: {
+      provider,
       githubRepoId: meta.id,
       repoOwner: meta.owner,
       repoName: meta.name,
@@ -1074,6 +1574,7 @@ export async function bindProjectGitHubRepo(
     },
     create: {
       projectId: project.id,
+      provider,
       githubRepoId: meta.id,
       repoOwner: meta.owner,
       repoName: meta.name,
@@ -1087,7 +1588,7 @@ export async function bindProjectGitHubRepo(
     },
   });
 
-  const summary = `${actor.name} 将 GitHub 仓库 ${meta.fullName} 绑定至项目 ${project.key}${
+  const summary = `${actor.name} 将 ${platformLabel} 仓库 ${meta.fullName} 绑定至项目 ${project.key}${
     webhookInstalled ? "（已自动安装 Webhook）" : ""
   }`;
   await prisma.activityLog.create({
@@ -1095,7 +1596,7 @@ export async function bindProjectGitHubRepo(
       projectId: project.id,
       actorUserId: actor.userId,
       actorType: "HUMAN",
-      action: "GITHUB_REPO_BOUND",
+      action: isGitee ? "GITEE_REPO_BOUND" : "GITHUB_REPO_BOUND",
       summary,
     },
   });
@@ -1113,14 +1614,14 @@ export async function bindProjectGitHubRepo(
 }
 
 /**
- * Unbinds a GitHub repository from an Orbit project and best-effort removes the managed GitHub webhook.
+ * Unbinds a GitHub or Gitee repository from an Orbit project and best-effort removes the managed webhook.
  */
 export async function unbindProjectGitHubRepo(
   actor: ActorContext,
   projectId: string,
   repoId: string
 ): Promise<{ unbound: boolean; remoteWebhookRemoved: boolean; warning?: string }> {
-  assertHumanAdminForGitHub(actor, "解绑 GitHub 仓库");
+  assertHumanAdminForGitHub(actor, "解绑代码仓库");
   assertProjectAccess(actor, projectId);
 
   const binding = await prisma.projectGitHubRepo.findFirst({
@@ -1131,31 +1632,38 @@ export async function unbindProjectGitHubRepo(
     throw new AppError("未找到该项目下的仓库绑定记录。", 404, "REPO_BINDING_NOT_FOUND");
   }
 
+  const isGitee = binding.provider === "GITEE";
+  const platformLabel = isGitee ? "Gitee" : "GitHub";
   let remoteWebhookRemoved = false;
   let warning: string | undefined;
 
   if (binding.remoteWebhookId) {
     try {
-      const { token } = await getActiveGitHubTokenOrThrow();
-      await deleteGitHubRepoWebhook(token, binding.repoFullName, binding.remoteWebhookId);
+      if (isGitee) {
+        const { token } = await getActiveGiteeTokenOrThrow();
+        await deleteGiteeRepoWebhook(token, binding.repoFullName, binding.remoteWebhookId);
+      } else {
+        const { token } = await getActiveGitHubTokenOrThrow();
+        await deleteGitHubRepoWebhook(token, binding.repoFullName, binding.remoteWebhookId);
+      }
       remoteWebhookRemoved = true;
     } catch (err) {
       warning =
         err instanceof Error
-          ? `本地已解绑，但清理远端 GitHub Webhook 未成功：${err.message}`
-          : "本地已解绑，但未能自动清理远端 GitHub Webhook。";
+          ? `本地已解绑，但清理远端 ${platformLabel} Webhook 未成功：${err.message}`
+          : `本地已解绑，但未能自动清理远端 ${platformLabel} Webhook。`;
     }
   }
 
   await prisma.projectGitHubRepo.delete({ where: { id: binding.id } });
 
-  const summary = `${actor.name} 解绑了项目 ${binding.project.key} 的 GitHub 仓库 ${binding.repoFullName}`;
+  const summary = `${actor.name} 解绑了项目 ${binding.project.key} 的 ${platformLabel} 仓库 ${binding.repoFullName}`;
   await prisma.activityLog.create({
     data: {
       projectId: binding.projectId,
       actorUserId: actor.userId,
       actorType: "HUMAN",
-      action: "GITHUB_REPO_UNBOUND",
+      action: isGitee ? "GITEE_REPO_UNBOUND" : "GITHUB_REPO_UNBOUND",
       summary,
     },
   });
@@ -1174,7 +1682,7 @@ export async function unbindProjectGitHubRepo(
 }
 
 /**
- * Retries or repairs GitHub Webhook installation on a bound repository.
+ * Retries or repairs GitHub/Gitee Webhook installation on a bound repository.
  */
 export async function repairProjectGitHubRepoWebhook(
   actor: ActorContext,
@@ -1182,12 +1690,12 @@ export async function repairProjectGitHubRepoWebhook(
   repoId: string,
   origin: string
 ): Promise<{ repo: ProjectGitHubRepoItem }> {
-  assertHumanAdminForGitHub(actor, "安装或修复 GitHub Webhook");
+  assertHumanAdminForGitHub(actor, "安装或修复仓库 Webhook");
   assertProjectAccess(actor, projectId);
 
   if (!isPublicWebhookOrigin(origin)) {
     throw new AppError(
-      "当前实例运行在本地或内网地址，GitHub 无法回调 Webhook。请部署至公网 HTTPS 域名后再安装，或直接使用「立即同步」。",
+      "当前实例运行在本地或内网地址，外部代码平台无法回调 Webhook。请部署至公网 HTTPS 域名后再安装，或直接使用「立即同步」。",
       400,
       "NON_PUBLIC_WEBHOOK_ORIGIN"
     );
@@ -1201,18 +1709,30 @@ export async function repairProjectGitHubRepoWebhook(
     throw new AppError("未找到该项目下的仓库绑定记录。", 404, "REPO_BINDING_NOT_FOUND");
   }
 
-  const { token } = await getActiveGitHubTokenOrThrow();
+  const isGitee = binding.provider === "GITEE";
+  const platformLabel = isGitee ? "Gitee" : "GitHub";
+  const { token } = isGitee
+    ? await getActiveGiteeTokenOrThrow()
+    : await getActiveGitHubTokenOrThrow();
   const config = await ensureProjectGitConfigForWrite(projectId);
   const webhookUrl = `${origin}/api/webhooks/git/${binding.project.key}`;
 
   try {
-    const { hookId } = await upsertGitHubRepoWebhook(
-      token,
-      binding.repoFullName,
-      webhookUrl,
-      config.webhookSecret,
-      binding.remoteWebhookId
-    );
+    const { hookId } = isGitee
+      ? await upsertGiteeRepoWebhook(
+          token,
+          binding.repoFullName,
+          webhookUrl,
+          config.webhookSecret,
+          binding.remoteWebhookId
+        )
+      : await upsertGitHubRepoWebhook(
+          token,
+          binding.repoFullName,
+          webhookUrl,
+          config.webhookSecret,
+          binding.remoteWebhookId
+        );
     const updated = await prisma.projectGitHubRepo.update({
       where: { id: binding.id },
       data: {
@@ -1223,7 +1743,7 @@ export async function repairProjectGitHubRepoWebhook(
     });
     return { repo: formatBoundRepo(updated) };
   } catch (err) {
-    const message = err instanceof Error ? err.message : "安装 GitHub Webhook 失败";
+    const message = err instanceof Error ? err.message : `安装 ${platformLabel} Webhook 失败`;
     await prisma.projectGitHubRepo.update({
       where: { id: binding.id },
       data: {
@@ -1388,13 +1908,13 @@ async function ingestNormalizedGitEventsToProject(params: IngestEventsParams) {
       if (nextMetaStr && nextMetaStr !== existing.metadataJson) {
         patch.metadataJson = nextMetaStr;
       }
-      // Upgrade provider from GIT -> GITHUB if webhook/sync confirms the remote GitHub event
+      // Upgrade provider from GIT -> GITHUB / GITEE if webhook/sync confirms the remote event
       if (
         existing.provider === "GIT" &&
-        ev.provider === "GITHUB" &&
+        (ev.provider === "GITHUB" || ev.provider === "GITEE") &&
         !existingByExact.has(`${ev.provider}|${ev.repoFullName}|${existing.kind}|${ev.ref}`)
       ) {
-        patch.provider = "GITHUB";
+        patch.provider = ev.provider;
       }
       if (Object.keys(patch).length > 0) {
         toUpdate.push({ id: existing.id, data: patch });
@@ -1478,7 +1998,7 @@ export async function syncProjectGitHubRepo(
   projectId: string,
   repoId: string
 ): Promise<GitHubRepoSyncResult> {
-  assertScope(actor, "write", "同步 GitHub 仓库动态");
+  assertScope(actor, "write", "同步代码仓库动态");
   assertProjectAccess(actor, projectId);
 
   const binding = await prisma.projectGitHubRepo.findFirst({
@@ -1493,12 +2013,15 @@ export async function syncProjectGitHubRepo(
     throw new AppError("未找到该项目下的仓库绑定记录。", 404, "REPO_BINDING_NOT_FOUND");
   }
 
-  const { token } = await getActiveGitHubTokenOrThrow();
-  const { commits, pulls, branches, tags, releases } = await fetchGitHubRepoRecentActivity(
-    token,
-    binding.repoFullName,
-    binding.defaultBranch
-  );
+  const isGitee = binding.provider === "GITEE";
+  const provider: HostingProvider = isGitee ? "GITEE" : "GITHUB";
+  const inferUrl = isGitee ? inferGiteeEventUrl : inferGitHubEventUrl;
+  const { token } = isGitee
+    ? await getActiveGiteeTokenOrThrow()
+    : await getActiveGitHubTokenOrThrow();
+  const { commits, pulls, branches, tags, releases } = isGitee
+    ? await fetchGiteeRepoRecentActivity(token, binding.repoFullName, binding.defaultBranch)
+    : await fetchGitHubRepoRecentActivity(token, binding.repoFullName, binding.defaultBranch);
 
   const commitDateBySha = new Map<string, Date>();
   const events: NormalizedGitEvent[] = [];
@@ -1513,12 +2036,12 @@ export async function syncProjectGitHubRepo(
     const shortSha = c.sha.toLowerCase().slice(0, 7);
 
     events.push({
-      provider: "GITHUB",
+      provider,
       repoFullName: binding.repoFullName,
       kind,
       ref: shortSha,
       title: firstLine.slice(0, 240),
-      url: c.htmlUrl || inferGitHubEventUrl(binding.repoFullName, kind, shortSha, c.sha),
+      url: c.htmlUrl || inferUrl(binding.repoFullName, kind, shortSha, c.sha),
       state: "PUSHED",
       author: c.author,
       occurredAt,
@@ -1539,12 +2062,12 @@ export async function syncProjectGitHubRepo(
           ? "DRAFT"
           : "OPEN";
     events.push({
-      provider: "GITHUB",
+      provider,
       repoFullName: binding.repoFullName,
       kind: "PR",
       ref: `PR #${p.number}`,
       title: p.title.slice(0, 240),
-      url: p.htmlUrl,
+      url: p.htmlUrl || inferUrl(binding.repoFullName, "PR", `PR #${p.number}`),
       state,
       author: p.author,
       occurredAt: parseDateSafe(p.occurredAt),
@@ -1560,7 +2083,7 @@ export async function syncProjectGitHubRepo(
 
   for (const b of branches) {
     events.push({
-      provider: "GITHUB",
+      provider,
       repoFullName: binding.repoFullName,
       kind: "BRANCH",
       ref: b.name.slice(0, 160),
@@ -1578,7 +2101,7 @@ export async function syncProjectGitHubRepo(
 
   for (const t of tags) {
     events.push({
-      provider: "GITHUB",
+      provider,
       repoFullName: binding.repoFullName,
       kind: "TAG",
       ref: t.name.slice(0, 160),
@@ -1594,12 +2117,12 @@ export async function syncProjectGitHubRepo(
   for (const r of releases) {
     const state = r.draft ? "DRAFT" : r.prerelease ? "PRERELEASE" : "PUBLISHED";
     events.push({
-      provider: "GITHUB",
+      provider,
       repoFullName: binding.repoFullName,
       kind: "RELEASE",
       ref: r.tagName.slice(0, 160),
       title: r.name.slice(0, 240),
-      url: r.htmlUrl || inferGitHubEventUrl(binding.repoFullName, "RELEASE", r.tagName),
+      url: r.htmlUrl || inferUrl(binding.repoFullName, "RELEASE", r.tagName),
       state,
       author: r.author,
       occurredAt: parseDateSafe(r.occurredAt),
@@ -1618,7 +2141,7 @@ export async function syncProjectGitHubRepo(
     events,
     mode: "sync",
     actorForRealtime: actor,
-    activitySourceLabel: "GitHub Sync",
+    activitySourceLabel: isGitee ? "Gitee Sync" : "GitHub Sync",
     actorUserIdForLog: actor.userId || null,
     actorTypeForLog: actor.actorType,
     repoFullNameForSummary: binding.repoFullName,
@@ -1644,7 +2167,7 @@ export async function syncProjectGitHubRepo(
 }
 
 /**
- * Processes an authenticated GitHub Webhook delivery by ingesting ALL events into `GitEvent`.
+ * Processes an authenticated GitHub or Gitee Webhook delivery by ingesting ALL events into `GitEvent`.
  * Unattributed events are persisted cleanly and surfaced as unlinked; no regex matching or
  * automatic task status transitions are ever performed.
  */
@@ -1670,17 +2193,21 @@ export async function processGitWebhook(
   // Always verify signature BEFORE revealing whether project exists or webhook is enabled,
   // and NEVER write to the database on an unauthenticated request.
   if (!project || !config || !verifyGitWebhookSignature(headers, rawBody, config.webhookSecret)) {
-    throw new PermissionError("GitHub Webhook 签名校验失败。", 401, "INVALID_WEBHOOK_SIGNATURE");
+    throw new PermissionError("Webhook 签名校验失败。", 401, "INVALID_WEBHOOK_SIGNATURE");
   }
 
+  const detectedProvider = detectWebhookProvider(headers, body);
+  const isGitee = detectedProvider === "GITEE";
   const ghEvent = (headers.get("x-github-event") ?? "").toLowerCase();
-  const repoFullName = extractRepoFullName(body);
+  const giteeEvent = (headers.get("x-gitee-event") ?? "").toLowerCase();
+  const isGiteePing = (headers.get("x-gitee-ping") ?? "").toLowerCase() === "true" || giteeEvent === "ping";
+  const repoFullName = isGitee ? extractGiteeRepoFullName(body) : extractRepoFullName(body);
 
   // Touch bound repo timestamp on valid incoming webhook (including ping)
   if (repoFullName) {
     await prisma.projectGitHubRepo
       .updateMany({
-        where: { projectId: project.id, repoFullName },
+        where: { projectId: project.id, provider: detectedProvider, repoFullName },
         data: { lastSyncedAt: new Date() },
       })
       .catch(() => {
@@ -1688,10 +2215,10 @@ export async function processGitWebhook(
       });
   }
 
-  if (ghEvent === "ping") {
+  if (ghEvent === "ping" || isGiteePing) {
     return {
       processed: true,
-      provider: "GITHUB" as const,
+      provider: detectedProvider,
       event: "ping",
       totalEventsProcessed: 0,
       newEventsCount: 0,
@@ -1702,7 +2229,7 @@ export async function processGitWebhook(
   if (!config.enabled) {
     return {
       processed: false,
-      reason: "该项目已暂停 GitHub Webhook 接收",
+      reason: "该项目已暂停 Webhook 接收",
       totalEventsProcessed: 0,
       newEventsCount: 0,
       updatedEventsCount: 0,
@@ -1713,23 +2240,24 @@ export async function processGitWebhook(
   if (events.length === 0) {
     return {
       processed: true,
-      provider: "GITHUB" as const,
+      provider: detectedProvider,
       totalEventsProcessed: 0,
       newEventsCount: 0,
       updatedEventsCount: 0,
     };
   }
 
+  const label = isGitee ? "Gitee Webhook" : "GitHub Webhook";
   const syntheticActor: ActorContext = {
     userId: "",
     email: "webhook@orbit.dev",
-    name: "GitHub Webhook",
-    title: "GitHub Webhook",
-    avatarColor: "#0ea5e9",
+    name: label,
+    title: label,
+    avatarColor: isGitee ? "#c71d23" : "#0ea5e9",
     role: "ADMIN",
     dailyCapacityHours: 8,
     actorType: "AGENT",
-    tokenName: "GitHub Webhook",
+    tokenName: label,
     scopes: ["read", "write"],
     onlyAssignedToSelf: false,
     allowedProjectIds: [project.id],
@@ -1741,7 +2269,7 @@ export async function processGitWebhook(
     events,
     mode: "webhook",
     actorForRealtime: syntheticActor,
-    activitySourceLabel: "GitHub Webhook",
+    activitySourceLabel: label,
     actorUserIdForLog: null,
     actorTypeForLog: "AGENT",
     repoFullNameForSummary: repoFullName || undefined,
@@ -1749,7 +2277,7 @@ export async function processGitWebhook(
 
   return {
     processed: true,
-    provider: "GITHUB" as const,
+    provider: detectedProvider,
     totalEventsProcessed: ingested.totalEventsProcessed,
     newEventsCount: ingested.newEventsCount,
     updatedEventsCount: ingested.updatedEventsCount,
@@ -1760,16 +2288,16 @@ export async function processGitWebhook(
 function normalizeManualGitEvent(
   raw: ManualGitEventInput,
   actor: ActorContext,
-  singleBoundRepoFullName: string | null
+  singleBoundRepo: { repoFullName: string; provider?: string } | null
 ): NormalizedGitEvent {
   const safeUrl = sanitizeHttpUrl(raw.url);
-  const parsedFromUrl = safeUrl ? parseGitHubEventUrl(safeUrl) : {};
+  const parsedFromUrl = safeUrl ? parseHostingEventUrl(safeUrl) : {};
 
   const kind = normalizeGitKind(raw.kind, parsedFromUrl.kind ?? "COMMIT");
   const rawRef = (raw.ref ?? parsedFromUrl.ref ?? "").trim();
   if (!rawRef) {
     throw new AppError(
-      "请提供 Git 动作的引用标识（ref，如 Commit SHA、PR 编号、分支名或标签名）或合法的 GitHub 链接。",
+      "请提供 Git 动作的引用标识（ref，如 Commit SHA、PR 编号、分支名或标签名）或合法的 GitHub / Gitee 链接。",
       400,
       "INVALID_GIT_REF"
     );
@@ -1780,22 +2308,35 @@ function normalizeManualGitEvent(
   const repoFullName = (
     raw.repoFullName?.trim() ||
     parsedFromUrl.repoFullName ||
-    singleBoundRepoFullName ||
+    singleBoundRepo?.repoFullName ||
     ""
   ).slice(0, 150);
 
+  const singleRepoProvider: HostingProvider =
+    singleBoundRepo?.provider === "GITEE" ? "GITEE" : "GITHUB";
+
   const provider: GitProvider =
-    raw.provider === "GIT" || raw.provider === "GITHUB"
+    raw.provider === "GIT" || raw.provider === "GITHUB" || raw.provider === "GITEE"
       ? raw.provider
-      : repoFullName || safeUrl.includes("github.com")
-        ? "GITHUB"
-        : "GIT";
+      : parsedFromUrl.provider
+        ? parsedFromUrl.provider
+        : safeUrl.includes("gitee.com")
+          ? "GITEE"
+          : safeUrl.includes("github.com")
+            ? "GITHUB"
+            : repoFullName
+              ? singleBoundRepo && singleBoundRepo.repoFullName === repoFullName
+                ? singleRepoProvider
+                : "GITHUB"
+              : "GIT";
 
   const finalUrl =
     safeUrl ||
-    (provider === "GITHUB"
-      ? inferGitHubEventUrl(repoFullName, kind, normalizedRef.ref, fullSha)
-      : "");
+    (provider === "GITEE"
+      ? inferGiteeEventUrl(repoFullName, kind, normalizedRef.ref, fullSha)
+      : provider === "GITHUB"
+        ? inferGitHubEventUrl(repoFullName, kind, normalizedRef.ref, fullSha)
+        : "");
 
   const title = (raw.title?.trim() || `${kind} ${normalizedRef.ref}`).slice(0, 240);
   const state = (raw.state?.trim().toUpperCase() || defaultStateForKind(kind)).slice(0, 40);
@@ -1940,7 +2481,10 @@ export async function linkGitEventsToTask(
         select: {
           id: true,
           key: true,
-          githubRepos: { select: { repoFullName: true }, orderBy: { createdAt: "asc" } },
+          githubRepos: {
+            select: { repoFullName: true, provider: true },
+            orderBy: { createdAt: "asc" },
+          },
         },
       },
     },
@@ -1952,7 +2496,7 @@ export async function linkGitEventsToTask(
   assertTaskWriteAccess(actor, task, "关联 Git 动作");
 
   const singleBoundRepo =
-    task.project.githubRepos.length === 1 ? task.project.githubRepos[0].repoFullName : null;
+    task.project.githubRepos.length === 1 ? task.project.githubRepos[0] : null;
 
   const normalizedManual = manualEvents.map((ev) =>
     normalizeManualGitEvent(ev, actor, singleBoundRepo)
@@ -2201,10 +2745,10 @@ export async function recordProjectGitEvent(
 
   const boundRepos = await prisma.projectGitHubRepo.findMany({
     where: { projectId: project.id },
-    select: { repoFullName: true },
+    select: { repoFullName: true, provider: true },
     orderBy: { createdAt: "asc" },
   });
-  const singleBoundRepo = boundRepos.length === 1 ? boundRepos[0].repoFullName : null;
+  const singleBoundRepo = boundRepos.length === 1 ? boundRepos[0] : null;
   const normalized = normalizeManualGitEvent(input, actor, singleBoundRepo);
 
   const requestedTaskIds = Array.from(

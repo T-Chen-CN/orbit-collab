@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { requireActor } from "@/server/auth/session";
-import { handleApiError, ok } from "@/server/http";
+import { handleApiError, ok, readBoundedJson } from "@/server/http";
 import * as taskService from "@/server/services/task.service";
 
 const patchTaskSchema = z.object({
@@ -47,7 +47,7 @@ export async function PATCH(
   try {
     const actor = await requireActor(request);
     const { id } = await context.params;
-    const body = patchTaskSchema.parse(await request.json());
+    const body = patchTaskSchema.parse(await readBoundedJson(request));
     const result = await taskService.updateTask(actor, id, body);
     return ok(result);
   } catch (err) {

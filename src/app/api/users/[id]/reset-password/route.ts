@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { requireActor, setSessionCookie } from "@/server/auth/session";
-import { handleApiError, ok } from "@/server/http";
+import { handleApiError, ok, readBoundedJson } from "@/server/http";
 import * as userService from "@/server/services/user.service";
 
 const resetSchema = z.object({
@@ -14,7 +14,7 @@ export async function POST(
   try {
     const actor = await requireActor(request);
     const { id } = await context.params;
-    const body = resetSchema.parse(await request.json());
+    const body = resetSchema.parse(await readBoundedJson(request));
     const result = await userService.adminResetUserPassword(actor, id, body.newPassword);
     if (result.isSelf) {
       await setSessionCookie(actor.userId, result.tokenVersion, actor.sessionId);

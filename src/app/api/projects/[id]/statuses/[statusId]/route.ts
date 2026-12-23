@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { requireActor } from "@/server/auth/session";
-import { handleApiError, ok } from "@/server/http";
+import { handleApiError, ok, readBoundedJson } from "@/server/http";
 import * as projectService from "@/server/services/project.service";
 
 const patchSchema = z.object({
@@ -20,7 +20,7 @@ export async function PATCH(
   try {
     const actor = await requireActor(request);
     const { id, statusId } = await context.params;
-    const body = patchSchema.parse(await request.json());
+    const body = patchSchema.parse(await readBoundedJson(request));
     const status = await projectService.updateWorkflowStatus(actor, id, statusId, body);
     return ok({ status });
   } catch (err) {

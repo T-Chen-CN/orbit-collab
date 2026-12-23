@@ -20,9 +20,18 @@ export async function POST(
     const rawBody = await readBoundedText(request, MAX_WEBHOOK_BYTES);
     let body: Record<string, unknown> = {};
     if (rawBody.trim()) {
+      const contentType = (request.headers.get("content-type") ?? "").toLowerCase();
+      let jsonSource = rawBody;
+      if (contentType.includes("application/x-www-form-urlencoded")) {
+        const params = new URLSearchParams(rawBody);
+        const hookPayload = params.get("hook") ?? params.get("payload");
+        if (hookPayload) {
+          jsonSource = hookPayload;
+        }
+      }
       let parsed: unknown;
       try {
-        parsed = JSON.parse(rawBody);
+        parsed = JSON.parse(jsonSource);
       } catch {
         return NextResponse.json(
           { error: "无效的 JSON Webhook 负载" },

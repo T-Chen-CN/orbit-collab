@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { requireActor } from "@/server/auth/session";
-import { handleApiError, ok } from "@/server/http";
+import { handleApiError, ok, readBoundedJson } from "@/server/http";
 import * as projectService from "@/server/services/project.service";
 
 const schema = z.object({
@@ -19,7 +19,7 @@ export async function POST(
   try {
     const actor = await requireActor(request);
     const { id } = await context.params;
-    const body = schema.parse(await request.json());
+    const body = schema.parse(await readBoundedJson(request));
     const status = await projectService.createWorkflowStatus(actor, id, body);
     return ok({ status }, 201);
   } catch (err) {

@@ -3,6 +3,7 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
   AlertCircle,
+  AlertTriangle,
   ArrowDown,
   ArrowUp,
   Ban,
@@ -13,12 +14,14 @@ import {
   Copy,
   Download,
   ExternalLink,
+  FolderCog,
   KeyRound,
   Pencil,
   Plus,
   RefreshCw,
   Rocket,
   RotateCcw,
+  Save,
   Shield,
   Sparkles,
   Terminal,
@@ -43,6 +46,7 @@ import {
   Select,
   Spinner,
   Text,
+  Textarea,
 } from "@/design-system";
 import { projectsApi, systemApi, usersApi } from "@/client/api";
 import { cn } from "@/shared/utils";
@@ -102,6 +106,7 @@ export function SettingsView({
   currentUser,
   users,
   onRefreshAll,
+  onProjectDeleted,
   onToast,
   onSystemVersionChange,
 }: {
@@ -109,10 +114,48 @@ export function SettingsView({
   currentUser: UserSummary;
   users: UserSummary[];
   onRefreshAll: () => Promise<void>;
+  onProjectDeleted?: (deletedProjectId: string) => Promise<void>;
   onToast: (t: Omit<ToastItem, "id">) => void;
   onSystemVersionChange?: (info: SystemVersionPayload) => void;
 }) {
   const isAdmin = currentUser.role === "ADMIN";
+
+  // Project basic settings & anti-misdeletion state
+  const [projName, setProjName] = useState(workspace?.project.name ?? "");
+  const [projDesc, setProjDesc] = useState(workspace?.project.description ?? "");
+  const [projColor, setProjColor] = useState(workspace?.project.color ?? "#6366f1");
+  const [projStartDate, setProjStartDate] = useState(workspace?.project.startDate ?? "");
+  const [projTargetDate, setProjTargetDate] = useState(workspace?.project.targetDate ?? "");
+  const [projEdited, setProjEdited] = useState(false);
+  const [savingProject, setSavingProject] = useState(false);
+  const syncedProjectIdRef = useRef<string | null>(null);
+
+  const [deleteProjectOpen, setDeleteProjectOpen] = useState(false);
+  const [deleteAckChecked, setDeleteAckChecked] = useState(false);
+  const [deleteConfirmPhrase, setDeleteConfirmPhrase] = useState("");
+  const [pasteBlockedNotice, setPasteBlockedNotice] = useState(false);
+  const [deletingProject, setDeletingProject] = useState(false);
+
+  useEffect(() => {
+    if (!workspace) {
+      syncedProjectIdRef.current = null;
+      setProjEdited(false);
+      return;
+    }
+    const switchedProject = syncedProjectIdRef.current !== workspace.project.id;
+    if (switchedProject || !projEdited) {
+      syncedProjectIdRef.current = workspace.project.id;
+      setProjName(workspace.project.name);
+      setProjDesc(workspace.project.description ?? "");
+      setProjColor(workspace.project.color || "#6366f1");
+      setProjStartDate(workspace.project.startDate ?? "");
+      setProjTargetDate(workspace.project.targetDate ?? "");
+      if (switchedProject) {
+        setProjEdited(false);
+        setDeleteProjectOpen(false);
+      }
+    }
+  }, [workspace, projEdited]);
 
   // Add member form state
   const [email, setEmail] = useState("");
@@ -604,12 +647,289 @@ export function SettingsView({
     }
   }
 
+  function resetProjectDraft() {
+    if (!workspace) return;
+    setProjName(workspace.project.name);
+    setProjDesc(workspace.project.description ?? "");
+    setProjColor(workspace.project.color || "#6366f1");
+    setProjStartDate(workspace.project.startDate ?? "");
+    setProjTargetDate(workspace.project.targetDate ?? "");
+    setProjEdited(false);
+  }
+
+  const isProjectDirty = Boolean(
+    workspace &&
+      (projName.trim() !== workspace.project.name ||
+        projDesc.trim() !== (workspace.project.description ?? "").trim() ||
+        projColor.toLowerCase() !== (workspace.project.color || "#6366f1").toLowerCase() ||
+        (projStartDate || null) !== (workspace.project.startDate || null) ||
+        (projTargetDate || null) !== (workspace.project.targetDate || null))
+  );
+
+  async function handleSaveProjectSettings(e: React.FormEvent) {
+    e.preventDefault();
+    if (!workspace || !isAdmin || savingProject) return;
+    const trimmedName = projName.trim();
+    if (!trimmedName) {
+      onToast({ title: "项目名称不能为空", variant: "error" });
+      return;
+    }
+    if (projStartDate && projTargetDate && projTargetDate < projStartDate) {
+      onToast({ title: "项目目标交付日期不能早于开始日期", variant: "error" });
+      return;
+    }
+
+    setSavingProject(true);
+    try {
+      await projectsApi.update(workspace.project.id, {
+        name: trimmedName,
+        description: projDesc.trim(),
+        color: projColor,
+        startDate: projStartDate || null,
+        targetDate: projTargetDate || null,
+      });
+      setProjEdited(false);
+      onToast({
+        title: `已保存项目「${trimmedName}」设置`,
+        variant: "success",
+      });
+      await onRefreshAll();
+    } catch (err) {
+      onToast({
+        title: err instanceof Error ? err.message : "保存项目设置失败",
+        variant: "error",
+      });
+    } finally {
+      setSavingProject(false);
+    }
+  }
+
+  function openDeleteProjectModal() {
+    if (!workspace || !isAdmin) return;
+    setDeleteAckChecked(false);
+    setDeleteConfirmPhrase("");
+    setPasteBlockedNotice(false);
+    setDeleteProjectOpen(true);
+  }
+
+  const expectedDeletePhrase = workspace ? `DELETE ${workspace.project.key}` : "";
+  const canConfirmDeleteProject =
+    Boolean(workspace) &&
+    isAdmin &&
+    deleteAckChecked &&
+    deleteConfirmPhrase.trim() === expectedDeletePhrase;
+
+  async function handleConfirmDeleteProject(e: React.FormEvent) {
+    e.preventDefault();
+    if (!workspace || !canConfirmDeleteProject || deletingProject) return;
+    const targetId = workspace.project.id;
+    const targetKey = workspace.project.key;
+    const targetName = workspace.project.name;
+
+    setDeletingProject(true);
+    try {
+      const res = await projectsApi.delete(targetId, {
+        confirmKey: targetKey,
+        confirmPhrase: deleteConfirmPhrase.trim(),
+      });
+      setDeleteProjectOpen(false);
+      onToast({
+        title: `已永久删除项目「${targetName} (${targetKey})」`,
+        description:
+          res.webhookWarnings.length > 0
+            ? `已清理 ${res.deletedTaskCount} 条任务；注意：${res.webhookWarnings[0]}`
+            : `已清理该项目下全部 ${res.deletedTaskCount} 条任务及关联数据。`,
+        variant: res.webhookWarnings.length > 0 ? "warning" : "success",
+      });
+      if (onProjectDeleted) {
+        await onProjectDeleted(targetId);
+      } else {
+        await onRefreshAll();
+      }
+    } catch (err) {
+      onToast({
+        title: err instanceof Error ? err.message : "删除项目失败",
+        variant: "error",
+      });
+    } finally {
+      setDeletingProject(false);
+    }
+  }
+
   return (
     <FadeIn className="mx-auto max-w-[1200px] space-y-8 px-6 py-8 md:px-8">
       <PageHeader
-        title="团队成员与工作流设置"
-        description="成员角色同时作为网页端权限与个人 MCP Token 的最高权限上限；停用账号会立即吊销既有登录会话。个人资料与密码可在左下角头像「个人主页」中修改。"
+        title="项目、团队成员与工作流设置"
+        description="管理当前项目基本信息与生命周期、团队成员角色与日产能、以及自定义工作流状态列。成员角色同时作为网页端权限与个人 MCP Token 的最高权限上限。"
       />
+
+      {/* Current Project Basic Settings & Danger Zone */}
+      {workspace && (
+        <Card padding="md" className="space-y-5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <FolderCog className="h-4 w-4 text-fg-muted" />
+              <h2 className="text-label font-semibold text-fg">
+                当前项目基本设置（{workspace.project.name}）
+              </h2>
+              <Badge tone="neutral" size="xs" className="font-mono-code">
+                {workspace.project.key}
+              </Badge>
+            </div>
+            {!isAdmin && (
+              <Text as="span" variant="caption" tone="muted">
+                仅管理员可修改项目设置或删除项目
+              </Text>
+            )}
+          </div>
+
+          <form onSubmit={handleSaveProjectSettings} className="space-y-4">
+            <div className="grid grid-cols-1 gap-3.5 md:grid-cols-12">
+              <Field
+                label="项目标识 Key"
+                hint="用于任务编号前缀与 Webhook 地址，创建后不可修改"
+                className="md:col-span-3"
+              >
+                <Input
+                  size="sm"
+                  disabled
+                  value={workspace.project.key}
+                  className="font-mono-code uppercase"
+                />
+              </Field>
+
+              <Field label="项目名称" required className="md:col-span-6">
+                <Input
+                  size="sm"
+                  required
+                  maxLength={100}
+                  disabled={!isAdmin || savingProject}
+                  value={projName}
+                  onChange={(e) => {
+                    setProjName(e.target.value);
+                    setProjEdited(true);
+                  }}
+                  placeholder="输入项目名称"
+                />
+              </Field>
+
+              <Field label="项目标识色" className="md:col-span-3">
+                <div className="flex items-center gap-2">
+                  <input
+                    type="color"
+                    disabled={!isAdmin || savingProject}
+                    value={projColor}
+                    onChange={(e) => {
+                      setProjColor(e.target.value);
+                      setProjEdited(true);
+                    }}
+                    className="h-8 w-10 shrink-0 cursor-pointer rounded-control border border-strong bg-surface p-0.5 disabled:cursor-not-allowed disabled:opacity-60"
+                  />
+                  <code className="flex-1 rounded-control border border-hairline bg-sidebar px-2.5 py-1.5 font-mono-code text-caption uppercase text-fg-secondary">
+                    {projColor}
+                  </code>
+                </div>
+              </Field>
+            </div>
+
+            <div className="grid grid-cols-1 gap-3.5 md:grid-cols-2">
+              <Field label="计划开始日期">
+                <Input
+                  size="sm"
+                  type="date"
+                  disabled={!isAdmin || savingProject}
+                  value={projStartDate}
+                  onChange={(e) => {
+                    setProjStartDate(e.target.value);
+                    setProjEdited(true);
+                  }}
+                  className="font-mono-code"
+                />
+              </Field>
+
+              <Field label="目标交付日期">
+                <Input
+                  size="sm"
+                  type="date"
+                  disabled={!isAdmin || savingProject}
+                  value={projTargetDate}
+                  onChange={(e) => {
+                    setProjTargetDate(e.target.value);
+                    setProjEdited(true);
+                  }}
+                  className="font-mono-code"
+                />
+              </Field>
+            </div>
+
+            <Field label="项目简介与目标说明">
+              <Textarea
+                rows={3}
+                maxLength={2000}
+                disabled={!isAdmin || savingProject}
+                value={projDesc}
+                onChange={(e) => {
+                  setProjDesc(e.target.value);
+                  setProjEdited(true);
+                }}
+                placeholder="填写项目业务目标、核心范围或协作约定（可选）"
+              />
+            </Field>
+
+            {isAdmin && (
+              <div className="flex flex-wrap items-center justify-end gap-2 border-t border-hairline pt-3.5">
+                {isProjectDirty && (
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="sm"
+                    disabled={savingProject}
+                    onClick={resetProjectDraft}
+                  >
+                    放弃修改
+                  </Button>
+                )}
+                <Button
+                  type="submit"
+                  variant="primary"
+                  size="sm"
+                  disabled={!isProjectDirty}
+                  loading={savingProject}
+                >
+                  {!savingProject && <Save className="h-3.5 w-3.5" />}
+                  <span>{savingProject ? "保存中..." : "保存项目设置"}</span>
+                </Button>
+              </div>
+            )}
+          </form>
+
+          {isAdmin && (
+            <div className="flex flex-col gap-3 rounded-card border border-danger-border/70 bg-danger-soft/20 p-4 sm:flex-row sm:items-center sm:justify-between">
+              <div className="min-w-0 space-y-1">
+                <div className="flex items-center gap-1.5 text-caption font-semibold text-danger">
+                  <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                  <span>危险操作区 · 永久删除此项目</span>
+                </div>
+                <Text variant="caption" tone="secondary" className="leading-relaxed">
+                  永久销毁项目「{workspace.project.name}（{workspace.project.key}）」及其下属的全部{" "}
+                  <strong className="font-semibold text-fg">{workspace.tasks.length}</strong>{" "}
+                  条任务、里程碑、功能模块、工时记录与代码仓归属数据。此操作不可恢复（AI 插件亦无权调用）。
+                </Text>
+              </div>
+              <Button
+                type="button"
+                variant="danger"
+                size="sm"
+                onClick={openDeleteProjectModal}
+                className="shrink-0"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+                <span>删除此项目...</span>
+              </Button>
+            </div>
+          )}
+        </Card>
+      )}
 
       {/* Team Members */}
       <Card padding="md">
@@ -1682,6 +2002,136 @@ export function SettingsView({
             </Button>
           </div>
         </div>
+      </Modal>
+
+      {/* Multi-Gate Anti-Misdeletion Project Delete Modal */}
+      <Modal
+        open={deleteProjectOpen && Boolean(workspace)}
+        onClose={() => {
+          if (!deletingProject) setDeleteProjectOpen(false);
+        }}
+        closable={!deletingProject}
+        title={workspace ? `永久删除项目 · ${workspace.project.name}` : "永久删除项目"}
+        subtitle="高危不可逆操作：需勾选风险确认并手动键入删除确认指令"
+        maxWidth="max-w-lg"
+      >
+        {workspace && (
+          <form onSubmit={handleConfirmDeleteProject} className="space-y-4 text-caption">
+            <Alert
+              tone="danger"
+              icon={<AlertTriangle className="h-4 w-4" />}
+              title="此操作将永久销毁以下项目数据且无法撤销"
+            >
+              删除后，该项目下的任务、排期依赖、工时流水与 Git 归属关系将从数据库物理级联清除；已自动托管的远端仓库 Webhook 也将同步尝试卸载。
+            </Alert>
+
+            <div className="grid grid-cols-2 gap-2.5 rounded-card border border-hairline bg-sidebar p-3.5 sm:grid-cols-4">
+              <div>
+                <Text variant="micro" tone="muted">
+                  项目标识
+                </Text>
+                <div className="mt-0.5 font-mono-code text-label font-semibold text-fg">
+                  {workspace.project.key}
+                </div>
+              </div>
+              <div>
+                <Text variant="micro" tone="muted">
+                  将被删除任务
+                </Text>
+                <div className="mt-0.5 font-mono-code text-label font-semibold text-danger tabular-nums">
+                  {workspace.tasks.length} 条
+                </div>
+              </div>
+              <div>
+                <Text variant="micro" tone="muted">
+                  里程碑 / 模块
+                </Text>
+                <div className="mt-0.5 font-mono-code text-label font-semibold text-fg tabular-nums">
+                  {workspace.milestones.length} / {workspace.modules.length}
+                </div>
+              </div>
+              <div>
+                <Text variant="micro" tone="muted">
+                  依赖连线
+                </Text>
+                <div className="mt-0.5 font-mono-code text-label font-semibold text-fg tabular-nums">
+                  {workspace.dependencies.length} 条
+                </div>
+              </div>
+            </div>
+
+            <label className="flex cursor-pointer items-start gap-2.5 rounded-card border border-hairline bg-sidebar px-3.5 py-2.5">
+              <input
+                type="checkbox"
+                disabled={deletingProject}
+                checked={deleteAckChecked}
+                onChange={(e) => setDeleteAckChecked(e.target.checked)}
+                className="mt-0.5 h-3.5 w-3.5 shrink-0 rounded accent-danger"
+              />
+              <span className="leading-relaxed text-fg-secondary">
+                我已知晓此操作无法恢复，确认永久销毁项目{" "}
+                <strong className="font-semibold text-fg">
+                  {workspace.project.name}（{workspace.project.key}）
+                </strong>{" "}
+                下的全部业务数据。
+              </span>
+            </label>
+
+            <div className="space-y-1.5">
+              <label className="block text-caption font-medium text-fg">
+                请手动输入{" "}
+                <code className="select-none rounded border border-danger-border bg-danger-soft px-1.5 py-0.5 font-mono-code font-semibold text-danger">
+                  {expectedDeletePhrase}
+                </code>{" "}
+                以解锁删除按钮：
+              </label>
+              <Input
+                autoComplete="off"
+                spellCheck={false}
+                disabled={deletingProject}
+                value={deleteConfirmPhrase}
+                onPaste={(e) => {
+                  e.preventDefault();
+                  setPasteBlockedNotice(true);
+                }}
+                onChange={(e) => setDeleteConfirmPhrase(e.target.value)}
+                placeholder={`手动键入 ${expectedDeletePhrase}`}
+                className="font-mono-code"
+              />
+              {pasteBlockedNotice ? (
+                <Text variant="micro" className="text-warning">
+                  为防止误粘剪贴板内容导致误删，请手动键入「{expectedDeletePhrase}」。
+                </Text>
+              ) : (
+                <Text variant="micro" tone="muted">
+                  严格区分大小写，且禁用剪贴板粘贴防误触。
+                </Text>
+              )}
+            </div>
+
+            <div className="flex justify-end gap-2 border-t border-hairline pt-3.5">
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                disabled={deletingProject}
+                onClick={() => setDeleteProjectOpen(false)}
+              >
+                取消
+              </Button>
+              <Button
+                type="submit"
+                variant="danger"
+                size="sm"
+                disabled={!canConfirmDeleteProject}
+                loading={deletingProject}
+              >
+                {!deletingProject && <Trash2 className="h-3.5 w-3.5" />}
+                <span>{deletingProject ? "正在永久删除..." : "确认永久删除项目"}</span>
+              </Button>
+            </div>
+          </form>
+        )}
       </Modal>
 
       {/* One-Click Rollback Confirmation Modal */}
