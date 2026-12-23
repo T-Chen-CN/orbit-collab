@@ -411,13 +411,52 @@ export function OrbitWorkspace() {
       }
     } catch (err) {
       if (seq === workspaceReqSeq.current && !handleAuthFailure(err)) {
+        if (err instanceof ApiClientError && err.status === 404) {
+          void loadProjectsAndUsers();
+          return;
+        }
         pushToast({
           title: err instanceof Error ? err.message : "加载项目工作区失败",
           variant: "error",
         });
       }
     }
-  }, [currentUser, activeProjectId, handleAuthFailure, pushToast]);
+  }, [currentUser, activeProjectId, handleAuthFailure, loadProjectsAndUsers, pushToast]);
+
+  const handleProjectDeleted = useCallback(
+    async (deletedProjectId: string): Promise<void> => {
+      if (!currentUser) return;
+      setSelectedTaskId(null);
+      workspaceReqSeq.current += 1;
+      try {
+        const [projRes, userRes] = await Promise.all([
+          projectsApi.list(),
+          usersApi.list({ includeDisabled: currentUser.role === "ADMIN" }),
+        ]);
+        const remaining = projRes.projects.filter((p) => p.id !== deletedProjectId);
+        const nextId = remaining[0]?.id ?? null;
+        setProjects(remaining);
+        setUsers(userRes.users);
+        setActiveProjectId(nextId);
+        if (!nextId) {
+          setWorkspace(null);
+          setActiveTab("overview");
+        } else {
+          const ws = await projectsApi.getWorkspace(nextId);
+          setWorkspace(ws);
+        }
+        setRefreshSignal((s) => s + 1);
+      } catch (err) {
+        if (!handleAuthFailure(err)) {
+          pushToast({
+            title: err instanceof Error ? err.message : "刷新剩余项目列表失败",
+            variant: "error",
+          });
+        }
+      }
+    },
+    [currentUser, handleAuthFailure, pushToast]
+  );
 
   const refreshAll = useCallback(async (): Promise<void> => {
     if (refreshInFlight.current) {
@@ -983,7 +1022,21 @@ export function OrbitWorkspace() {
               )}
             </div>
             {isAdmin && (
-              <div className="mt-1 border-t border-hairline pt-1">
+              <div className="mt-1 space-y-0.5 border-t border-hairline pt-1">
+                {activeProject && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setProjectMenuOpen(false);
+                      if (isMobileDrawer) setMobileNavOpen(false);
+                      setActiveTab("settings");
+                    }}
+                    className="flex w-full items-center gap-2 rounded-control px-2 py-1.5 text-caption font-medium text-fg-secondary transition-colors duration-[var(--duration-fast)] hover:bg-hover hover:text-fg"
+                  >
+                    <Settings className="h-3.5 w-3.5" />
+                    <span>当前项目设置与删除</span>
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => {
@@ -1240,6 +1293,7 @@ export function OrbitWorkspace() {
                 currentUser={currentUser}
                 users={users}
                 onRefreshAll={refreshAll}
+                onProjectDeleted={handleProjectDeleted}
                 onToast={pushToast}
                 onSystemVersionChange={handleSystemVersionChange}
               />

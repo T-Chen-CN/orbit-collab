@@ -843,6 +843,26 @@ export function createOrbitMcpServer(
     );
 
     server.registerTool(
+      "update_project",
+      {
+        title: "更新项目基本设置",
+        description:
+          "【管理员】更新现有研发项目的名称、简介说明、主题标识色、开始日期与目标交付日期（项目 Key 创建后固定不变；永久删除项目仅限管理员在网页端人工二次确认执行）。",
+        inputSchema: {
+          project: z.string().describe("项目 ID 或 Key（例如 CORE）"),
+          name: z.string().min(1).max(100).optional().describe("项目名称"),
+          description: z.string().max(2000).optional().describe("项目说明"),
+          color: z.string().optional().describe("十六进制标识色，如 #6366f1"),
+          startDate: z.string().nullable().optional().describe("项目开始日期 YYYY-MM-DD，传 null 清空"),
+          targetDate: z.string().nullable().optional().describe("项目目标交付日期 YYYY-MM-DD，传 null 清空"),
+        },
+        annotations: IDEMPOTENT_WRITE_ANNOTATIONS,
+      },
+      async ({ project, ...patch }) =>
+        safeTool(() => projectService.updateProject(actor, project, patch))
+    );
+
+    server.registerTool(
       "create_milestone",
       {
         title: "创建项目里程碑",
