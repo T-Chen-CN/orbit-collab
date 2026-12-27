@@ -21,7 +21,7 @@ import {
   Workflow,
   X,
 } from "lucide-react";
-import { tasksApi } from "@/client/api";
+import { ApiClientError, tasksApi } from "@/client/api";
 import { PriorityBadge } from "@/components/domain";
 import {
   Avatar,
@@ -144,21 +144,6 @@ function hexWithAlpha(hex: string | undefined | null, alpha: number): string {
   return `rgba(${r}, ${g}, ${b}, ${alpha})`;
 }
 
-function areOffsetsEqual(
-  a: Record<string, { x: number; y: number }>,
-  b: Record<string, { x: number; y: number }>
-): boolean {
-  const keysA = Object.keys(a);
-  const keysB = Object.keys(b);
-  if (keysA.length !== keysB.length) return false;
-  for (const k of keysA) {
-    const pa = a[k];
-    const pb = b[k];
-    if (!pb || pa.x !== pb.x || pa.y !== pb.y) return false;
-  }
-  return true;
-}
-
 function ToggleSwitch({ checked }: { checked: boolean }) {
   return (
     <span
@@ -213,6 +198,10 @@ export function DependencyGraphView({
   const { milestones, modules, statuses, tasks, dependencies } = workspace;
   const canWrite = currentUser.role !== "VIEWER";
   const isAdmin = currentUser.role === "ADMIN";
+  const assignableUsers = useMemo(
+    () => users.filter((u) => u.role !== "VIEWER" && !u.isDisabled),
+    [users]
+  );
 
   const [scopeMode, setScopeMode] = useState<ScopeMode>(() =>
     dependencies.length > 0 ? "linked" : "all"
@@ -298,10 +287,7 @@ export function DependencyGraphView({
     setUndoStack([]);
     setConfirmDeleteTask(null);
     setCreateOpen(false);
-    if (modules.length === 0) {
-      setLayoutMode("dag");
-    }
-  }, [modules.length, workspace.project.id]);
+  }, [workspace.project.id]);
 
   useEffect(() => {
     if (!moduleFilterOpen) return;
@@ -930,7 +916,6 @@ export function DependencyGraphView({
 
     undoBusyRef.current = true;
     setUndoing(true);
-    setUndoStack((prev) => prev.filter((item) => item.actionId !== action.actionId));
 
     try {
       if (action.type === "MOVE_NODES") {
@@ -939,12 +924,14 @@ export function DependencyGraphView({
           organizeRafRef.current = null;
         }
         setCustomOffsets(action.prevOffsets);
+        setUndoStack((prev) => prev.filter((item) => item.actionId !== action.actionId));
         onToastRef.current({
           title: `已撤回：${action.label}`,
           variant: "success",
         });
       } else if (action.type === "DELETE_TASK") {
         const restored = await tasksApi.restore(action.restoreToken);
+        setUndoStack((prev) => prev.filter((item) => item.actionId !== action.actionId));
         await onRefreshRef.current();
         setSelectedNodeId(restored.taskId);
         onToastRef.current({
@@ -957,6 +944,7 @@ export function DependencyGraphView({
         });
       } else if (action.type === "CREATE_TASK") {
         await tasksApi.delete(action.taskId);
+        setUndoStack((prev) => prev.filter((item) => item.actionId !== action.actionId));
         await onRefreshRef.current();
         setSelectedNodeId(action.previousSelectedId);
         onToastRef.current({
@@ -965,8 +953,15 @@ export function DependencyGraphView({
         });
       }
     } catch (err) {
+      const isTerminalError =
+        err instanceof ApiClientError &&
+        (err.status === 400 || err.status === 404 || err.status === 409 || err.status === 410);
+      if (isTerminalError) {
+        setUndoStack((prev) => prev.filter((item) => item.actionId !== action.actionId));
+      }
       onToastRef.current({
         title: err instanceof Error ? err.message : "撤回操作失败",
+        description: isTerminalError ? undefined : "已保留撤回记录，网络恢复后可再次按 ⌘Z 重试。",
         variant: "error",
       });
     } finally {
@@ -1000,12 +995,15 @@ export function DependencyGraphView({
           ? preset.predecessorId || ""
           : selectedTask?.id || "";
 
+      const candidateAssigneeId = filterAssignee || selectedTask?.assigneeId || "";
+      const safeAdminAssigneeId = assignableUsers.some((u) => u.id === candidateAssigneeId)
+        ? candidateAssigneeId
+        : "";
+
       setCtTitle("");
       setCtModuleId(preferredModuleId);
       setCtStatusId(defaultStatus?.id ?? "");
-      setCtAssigneeId(
-        isAdmin ? filterAssignee || selectedTask?.assigneeId || "" : currentUser.id
-      );
+      setCtAssigneeId(isAdmin ? safeAdminAssigneeId : currentUser.id);
       setCtPriority("MEDIUM");
       setCtRoleTag("");
       setCtHours("8");
@@ -1013,6 +1011,7 @@ export function DependencyGraphView({
       setCreateOpen(true);
     },
     [
+      assignableUsers,
       canWrite,
       currentUser.id,
       filterAssignee,
@@ -1329,6 +1328,7 @@ export function DependencyGraphView({
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.defaultPrevented) return;
+      if (e.isComposing || e.keyCode === 229) return;
       if (isEditableEventTarget(e.target)) return;
       if (hasOpenOverlay()) return;
 
@@ -1349,9 +1349,10 @@ export function DependencyGraphView({
       }
 
       if (!e.metaKey && !e.ctrlKey && !e.altKey && (e.key === "Delete" || e.key === "Backspace")) {
+        if (!selectedTask) return;
         e.preventDefault();
         e.stopPropagation();
-        requestDeleteSelectedTask();
+        requestDeleteSelectedTask(selectedTask);
         return;
       }
 
@@ -1367,6 +1368,7 @@ export function DependencyGraphView({
     openCreateTaskModal,
     requestDeleteSelectedTask,
     selectedNodeId,
+    selectedTask,
   ]);
 
   // Cursor-centered smooth wheel zoom
@@ -1501,6 +1503,8 @@ export function DependencyGraphView({
     const startClientY = e.clientY;
     const origX = pos.x;
     const origY = pos.y;
+    let lastX = origX;
+    let lastY = origY;
     let dragged = false;
 
     const onMove = (ev: MouseEvent) => {
@@ -1512,11 +1516,15 @@ export function DependencyGraphView({
       }
       if (dragged) {
         const s = viewportStateRef.current.scale;
+        const nextX = Math.round(origX + dx / s);
+        const nextY = Math.round(origY + dy / s);
+        lastX = nextX;
+        lastY = nextY;
         setCustomOffsets((prev) => ({
           ...prev,
           [taskId]: {
-            x: Math.round(origX + dx / s),
-            y: Math.round(origY + dy / s),
+            x: nextX,
+            y: nextY,
           },
         }));
       }
@@ -1528,7 +1536,7 @@ export function DependencyGraphView({
       setDraggingNodeId(null);
       if (!dragged) {
         setSelectedNodeId((prev) => (prev === taskId ? null : taskId));
-      } else if (!areOffsetsEqual(beforeDragOffsets, customOffsetsRef.current)) {
+      } else if (lastX !== origX || lastY !== origY) {
         const t = taskById.get(taskId);
         pushUndoAction({
           actionId: makeUndoActionId(),
@@ -3193,7 +3201,7 @@ export function DependencyGraphView({
                   onChange={(e) => setCtAssigneeId(e.target.value)}
                 >
                   <option value="">待认领</option>
-                  {users.map((u) => (
+                  {assignableUsers.map((u) => (
                     <option key={u.id} value={u.id}>
                       {u.name}
                     </option>

@@ -1376,7 +1376,7 @@ export function OrbitWorkspace() {
                 key={workspace.project.id}
                 workspace={workspace}
                 currentUser={currentUser}
-                users={activeUsers}
+                users={assignableUsers}
                 onSelectTask={setSelectedTaskId}
                 onRefresh={refreshAll}
                 onToast={pushToast}

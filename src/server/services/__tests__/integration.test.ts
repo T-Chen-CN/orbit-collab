@@ -98,6 +98,7 @@ import {
   addTaskDependency,
   createTask,
   deleteTask,
+  encodeRestoreSnapshotPayload,
   getTaskDetail,
   getTeamWorkload,
   listTasks,
@@ -1538,22 +1539,23 @@ describe("PostgreSQL Integration: Lossless Task Deletion Undo Snapshot & Restore
     expect(delRes.deleted).toBe(true);
     expect(delRes.key).toBe(tB.key);
     expect(typeof delRes.restoreToken).toBe("string");
-    expect(delRes.restoreToken.length).toBeGreaterThan(32);
+    const token1 = delRes.restoreToken!;
+    expect(token1.length).toBeGreaterThan(32);
 
     await expect(getTaskDetail(adminActor, tB.id)).rejects.toMatchObject({ status: 404 });
 
     // 1. Tampered token is rejected (AES-256-GCM authentication tag failure)
     await expect(
-      restoreDeletedTask(aliceActor, `${delRes.restoreToken}tamper`)
+      restoreDeletedTask(aliceActor, `${token1}tamper`)
     ).rejects.toMatchObject({ status: 400, code: "INVALID_RESTORE_TOKEN" });
 
     // 2. Unauthorized teammate (Bob) cannot restore Alice's task
     await expect(
-      restoreDeletedTask(bobActor, delRes.restoreToken)
+      restoreDeletedTask(bobActor, token1)
     ).rejects.toThrow(PermissionError);
 
     // 3. Alice restores tB seamlessly with original ID, original Key, child subtask, both edges, and timeLog!
-    const restored = await restoreDeletedTask(aliceActor, delRes.restoreToken);
+    const restored = await restoreDeletedTask(aliceActor, token1);
     expect(restored).toEqual({
       restored: true,
       taskId: tB.id,
@@ -1572,7 +1574,83 @@ describe("PostgreSQL Integration: Lossless Task Deletion Undo Snapshot & Restore
 
     // 4. Duplicate restore is rejected cleanly with 409
     await expect(
-      restoreDeletedTask(aliceActor, delRes.restoreToken)
-    ).rejects.toMatchObject({ status: 409, code: "TASK_ALREADY_RESTORED" });
+      restoreDeletedTask(aliceActor, token1)
+    ).rejects.toMatchObject({ status: 409, code: "RESTORE_TOKEN_ALREADY_USED" });
+
+    // 5. Strict one-time nonce semantics: Edit -> Delete again -> Replaying old token1 is still blocked!
+    await updateTask(aliceActor, tB.id, { title: "核心节点 B（二次修订）" });
+    const delRes2 = await deleteTask(aliceActor, tB.id);
+    const token2 = delRes2.restoreToken!;
+    expect(token2).toBeTruthy();
+
+    await expect(
+      restoreDeletedTask(aliceActor, token1)
+    ).rejects.toMatchObject({ status: 409, code: "RESTORE_TOKEN_ALREADY_USED" });
+
+    const restored2 = await restoreDeletedTask(aliceActor, token2);
+    expect(restored2.title).toBe("核心节点 B（二次修订）");
+
+    // 6. MCP AGENT actor does NOT receive restoreToken (prevents LLM context bloat)
+    const agentTask = await createTask(adminActor, {
+      projectIdOrKey: proj.id,
+      title: "Agent 待删任务",
+      estimatedHours: 4,
+    });
+    const agentActor: ActorContext = {
+      ...adminActor,
+      actorType: "AGENT",
+      tokenId: "tok_test",
+      tokenName: "Test Agent",
+    };
+    const agentDelRes = await deleteTask(agentActor, agentTask.id);
+    expect(agentDelRes.deleted).toBe(true);
+    expect("restoreToken" in agentDelRes).toBe(false);
+
+    // 7. Large Markdown subtree (>150 KB raw text) compresses via zlib and restores losslessly;
+    //    oversized tokens gracefully return "" instead of producing an un-restorable token.
+    const bigParent = await createTask(adminActor, {
+      projectIdOrKey: proj.id,
+      title: "大型规格父任务",
+      description: "# 架构规格\n" + "详细验收与接口契约说明段落。\n".repeat(350),
+      estimatedHours: 40,
+    });
+    const longSpec = "## 子任务实现细则\n" + "- 边界条件校验与幂等事务处理说明条目\n".repeat(280);
+    for (let i = 1; i <= 16; i++) {
+      await createTask(adminActor, {
+        projectIdOrKey: proj.id,
+        parentId: bigParent.id,
+        title: `大型子任务 #${i}`,
+        description: `${longSpec}\n编号: ${i}`,
+        estimatedHours: 4,
+      });
+    }
+
+    const bigDel = await deleteTask(adminActor, bigParent.id);
+    expect(bigDel.restoreToken).toBeDefined();
+    expect(bigDel.restoreToken!.length).toBeLessThan(30_000);
+
+    const bigRestored = await restoreDeletedTask(adminActor, bigDel.restoreToken!);
+    expect(bigRestored.restoredTaskCount).toBe(17);
+    const bigDetail = await getTaskDetail(adminActor, bigParent.id);
+    expect(bigDetail.subtasks).toHaveLength(16);
+
+    expect(
+      encodeRestoreSnapshotPayload(
+        {
+          v: 1,
+          nonce: "0123456789abcdef0123456789abcdef",
+          expiresAt: Date.now() + 60_000,
+          projectId: proj.id,
+          rootTaskId: bigParent.id,
+          rootTaskKey: bigParent.key,
+          rootTaskTitle: bigParent.title,
+          tasks: [],
+          dependencies: [],
+          gitLinks: [],
+          timeLogs: [],
+        },
+        20
+      )
+    ).toBe("");
   });
 });

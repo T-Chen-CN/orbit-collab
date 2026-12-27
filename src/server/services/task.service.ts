@@ -1,3 +1,5 @@
+import crypto from "crypto";
+import zlib from "zlib";
 import { Prisma } from "@prisma/client";
 import {
   assertCanAssignTo,
@@ -34,9 +36,60 @@ const MAX_SPLIT_SUBTASKS = 50;
 const MAX_RESTORE_ITEMS = 200;
 const DELETE_RESTORE_TOKEN_PURPOSE = "task-delete-restore-token";
 const DELETE_RESTORE_TTL_MS = 2 * 60 * 60 * 1000; // 2 hours
+const MAX_RESTORE_TOKEN_CHARS = 190_000;
+const MAX_DECOMPRESSED_SNAPSHOT_BYTES = 4 * 1024 * 1024;
+const MAX_CONSUMED_RESTORE_NONCES = 5000;
+
+const globalForRestoreNonces = globalThis as unknown as {
+  orbitConsumedRestoreNonces: Map<string, number> | undefined;
+};
+
+function getConsumedRestoreNonceStore(): Map<string, number> {
+  if (!globalForRestoreNonces.orbitConsumedRestoreNonces) {
+    globalForRestoreNonces.orbitConsumedRestoreNonces = new Map();
+  }
+  return globalForRestoreNonces.orbitConsumedRestoreNonces;
+}
+
+function pruneConsumedRestoreNonces(store: Map<string, number>, now: number): void {
+  for (const [nonce, expiresAt] of store.entries()) {
+    if (expiresAt <= now) {
+      store.delete(nonce);
+    }
+  }
+  while (store.size >= MAX_CONSUMED_RESTORE_NONCES) {
+    const oldest = store.keys().next().value;
+    if (oldest === undefined) break;
+    store.delete(oldest);
+  }
+}
+
+export function encodeRestoreSnapshotPayload(
+  payload: DeletedTaskSnapshotPayload,
+  maxTokenChars = MAX_RESTORE_TOKEN_CHARS
+): string {
+  const jsonBytes = Buffer.from(JSON.stringify(payload), "utf8");
+  const compressed = zlib.deflateSync(jsonBytes, { level: 6 });
+  const packed = `z1.${compressed.toString("base64url")}`;
+  const token = encryptSecret(packed, DELETE_RESTORE_TOKEN_PURPOSE);
+  return token.length <= maxTokenChars ? token : "";
+}
+
+function decodeRestoreSnapshotPayload(restoreToken: string): DeletedTaskSnapshotPayload {
+  const decrypted = decryptSecret(restoreToken, DELETE_RESTORE_TOKEN_PURPOSE);
+  const rawJson = decrypted.startsWith("z1.")
+    ? zlib
+        .inflateSync(Buffer.from(decrypted.slice(3), "base64url"), {
+          maxOutputLength: MAX_DECOMPRESSED_SNAPSHOT_BYTES,
+        })
+        .toString("utf8")
+    : decrypted;
+  return JSON.parse(rawJson) as DeletedTaskSnapshotPayload;
+}
 
 interface DeletedTaskSnapshotPayload {
   v: 1;
+  nonce: string;
   expiresAt: number;
   projectId: string;
   rootTaskId: string;
@@ -1436,17 +1489,22 @@ export async function deleteTask(actor: ActorContext, taskIdOrKey: string) {
     if (!existing) throw new AppError("任务不存在或已被删除。", 404, "TASK_NOT_FOUND");
     assertTaskWriteAccess(actor, existing, "删除任务");
 
-    // Collect full descendant subtree in topological parent-before-child order
+    // Collect full descendant subtree in topological parent-before-child order (cycle-guarded)
     const subtree = [existing];
+    const visitedSubtreeIds = new Set<string>([existing.id]);
     let frontier = [existing.id];
     while (frontier.length > 0) {
       const children = await tx.task.findMany({
         where: { projectId: existing.projectId, parentId: { in: frontier } },
         orderBy: [{ sortOrder: "asc" }, { createdAt: "asc" }],
       });
-      if (children.length === 0) break;
-      subtree.push(...children);
-      frontier = children.map((c) => c.id);
+      const freshChildren = children.filter((c) => !visitedSubtreeIds.has(c.id));
+      if (freshChildren.length === 0) break;
+      for (const c of freshChildren) {
+        visitedSubtreeIds.add(c.id);
+      }
+      subtree.push(...freshChildren);
+      frontier = freshChildren.map((c) => c.id);
     }
 
     if (isSelfAssignedOnly(actor)) {
@@ -1464,68 +1522,69 @@ export async function deleteTask(actor: ActorContext, taskIdOrKey: string) {
       }
     }
 
-    const allDeletedIds = subtree.map((t) => t.id);
-    const [deps, gitLinks, timeLogs] = await Promise.all([
-      tx.taskDependency.findMany({
-        where: {
-          OR: [
-            { predecessorId: { in: allDeletedIds } },
-            { successorId: { in: allDeletedIds } },
-          ],
-        },
-        select: { predecessorId: true, successorId: true, type: true },
-      }),
-      tx.taskGitLink.findMany({
-        where: { taskId: { in: allDeletedIds } },
-        select: { taskId: true, gitEventId: true, linkedByUserId: true, actorType: true },
-      }),
-      tx.timeLog.findMany({
-        where: { taskId: { in: allDeletedIds } },
-        select: { taskId: true, userId: true, hours: true, note: true, loggedDate: true },
-      }),
-    ]);
+    // Only issue encrypted UI undo snapshot tokens for interactive HUMAN sessions (never pollute MCP AGENT context)
+    if (actor.actorType === "HUMAN") {
+      const allDeletedIds = subtree.map((t) => t.id);
+      const [deps, gitLinks, timeLogs] = await Promise.all([
+        tx.taskDependency.findMany({
+          where: {
+            OR: [
+              { predecessorId: { in: allDeletedIds } },
+              { successorId: { in: allDeletedIds } },
+            ],
+          },
+          select: { predecessorId: true, successorId: true, type: true },
+        }),
+        tx.taskGitLink.findMany({
+          where: { taskId: { in: allDeletedIds } },
+          select: { taskId: true, gitEventId: true, linkedByUserId: true, actorType: true },
+        }),
+        tx.timeLog.findMany({
+          where: { taskId: { in: allDeletedIds } },
+          select: { taskId: true, userId: true, hours: true, note: true, loggedDate: true },
+        }),
+      ]);
 
-    const snapshotPayload: DeletedTaskSnapshotPayload = {
-      v: 1,
-      expiresAt: Date.now() + DELETE_RESTORE_TTL_MS,
-      projectId: existing.projectId,
-      rootTaskId: existing.id,
-      rootTaskKey: existing.key,
-      rootTaskTitle: existing.title,
-      tasks: subtree.map((t) => ({
-        id: t.id,
-        key: t.key,
-        projectId: t.projectId,
-        moduleId: t.moduleId,
-        parentId: t.parentId,
-        statusId: t.statusId,
-        assigneeId: t.assigneeId,
-        creatorId: t.creatorId,
-        title: t.title,
-        description: t.description,
-        priority: t.priority,
-        roleTag: t.roleTag,
-        startDate: t.startDate ? formatIsoDate(t.startDate) : null,
-        dueDate: t.dueDate ? formatIsoDate(t.dueDate) : null,
-        estimatedHours: t.estimatedHours,
-        isBlocked: t.isBlocked,
-        blockReason: t.blockReason,
-        sortOrder: t.sortOrder,
-      })),
-      dependencies: deps,
-      gitLinks,
-      timeLogs: timeLogs.map((l) => ({
-        taskId: l.taskId,
-        userId: l.userId,
-        hours: l.hours,
-        note: l.note,
-        loggedDate: formatIsoDate(l.loggedDate),
-      })),
-    };
-    restoreToken = encryptSecret(
-      JSON.stringify(snapshotPayload),
-      DELETE_RESTORE_TOKEN_PURPOSE
-    );
+      const snapshotPayload: DeletedTaskSnapshotPayload = {
+        v: 1,
+        nonce: crypto.randomBytes(16).toString("hex"),
+        expiresAt: Date.now() + DELETE_RESTORE_TTL_MS,
+        projectId: existing.projectId,
+        rootTaskId: existing.id,
+        rootTaskKey: existing.key,
+        rootTaskTitle: existing.title,
+        tasks: subtree.map((t) => ({
+          id: t.id,
+          key: t.key,
+          projectId: t.projectId,
+          moduleId: t.moduleId,
+          parentId: t.parentId,
+          statusId: t.statusId,
+          assigneeId: t.assigneeId,
+          creatorId: t.creatorId,
+          title: t.title,
+          description: t.description,
+          priority: t.priority,
+          roleTag: t.roleTag,
+          startDate: t.startDate ? formatIsoDate(t.startDate) : null,
+          dueDate: t.dueDate ? formatIsoDate(t.dueDate) : null,
+          estimatedHours: t.estimatedHours,
+          isBlocked: t.isBlocked,
+          blockReason: t.blockReason,
+          sortOrder: t.sortOrder,
+        })),
+        dependencies: deps,
+        gitLinks,
+        timeLogs: timeLogs.map((l) => ({
+          taskId: l.taskId,
+          userId: l.userId,
+          hours: l.hours,
+          note: l.note,
+          loggedDate: formatIsoDate(l.loggedDate),
+        })),
+      };
+      restoreToken = encodeRestoreSnapshotPayload(snapshotPayload);
+    }
 
     await tx.task.delete({ where: { id: existing.id } });
     if (existing.parentId) {
@@ -1549,7 +1608,7 @@ export async function deleteTask(actor: ActorContext, taskIdOrKey: string) {
     id: initialTask.id,
     key: initialTask.key,
     title: initialTask.title,
-    restoreToken,
+    ...(restoreToken ? { restoreToken } : {}),
   };
 }
 
@@ -1558,8 +1617,7 @@ export async function restoreDeletedTask(actor: ActorContext, restoreToken: stri
 
   let payload: DeletedTaskSnapshotPayload;
   try {
-    const raw = decryptSecret(restoreToken, DELETE_RESTORE_TOKEN_PURPOSE);
-    payload = JSON.parse(raw) as DeletedTaskSnapshotPayload;
+    payload = decodeRestoreSnapshotPayload(restoreToken);
   } catch {
     throw new AppError("任务撤回凭证无效或已损坏。", 400, "INVALID_RESTORE_TOKEN");
   }
@@ -1567,6 +1625,8 @@ export async function restoreDeletedTask(actor: ActorContext, restoreToken: stri
   if (
     !payload ||
     payload.v !== 1 ||
+    typeof payload.nonce !== "string" ||
+    payload.nonce.length < 16 ||
     !payload.projectId ||
     !payload.rootTaskId ||
     !Array.isArray(payload.tasks) ||
@@ -1575,11 +1635,22 @@ export async function restoreDeletedTask(actor: ActorContext, restoreToken: stri
     throw new AppError("任务撤回凭证格式无效。", 400, "INVALID_RESTORE_TOKEN");
   }
 
-  if (Date.now() > payload.expiresAt) {
+  const now = Date.now();
+  if (now > payload.expiresAt) {
     throw new AppError(
       "任务撤回凭证已超过有效期，无法自动恢复。",
       410,
       "RESTORE_TOKEN_EXPIRED"
+    );
+  }
+
+  const nonceStore = getConsumedRestoreNonceStore();
+  pruneConsumedRestoreNonces(nonceStore, now);
+  if (nonceStore.has(payload.nonce)) {
+    throw new AppError(
+      "该任务撤回凭证已被使用，无法重复恢复。",
+      409,
+      "RESTORE_TOKEN_ALREADY_USED"
     );
   }
 
@@ -1596,10 +1667,20 @@ export async function restoreDeletedTask(actor: ActorContext, restoreToken: stri
   }
 
   let restoredRootKey = payload.rootTaskKey;
+  let actualRestoredTaskCount = 0;
   let restoredDependencyCount = 0;
 
   await prisma.$transaction(async (tx) => {
     await tx.$executeRaw`SELECT id FROM "Project" WHERE id = ${project.id} FOR UPDATE`;
+
+    pruneConsumedRestoreNonces(nonceStore, Date.now());
+    if (nonceStore.has(payload.nonce)) {
+      throw new AppError(
+        "该任务撤回凭证已被使用，无法重复恢复。",
+        409,
+        "RESTORE_TOKEN_ALREADY_USED"
+      );
+    }
 
     const existingRoot = await tx.task.findUnique({
       where: { id: payload.rootTaskId },
@@ -1812,6 +1893,8 @@ export async function restoreDeletedTask(actor: ActorContext, restoreToken: stri
       await syncParentTaskStatus(tx, rootParentIdToSync, project.id);
     }
 
+    actualRestoredTaskCount = restoredIds.size;
+
     await writeActivityLog(tx, actor, {
       projectId: project.id,
       taskId: payload.rootTaskId,
@@ -1819,6 +1902,8 @@ export async function restoreDeletedTask(actor: ActorContext, restoreToken: stri
       summary: `撤回删除并恢复了任务 ${restoredRootKey}「${payload.rootTaskTitle}」`,
     });
   });
+
+  nonceStore.set(payload.nonce, payload.expiresAt);
 
   emitRealtime(actor, {
     projectId: project.id,
@@ -1832,7 +1917,7 @@ export async function restoreDeletedTask(actor: ActorContext, restoreToken: stri
     taskId: payload.rootTaskId,
     key: restoredRootKey,
     title: payload.rootTaskTitle,
-    restoredTaskCount: payload.tasks.length,
+    restoredTaskCount: actualRestoredTaskCount,
     restoredDependencyCount,
   };
 }

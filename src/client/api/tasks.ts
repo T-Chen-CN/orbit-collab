@@ -74,7 +74,7 @@ export const tasksApi = {
       id: string;
       key: string;
       title: string;
-      restoreToken: string;
+      restoreToken?: string;
     }>(`/api/tasks/${enc(taskId)}`, {
       method: "DELETE",
     });
