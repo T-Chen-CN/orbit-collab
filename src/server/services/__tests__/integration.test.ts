@@ -1340,7 +1340,12 @@ describe("PostgreSQL Integration: MCP Server Protocol & Role-Scoped Tools", () =
     ).rejects.toThrow(AppError);
 
     // Anti-misdeletion gates on deleteProject:
-    // 1) Scoped MCP token attached to proj.id so we verify pruning does NOT widen scope to null
+    // 1) Create a surviving sibling project + a scoped MCP token bound ONLY to proj.id
+    //    so we verify pruning to "[]" NEVER escalates privileges to all projects!
+    const survivingProj = await createProject(adminActor, {
+      key: "SURV",
+      name: "存续业务项目",
+    });
     const scopedToken = await issueTestOAuthToken(adminActor, {
       name: "Scoped Only MCP",
       scopes: ["read", "write"],
@@ -1378,6 +1383,17 @@ describe("PostgreSQL Integration: MCP Server Protocol & Role-Scoped Tools", () =
     expect(await prisma.task.count({ where: { projectId: proj.id } })).toBe(0);
     const prunedToken = await prisma.mcpToken.findUniqueOrThrow({ where: { id: scopedToken.id } });
     expect(prunedToken.allowedProjectIdsJson).toBe("[]");
+
+    // 5) Privilege-escalation regression guard: resolving Bearer token with "[]" MUST keep allowedProjectIds=[]
+    //    (never null), return empty project list, and block accessing survivingProj!
+    const prunedActor = await resolveActorFromBearerToken(scopedToken.rawToken);
+    expect(prunedActor.allowedProjectIds).toEqual([]);
+    expect(await listProjects(prunedActor)).toEqual([]);
+    await expect(getProjectWorkspace(prunedActor, survivingProj.id)).rejects.toThrow(AppError);
+    const serializedTokens = await listTeamMcpTokens(adminActor);
+    const serializedPruned = serializedTokens.find((t) => t.id === scopedToken.id);
+    expect(serializedPruned?.allowedProjectIds).toEqual([]);
+
     const globalAudit = await prisma.activityLog.findFirst({
       where: { action: "PROJECT_DELETED", projectId: null },
     });

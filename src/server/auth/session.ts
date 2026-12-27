@@ -303,8 +303,7 @@ export async function resolveActorFromBearerToken(rawToken: string): Promise<Act
     tokenName: record.name,
     scopes,
     onlyAssignedToSelf: role !== "ADMIN" || Boolean(record.onlyAssignedToSelf),
-    allowedProjectIds:
-      Array.isArray(parsedProjectIds) && parsedProjectIds.length > 0 ? parsedProjectIds : null,
+    allowedProjectIds: Array.isArray(parsedProjectIds) ? parsedProjectIds : null,
   };
   actor.onlyAssignedToSelf = isSelfAssignedOnly(actor);
   return actor;

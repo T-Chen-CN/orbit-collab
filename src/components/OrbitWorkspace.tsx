@@ -209,7 +209,15 @@ export function OrbitWorkspace() {
   const [npDesc, setNpDesc] = useState("");
   const [npColor, setNpColor] = useState("#2563eb");
 
-  useEffect(() => setMounted(true), []);
+  useEffect(() => {
+    setMounted(true);
+    if (typeof window !== "undefined") {
+      const params = new URLSearchParams(window.location.search);
+      if (params.has("gitee_oauth") || params.has("gitee_error")) {
+        setActiveTab("git");
+      }
+    }
+  }, []);
 
   // Close project switcher popover on outside click / Escape
   useEffect(() => {

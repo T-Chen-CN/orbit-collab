@@ -33,6 +33,7 @@ interface PendingGiteeOAuthState {
 
 const globalForGiteeOAuth = globalThis as unknown as {
   orbitGiteeOAuthStates: Map<string, PendingGiteeOAuthState> | undefined;
+  orbitGiteeInFlightRefresh: Promise<string | null> | undefined;
 };
 
 function getOAuthStateStore(): Map<string, PendingGiteeOAuthState> {
@@ -484,6 +485,14 @@ export async function completeGiteeOAuthCallback(
     throw new AppError("Gitee OAuth 授权状态已过期或不匹配，请重新发起授权。", 400, "INVALID_OAUTH_STATE");
   }
 
+  const formBody = new URLSearchParams({
+    grant_type: "authorization_code",
+    code,
+    client_id: creds.clientId,
+    client_secret: creds.clientSecret,
+    redirect_uri: pending.redirectUri,
+  });
+
   const tokenRes = await fetchGiteeJson<{
     access_token?: string;
     refresh_token?: string;
@@ -495,16 +504,10 @@ export async function completeGiteeOAuthCallback(
     method: "POST",
     headers: {
       Accept: "application/json",
-      "Content-Type": "application/json",
+      "Content-Type": "application/x-www-form-urlencoded",
       "User-Agent": "Orbit-Collab",
     },
-    body: JSON.stringify({
-      grant_type: "authorization_code",
-      code,
-      client_id: creds.clientId,
-      client_secret: creds.clientSecret,
-      redirect_uri: pending.redirectUri,
-    }),
+    body: formBody.toString(),
   });
 
   if (!tokenRes.ok || !tokenRes.data?.access_token) {
@@ -539,48 +542,69 @@ export async function getActiveGiteeTokenOrThrow(): Promise<{
 
   let token = decryptSecret(record.accessTokenEncrypted, "gitee-access-token");
 
-  // Auto-refresh OAuth2 access_token when within 5 minutes of expiry
+  // Auto-refresh OAuth2 access_token when within 5 minutes of expiry (deduplicated across concurrent callers)
   if (
     record.authMethod === "OAUTH" &&
     record.tokenExpiresAt &&
     record.refreshTokenEncrypted &&
     record.tokenExpiresAt.getTime() - Date.now() < 5 * 60_000
   ) {
-    try {
-      const refreshToken = decryptSecret(record.refreshTokenEncrypted, "gitee-refresh-token");
-      const refreshRes = await fetchGiteeJson<{
-        access_token?: string;
-        refresh_token?: string;
-        expires_in?: number;
-      }>(`${GITEE_WEB_BASE}/oauth/token`, {
-        method: "POST",
-        headers: {
-          Accept: "application/json",
-          "Content-Type": "application/json",
-          "User-Agent": "Orbit-Collab",
-        },
-        body: JSON.stringify({
-          grant_type: "refresh_token",
-          refresh_token: refreshToken,
-        }),
-      });
-      if (refreshRes.ok && refreshRes.data?.access_token) {
-        token = refreshRes.data.access_token;
-        await prisma.giteeConnection.update({
-          where: { id: record.id },
-          data: {
-            accessTokenEncrypted: encryptSecret(token, "gitee-access-token"),
-            refreshTokenEncrypted: refreshRes.data.refresh_token
-              ? encryptSecret(refreshRes.data.refresh_token, "gitee-refresh-token")
-              : record.refreshTokenEncrypted,
-            tokenExpiresAt: refreshRes.data.expires_in
-              ? new Date(Date.now() + refreshRes.data.expires_in * 1000)
-              : record.tokenExpiresAt,
-          },
-        });
-      }
-    } catch {
-      // fall through and try existing token
+    if (!globalForGiteeOAuth.orbitGiteeInFlightRefresh) {
+      const encryptedRt = record.refreshTokenEncrypted;
+      const recordId = record.id;
+      const prevExpiresAt = record.tokenExpiresAt;
+      globalForGiteeOAuth.orbitGiteeInFlightRefresh = (async (): Promise<string | null> => {
+        try {
+          const refreshToken = decryptSecret(encryptedRt, "gitee-refresh-token");
+          const creds = getGiteeOAuthCredentials();
+          const formParams = new URLSearchParams({
+            grant_type: "refresh_token",
+            refresh_token: refreshToken,
+            ...(creds
+              ? { client_id: creds.clientId, client_secret: creds.clientSecret }
+              : {}),
+          });
+          const refreshRes = await fetchGiteeJson<{
+            access_token?: string;
+            refresh_token?: string;
+            expires_in?: number;
+          }>(`${GITEE_WEB_BASE}/oauth/token`, {
+            method: "POST",
+            headers: {
+              Accept: "application/json",
+              "Content-Type": "application/x-www-form-urlencoded",
+              "User-Agent": "Orbit-Collab",
+            },
+            body: formParams.toString(),
+          });
+          if (refreshRes.ok && refreshRes.data?.access_token) {
+            const nextToken = refreshRes.data.access_token;
+            await prisma.giteeConnection.update({
+              where: { id: recordId },
+              data: {
+                accessTokenEncrypted: encryptSecret(nextToken, "gitee-access-token"),
+                refreshTokenEncrypted: refreshRes.data.refresh_token
+                  ? encryptSecret(refreshRes.data.refresh_token, "gitee-refresh-token")
+                  : encryptedRt,
+                tokenExpiresAt: refreshRes.data.expires_in
+                  ? new Date(Date.now() + refreshRes.data.expires_in * 1000)
+                  : prevExpiresAt,
+              },
+            });
+            return nextToken;
+          }
+          return null;
+        } catch {
+          return null;
+        } finally {
+          globalForGiteeOAuth.orbitGiteeInFlightRefresh = undefined;
+        }
+      })();
+    }
+
+    const refreshed = await globalForGiteeOAuth.orbitGiteeInFlightRefresh;
+    if (refreshed) {
+      token = refreshed;
     }
   }
 

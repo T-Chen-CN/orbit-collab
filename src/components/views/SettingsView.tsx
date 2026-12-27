@@ -688,12 +688,12 @@ export function SettingsView({
         startDate: projStartDate || null,
         targetDate: projTargetDate || null,
       });
+      await onRefreshAll();
       setProjEdited(false);
       onToast({
         title: `已保存项目「${trimmedName}」设置`,
         variant: "success",
       });
-      await onRefreshAll();
     } catch (err) {
       onToast({
         title: err instanceof Error ? err.message : "保存项目设置失败",

@@ -89,7 +89,7 @@ export interface OrbitMcpServerOptions {
 /**
  * Create a per-request MCP Server bound strictly to the authenticated ActorContext.
  * - Registers tools dynamically according to the token's effective permission scopes
- *   (read: 13 tools, write: +11 tools, admin: +9 tools; total 33 tools), with full
+ *   (read: 13 tools, write: +11 tools, admin: +10 tools; total 34 tools), with full
  *   MCP ToolAnnotations (`readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`).
  * - Registers 3 workflow prompts (`daily_standup`, `attribute_git_events`, `sprint_health_check`),
  *   protocol-level MCP `instructions`, and the full official Skill resource (`orbit://docs/skill`)
@@ -820,7 +820,7 @@ export function createOrbitMcpServer(
   }
 
   // =========================================================================
-  // ADMIN TOOLS (+9 tools — exposed only when actor has "admin" scope)
+  // ADMIN TOOLS (+10 tools — exposed only when actor has "admin" scope)
   // =========================================================================
 
   if (hasScope(actor, "admin")) {

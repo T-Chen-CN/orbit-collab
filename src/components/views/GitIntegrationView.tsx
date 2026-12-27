@@ -248,11 +248,28 @@ export function GitIntegrationView({
         description: "现在可以点击「绑定仓库」选择要追踪的 Gitee 代码仓。",
         variant: "success",
       });
-    } else if (oauthErr) {
+    } else if (oauthState === "cancelled") {
       setActivePlatform("GITEE");
+      platformAutoInitRef.current = true;
       onToastRef.current({
-        title: "Gitee OAuth 授权未完成",
-        description: oauthErr,
+        title: "已取消 Gitee OAuth 授权",
+        description: "如需连接可重新发起授权，或直接使用 Gitee 私人令牌连接。",
+        variant: "warning",
+      });
+    } else if (oauthState === "unauthorized") {
+      setActivePlatform("GITEE");
+      platformAutoInitRef.current = true;
+      onToastRef.current({
+        title: "Gitee OAuth 授权未生效",
+        description: "仅系统管理员账号可执行代码平台连接操作。",
+        variant: "error",
+      });
+    } else if (oauthState === "failed" || oauthErr) {
+      setActivePlatform("GITEE");
+      platformAutoInitRef.current = true;
+      onToastRef.current({
+        title: "Gitee OAuth 授权失败",
+        description: oauthErr || "换取或校验授权令牌未通过，请重试或改用 Gitee 私人令牌连接。",
         variant: "error",
       });
     }
@@ -1648,6 +1665,15 @@ export function GitIntegrationView({
               <Badge tone="warning" size="xs" className="gap-1">
                 <AlertTriangle className="h-3 w-3" />
                 {summary.unlinkedEvents} 条未归属任务
+              </Badge>
+            )}
+            {activeData?.truncated && (
+              <Badge
+                tone="neutral"
+                size="xs"
+                title="历史总计与未归属统计仍基于全库精确计数，列表默认展示最新 500 条动作"
+              >
+                仅展示最新 {allEvents.length} 条
               </Badge>
             )}
           </div>

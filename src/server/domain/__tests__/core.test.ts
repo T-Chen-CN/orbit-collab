@@ -843,14 +843,22 @@ describe("Git Event Normalization, Signature Verification, URL Sanitization & Fu
     expect(verifyGitWebhookSignature(giteePwdHeaders, body, secret)).toBe(true);
     expect(verifyGitWebhookSignature(giteePwdHeaders, body, "wrong")).toBe(false);
 
-    // Gitee Signing Secret Mode (X-Gitee-Timestamp + Base64 HMAC-SHA256)
+    // Gitee Signing Secret Mode (X-Gitee-Timestamp + Base64 HMAC-SHA256, raw or URL-encoded)
     const tsNow = String(Date.now());
+    const rawSig = computeGiteeSignature(tsNow, secret);
     const giteeSignedHeaders = new Headers({
       "x-gitee-event": "Push Hook",
       "x-gitee-timestamp": tsNow,
-      "x-gitee-token": computeGiteeSignature(tsNow, secret),
+      "x-gitee-token": rawSig,
     });
     expect(verifyGitWebhookSignature(giteeSignedHeaders, body, secret)).toBe(true);
+
+    const giteeUrlEncodedHeaders = new Headers({
+      "x-gitee-event": "Push Hook",
+      "x-gitee-timestamp": tsNow,
+      "x-gitee-token": encodeURIComponent(rawSig),
+    });
+    expect(verifyGitWebhookSignature(giteeUrlEncodedHeaders, body, secret)).toBe(true);
 
     // Stale replay (> 1h old) MUST be rejected
     const staleTs = String(Date.now() - 2 * 3600 * 1000);

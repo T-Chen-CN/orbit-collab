@@ -55,6 +55,7 @@ const mem = vi.hoisted(() => {
       {
         id: string;
         projectId: string;
+        provider?: string;
         githubRepoId: number;
         repoOwner: string;
         repoName: string;
@@ -132,6 +133,9 @@ const mem = vi.hoisted(() => {
         return false;
       }
     }
+    if (typeof where.provider === "string" && ev.provider !== where.provider) {
+      return false;
+    }
     if (typeof where.repoFullName === "string" && ev.repoFullName !== where.repoFullName) {
       return false;
     }
@@ -208,7 +212,7 @@ const mem = vi.hoisted(() => {
               key: proj.key,
               githubRepos: Array.from(state.boundRepos.values())
                 .filter((r) => r.projectId === proj.id)
-                .map((r) => ({ repoFullName: r.repoFullName, provider: "GITHUB" })),
+                .map((r) => ({ repoFullName: r.repoFullName, provider: r.provider ?? "GITHUB" })),
             },
           };
         }
@@ -223,11 +227,14 @@ const mem = vi.hoisted(() => {
       ),
     },
     gitEvent: {
-      findMany: vi.fn(async ({ where }: { where?: Record<string, unknown> }) =>
-        Array.from(state.gitEvents.values())
-          .filter((ev) => matchGitEventWhere(ev, where))
-          .sort((a, b) => b.occurredAt.getTime() - a.occurredAt.getTime())
-          .map(hydrateEvent)
+      findMany: vi.fn(
+        async ({ where, take }: { where?: Record<string, unknown>; take?: number }) => {
+          const rows = Array.from(state.gitEvents.values())
+            .filter((ev) => matchGitEventWhere(ev, where))
+            .sort((a, b) => b.occurredAt.getTime() - a.occurredAt.getTime())
+            .map(hydrateEvent);
+          return typeof take === "number" ? rows.slice(0, take) : rows;
+        }
       ),
       findUnique: vi.fn(
         async ({
@@ -804,6 +811,50 @@ describe("GitEvent Service & MCP Explicit Attribution (No Regex, No Auto-Status,
       ref: "PR #15",
       state: "MERGED",
       url: "https://gitee.com/acme-cn/orbit-engine/pulls/15",
+    });
+
+    // 4. Add a GITHUB event so totalEvents = 3 while GITEE filtered count = 2:
+    //    querying provider="GITEE" with limit=2 MUST report truncated: false (take + 1 check),
+    //    whereas limit=1 MUST report truncated: true.
+    await linkGitEventsToTask(admin, "CORE-1", {
+      events: [{ kind: "COMMIT", ref: "abcdef123456", repoFullName: "acme/engine", title: "gh commit" }],
+    });
+    const exactPage = await listProjectGitEvents(admin, "CORE", { provider: "GITEE", limit: 2 });
+    expect(exactPage.summary.totalEvents).toBe(3);
+    expect(exactPage.events).toHaveLength(2);
+    expect(exactPage.truncated).toBe(false);
+
+    const truncatedPage = await listProjectGitEvents(admin, "CORE", { provider: "GITEE", limit: 1 });
+    expect(truncatedPage.events).toHaveLength(1);
+    expect(truncatedPage.truncated).toBe(true);
+
+    // 5. Multi-repo manual attribution: when project binds BOTH a GitHub repo and a Gitee repo,
+    //    passing repoFullName without URL/provider resolves GITEE & infers plural /pulls/{n} URL.
+    mem.state.boundRepos.set("repo_2", {
+      id: "repo_2",
+      projectId: "p_core",
+      provider: "GITEE",
+      githubRepoId: 9002,
+      repoOwner: "acme-cn",
+      repoName: "orbit-engine",
+      repoFullName: "acme-cn/orbit-engine",
+      repoUrl: "https://gitee.com/acme-cn/orbit-engine",
+      isPrivate: true,
+      defaultBranch: "master",
+      remoteWebhookId: 22,
+      webhookStatus: "ACTIVE",
+      webhookError: "",
+      lastSyncedAt: null,
+      createdAt: new Date(),
+    });
+    const multiRepoLink = await linkGitEventsToTask(admin, "CORE-1", {
+      events: [{ kind: "PR", ref: "#21", repoFullName: "acme-cn/orbit-engine", title: "multi-repo pr" }],
+    });
+    expect(multiRepoLink.linkedEvents[0]).toMatchObject({
+      provider: "GITEE",
+      repoFullName: "acme-cn/orbit-engine",
+      ref: "PR #21",
+      url: "https://gitee.com/acme-cn/orbit-engine/pulls/21",
     });
   });
 });

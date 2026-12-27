@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -138,53 +139,68 @@ function sleepMs(ms: number): Promise<void> {
  */
 export async function withConfigLock<T>(
   configPath = resolveConfigPath(),
-  fn: () => Promise<T>
+  fn: () => Promise<T>,
+  options?: { timeoutMs?: number; staleMs?: number }
 ): Promise<T> {
   const dir = path.dirname(configPath);
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   const lockDir = `${configPath}.lock`;
-  const deadline = Date.now() + LOCK_WAIT_TIMEOUT_MS;
+  const ownerFile = path.join(lockDir, "owner");
+  const lockToken = crypto.randomBytes(16).toString("hex");
+  const timeoutMs = options?.timeoutMs ?? LOCK_WAIT_TIMEOUT_MS;
+  const staleMs = options?.staleMs ?? LOCK_STALE_MS;
+  const deadline = Date.now() + timeoutMs;
   let acquired = false;
 
   while (Date.now() < deadline) {
     try {
       fs.mkdirSync(lockDir, { mode: 0o700 });
       try {
-        fs.writeFileSync(path.join(lockDir, "owner"), `${process.pid}:${Date.now()}`, {
+        fs.writeFileSync(ownerFile, `${lockToken}:${process.pid}:${Date.now()}`, {
           mode: 0o600,
         });
       } catch {
-        // best-effort metadata
+        try {
+          fs.rmSync(lockDir, { recursive: true, force: true });
+        } catch {
+          // ignore cleanup failure
+        }
+        throw new Error(`无法写入本地凭据锁元数据：${ownerFile}`);
       }
       acquired = true;
       break;
     } catch (err) {
       const code = err && typeof err === "object" && "code" in err ? (err as { code?: string }).code : "";
       if (code !== "EEXIST") {
-        break;
+        throw err;
       }
       try {
         const stat = fs.statSync(lockDir);
-        if (Date.now() - stat.mtimeMs > LOCK_STALE_MS) {
+        if (Date.now() - stat.mtimeMs > staleMs) {
           fs.rmSync(lockDir, { recursive: true, force: true });
           continue;
         }
       } catch {
         continue;
       }
-      await sleepMs(40 + Math.floor(Math.random() * 40));
+      await sleepMs(Math.min(40 + Math.floor(Math.random() * 40), Math.max(5, deadline - Date.now())));
     }
+  }
+
+  if (!acquired) {
+    throw new Error(`等待本地 Orbit 凭据锁超时（${lockDir}），请稍后重试。`);
   }
 
   try {
     return await fn();
   } finally {
-    if (acquired) {
-      try {
+    try {
+      const currentOwner = fs.readFileSync(ownerFile, "utf8");
+      if (currentOwner.startsWith(`${lockToken}:`)) {
         fs.rmSync(lockDir, { recursive: true, force: true });
-      } catch {
-        // ignore cleanup race
       }
+    } catch {
+      // Lock was already cleaned up or reclaimed by a newer process after stale timeout
     }
   }
 }

@@ -440,7 +440,11 @@ export function verifyGitWebhookSignature(
       const tsNum = Number(tsRaw);
       const tsMs = tsRaw.length <= 10 ? tsNum * 1000 : tsNum;
       if (Number.isFinite(tsMs) && Math.abs(Date.now() - tsMs) <= 60 * 60 * 1000) {
-        if (safeEqualString(giteeToken, computeGiteeSignature(tsRaw, secret))) {
+        const expected = computeGiteeSignature(tsRaw, secret);
+        if (
+          safeEqualString(giteeToken, expected) ||
+          safeEqualString(giteeToken, encodeURIComponent(expected))
+        ) {
           return true;
         }
       }
@@ -1138,7 +1142,7 @@ export async function getProjectGitIntegration(
     try {
       return await getGiteeConnectionStatus();
     } catch {
-      return { oauthConfigured: false, patSupported: true, connection: null };
+      return { oauthConfigured: false, connection: null };
     }
   };
 
@@ -1292,7 +1296,7 @@ export async function listProjectGitEvents(
           : {}),
       },
       orderBy: [{ occurredAt: "desc" }, { createdAt: "desc" }],
-      ...(take ? { take } : {}),
+      ...(take ? { take: take + 1 } : {}),
       include: {
         taskLinks: {
           orderBy: { createdAt: "asc" },
@@ -1311,7 +1315,9 @@ export async function listProjectGitEvents(
     }),
   ]);
 
-  const events = rawEvents.map(formatGitEventItem);
+  const isTruncated = Boolean(take && rawEvents.length > take);
+  const slicedRawEvents = take ? rawEvents.slice(0, take) : rawEvents;
+  const events = slicedRawEvents.map(formatGitEventItem);
   return {
     projectKey: project.key,
     summary: {
@@ -1320,7 +1326,7 @@ export async function listProjectGitEvents(
       unlinkedEvents: unlinkedCount,
     },
     events,
-    ...(take ? { truncated: events.length >= take && allCount > events.length } : {}),
+    ...(take ? { truncated: isTruncated } : {}),
   };
 }
 
@@ -2288,7 +2294,7 @@ export async function processGitWebhook(
 function normalizeManualGitEvent(
   raw: ManualGitEventInput,
   actor: ActorContext,
-  singleBoundRepo: { repoFullName: string; provider?: string } | null
+  boundRepos: { repoFullName: string; provider?: string }[]
 ): NormalizedGitEvent {
   const safeUrl = sanitizeHttpUrl(raw.url);
   const parsedFromUrl = safeUrl ? parseHostingEventUrl(safeUrl) : {};
@@ -2305,6 +2311,7 @@ function normalizeManualGitEvent(
   const normalizedRef = normalizeGitRef(kind, rawRef);
   const fullSha = normalizedRef.fullSha ?? parsedFromUrl.fullSha;
 
+  const singleBoundRepo = boundRepos.length === 1 ? boundRepos[0] : null;
   const repoFullName = (
     raw.repoFullName?.trim() ||
     parsedFromUrl.repoFullName ||
@@ -2312,8 +2319,11 @@ function normalizeManualGitEvent(
     ""
   ).slice(0, 150);
 
-  const singleRepoProvider: HostingProvider =
-    singleBoundRepo?.provider === "GITEE" ? "GITEE" : "GITHUB";
+  const matchedBoundRepo = repoFullName
+    ? boundRepos.find((r) => r.repoFullName.toLowerCase() === repoFullName.toLowerCase())
+    : undefined;
+  const matchedBoundProvider: HostingProvider =
+    matchedBoundRepo?.provider === "GITEE" ? "GITEE" : "GITHUB";
 
   const provider: GitProvider =
     raw.provider === "GIT" || raw.provider === "GITHUB" || raw.provider === "GITEE"
@@ -2325,8 +2335,8 @@ function normalizeManualGitEvent(
           : safeUrl.includes("github.com")
             ? "GITHUB"
             : repoFullName
-              ? singleBoundRepo && singleBoundRepo.repoFullName === repoFullName
-                ? singleRepoProvider
+              ? matchedBoundRepo
+                ? matchedBoundProvider
                 : "GITHUB"
               : "GIT";
 
@@ -2495,11 +2505,8 @@ export async function linkGitEventsToTask(
   }
   assertTaskWriteAccess(actor, task, "关联 Git 动作");
 
-  const singleBoundRepo =
-    task.project.githubRepos.length === 1 ? task.project.githubRepos[0] : null;
-
   const normalizedManual = manualEvents.map((ev) =>
-    normalizeManualGitEvent(ev, actor, singleBoundRepo)
+    normalizeManualGitEvent(ev, actor, task.project.githubRepos)
   );
 
   const result = await prisma.$transaction(async (tx) => {
@@ -2748,8 +2755,7 @@ export async function recordProjectGitEvent(
     select: { repoFullName: true, provider: true },
     orderBy: { createdAt: "asc" },
   });
-  const singleBoundRepo = boundRepos.length === 1 ? boundRepos[0] : null;
-  const normalized = normalizeManualGitEvent(input, actor, singleBoundRepo);
+  const normalized = normalizeManualGitEvent(input, actor, boundRepos);
 
   const requestedTaskIds = Array.from(
     new Set((input.taskIds ?? []).map((id) => id.trim()).filter(Boolean))

@@ -7,7 +7,7 @@ description: Orbit 全量 Git 动作追踪原则、排查未归属提交/PR、�
 
 ## 1. 核心设计原则（必须理解）
 
-- **全量采集，绝不截断**：Orbit 通过 GitHub Webhook / 主动同步采集绑定仓库下的全部 Git 动作，覆盖 `Commit`、`PR`、`Branch`、`Tag`、`Release`、`Merge`、`Revert` 等所有类型。
+- **全量采集，绝不截断**：Orbit 通过 GitHub / Gitee（码云）Webhook 与主动同步采集绑定仓库下的全部 Git 动作，覆盖 `Commit`、`PR`、`Branch`、`Tag`、`Release`、`Merge`、`Revert` 等所有类型。
 - **不依赖正则猜测**：Orbit **不会**根据 Commit Message 或 PR 标题里的正则（如 `fix CORE-8`）自动关联任务，避免误关联与漏关联。
 - **关联与状态严格分离**：将 Git 动作关联到任务**不会**自动修改任务状态；需要推进任务状态时，必须单独显式调用 `transition_task_status` 或 `update_task`。
 - **支持多次累加与多对多**：单个任务可分多次累加关联多个 Commit / PR / Branch；单个跨模块 PR 也可同时归属到多个相关任务。

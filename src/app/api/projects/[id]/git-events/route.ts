@@ -34,11 +34,17 @@ export async function GET(
     const rawAttr = searchParams.get("attribution");
     const attribution =
       rawAttr === "unlinked" || rawAttr === "linked" || rawAttr === "all" ? rawAttr : "all";
+    const rawProvider = searchParams.get("provider")?.trim().toUpperCase();
+    const provider =
+      rawProvider === "GITHUB" || rawProvider === "GITEE" || rawProvider === "GIT"
+        ? rawProvider
+        : undefined;
 
     const rawLimit = searchParams.get("limit");
     const parsedLimit = rawLimit ? Number(rawLimit) : undefined;
     const data = await listProjectGitEvents(actor, id, {
       attribution,
+      provider,
       kind: searchParams.get("kind") || undefined,
       repoFullName: searchParams.get("repo") || undefined,
       taskIdOrKey: searchParams.get("task") || undefined,

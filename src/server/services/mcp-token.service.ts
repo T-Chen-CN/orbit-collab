@@ -33,8 +33,7 @@ function serializeMcpToken(
     tokenPrefix: t.tokenPrefix,
     scopes: effectiveScopes,
     onlyAssignedToSelf: ownerRole !== "ADMIN" || Boolean(t.onlyAssignedToSelf),
-    allowedProjectIds:
-      Array.isArray(parsedProjects) && parsedProjects.length > 0 ? parsedProjects : null,
+    allowedProjectIds: Array.isArray(parsedProjects) ? parsedProjects : null,
     lastUsedAt: t.lastUsedAt?.toISOString() ?? null,
     expiresAt: t.expiresAt?.toISOString() ?? null,
     revokedAt: t.revokedAt?.toISOString() ?? null,
