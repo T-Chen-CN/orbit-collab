@@ -46,6 +46,7 @@ import {
   GRAPH_MODULE_PAD_X,
   GRAPH_NODE_HEIGHT,
   GRAPH_NODE_WIDTH,
+  GRAPH_UNASSIGNED_MODULE_KEY,
   buildDependencyEdgePath,
   buildRoundedOrthogonalPath,
   computeBlockerImpact,
@@ -243,7 +244,13 @@ export function DependencyGraphView({
   const [selectedBuckets, setSelectedBuckets] = useState<GraphCompletionBucket[]>(
     () => ALL_COMPLETION_BUCKETS
   );
-  const [filterModule, setFilterModule] = useState("");
+  const [selectedModuleIds, setSelectedModuleIds] = useState<string[]>([]);
+  const [includeCrossModuleContext, setIncludeCrossModuleContext] = useState(false);
+  const [moduleFilterOpen, setModuleFilterOpen] = useState(false);
+  const [moduleSearch, setModuleSearch] = useState("");
+  const moduleTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const modulePanelRef = useRef<HTMLDivElement | null>(null);
+
   const [filterAssignee, setFilterAssignee] = useState("");
   const [onlyBlockerChain, setOnlyBlockerChain] = useState(false);
   const [filterOpen, setFilterOpen] = useState(false);
@@ -280,7 +287,10 @@ export function DependencyGraphView({
 
   useEffect(() => {
     setSelectedBuckets(ALL_COMPLETION_BUCKETS);
-    setFilterModule("");
+    setSelectedModuleIds([]);
+    setIncludeCrossModuleContext(false);
+    setModuleFilterOpen(false);
+    setModuleSearch("");
     setFilterAssignee("");
     setOnlyBlockerChain(false);
     setFilterOpen(false);
@@ -292,6 +302,28 @@ export function DependencyGraphView({
       setLayoutMode("dag");
     }
   }, [modules.length, workspace.project.id]);
+
+  useEffect(() => {
+    if (!moduleFilterOpen) return;
+    const releaseOverlay = registerOverlay({
+      id: "graph-module-filter-popover",
+      onEscape: () => setModuleFilterOpen(false),
+      lockScroll: false,
+    });
+    const onPointerDown = (e: MouseEvent) => {
+      const target = e.target as Node | null;
+      if (!target) return;
+      if (moduleTriggerRef.current?.contains(target) || modulePanelRef.current?.contains(target)) {
+        return;
+      }
+      setModuleFilterOpen(false);
+    };
+    document.addEventListener("mousedown", onPointerDown);
+    return () => {
+      releaseOverlay();
+      document.removeEventListener("mousedown", onPointerDown);
+    };
+  }, [moduleFilterOpen]);
 
   useEffect(() => {
     if (!filterOpen) return;
@@ -447,25 +479,171 @@ export function DependencyGraphView({
       .sort((a, b) => a.name.localeCompare(b.name, "zh-CN"));
   }, [tasks]);
 
-  // Live completion counts across all eligible graph nodes (excluding pure parent containers)
-  const completionCounts = useMemo(() => {
+  // Live completion & per-module task counts across all eligible graph nodes
+  const { completionCounts, moduleTaskCounts, unassignedTaskCount } = useMemo(() => {
     const counts: Record<GraphCompletionBucket, number> = {
       not_started: 0,
       in_progress: 0,
       done: 0,
     };
+    const byModule = new Map<string, number>();
+    let unassigned = 0;
     const { visibleTasks: allEligible } = filterGraphScopeTasks(tasks, dependencies);
     for (const t of allEligible) {
       counts[getGraphTaskCompletionBucket(t)] += 1;
+      if (t.moduleId && modulesMap.has(t.moduleId)) {
+        byModule.set(t.moduleId, (byModule.get(t.moduleId) ?? 0) + 1);
+      } else {
+        unassigned += 1;
+      }
     }
-    return counts;
-  }, [dependencies, tasks]);
+    return {
+      completionCounts: counts,
+      moduleTaskCounts: byModule,
+      unassignedTaskCount: unassigned,
+    };
+  }, [dependencies, modulesMap, tasks]);
 
-  const activeFilterCount =
+  const selectedModuleSet = useMemo(() => new Set(selectedModuleIds), [selectedModuleIds]);
+  const hasModuleFilter = selectedModuleIds.length > 0;
+
+  // Hierarchical WBS Milestone -> Module structure for the dedicated Module Filter Popover
+  const wbsModuleFilterGroups = useMemo(() => {
+    const sortedMilestones = [...milestones].sort((a, b) => a.position - b.position);
+    const sortedModules = [...modules].sort((a, b) => a.position - b.position);
+    const groups: {
+      key: string;
+      title: string;
+      shortTag: string | null;
+      items: { id: string; name: string; color: string; count: number }[];
+    }[] = [];
+
+    for (const ms of sortedMilestones) {
+      const msMods = sortedModules.filter((m) => m.milestoneId === ms.id);
+      if (msMods.length === 0) continue;
+      groups.push({
+        key: `ms:${ms.id}`,
+        title: ms.name,
+        shortTag: extractShortMilestoneTag(ms.name),
+        items: msMods.map((m) => ({
+          id: m.id,
+          name: m.name,
+          color: m.color,
+          count: moduleTaskCounts.get(m.id) ?? 0,
+        })),
+      });
+    }
+
+    const orphanMods = sortedModules.filter(
+      (m) => !m.milestoneId || !milestonesMap.has(m.milestoneId)
+    );
+    if (orphanMods.length > 0) {
+      groups.push({
+        key: "ms:__orphan__",
+        title: sortedMilestones.length > 0 ? "未绑定里程碑模块" : "功能模块",
+        shortTag: null,
+        items: orphanMods.map((m) => ({
+          id: m.id,
+          name: m.name,
+          color: m.color,
+          count: moduleTaskCounts.get(m.id) ?? 0,
+        })),
+      });
+    }
+
+    if (unassignedTaskCount > 0) {
+      groups.push({
+        key: "ms:__unassigned__",
+        title: "未归属任务",
+        shortTag: null,
+        items: [
+          {
+            id: GRAPH_UNASSIGNED_MODULE_KEY,
+            name: "未归属模块",
+            color: "#64748b",
+            count: unassignedTaskCount,
+          },
+        ],
+      });
+    }
+
+    return groups;
+  }, [milestones, milestonesMap, moduleTaskCounts, modules, unassignedTaskCount]);
+
+  const filteredWbsModuleGroups = useMemo(() => {
+    const q = moduleSearch.trim().toLowerCase();
+    if (!q) return wbsModuleFilterGroups;
+    return wbsModuleFilterGroups
+      .map((g) => {
+        if (
+          g.title.toLowerCase().includes(q) ||
+          (g.shortTag?.toLowerCase().includes(q) ?? false)
+        ) {
+          return g;
+        }
+        const matchedItems = g.items.filter((item) => item.name.toLowerCase().includes(q));
+        return matchedItems.length > 0 ? { ...g, items: matchedItems } : null;
+      })
+      .filter((g): g is NonNullable<typeof g> => g !== null);
+  }, [moduleSearch, wbsModuleFilterGroups]);
+
+  const moduleFilterSummary = useMemo(() => {
+    if (selectedModuleIds.length === 0) return null;
+    if (selectedModuleIds.length === 1) {
+      const id = selectedModuleIds[0];
+      if (id === GRAPH_UNASSIGNED_MODULE_KEY) {
+        return { label: "未归属模块", color: "#64748b" };
+      }
+      const mod = modulesMap.get(id);
+      if (mod) {
+        return {
+          label: mod.shortMilestoneTag ? `${mod.shortMilestoneTag} · ${mod.name}` : mod.name,
+          color: mod.color,
+        };
+      }
+    }
+    // Check if selection matches a single entire Milestone group!
+    for (const g of wbsModuleFilterGroups) {
+      if (
+        g.items.length > 1 &&
+        g.items.length === selectedModuleIds.length &&
+        g.items.every((item) => selectedModuleSet.has(item.id))
+      ) {
+        return {
+          label: g.shortTag || g.title,
+          color: g.items[0]?.color ?? "#2563eb",
+        };
+      }
+    }
+    return { label: `已选 ${selectedModuleIds.length} 个模块`, color: null };
+  }, [modulesMap, selectedModuleIds, selectedModuleSet, wbsModuleFilterGroups]);
+
+  function toggleModuleId(id: string) {
+    setSelectedModuleIds((prev) =>
+      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]
+    );
+  }
+
+  function toggleMilestoneModuleGroup(itemIds: string[]) {
+    setSelectedModuleIds((prev) => {
+      const set = new Set(prev);
+      const allSelected = itemIds.every((id) => set.has(id));
+      if (allSelected) {
+        return prev.filter((id) => !itemIds.includes(id));
+      }
+      const next = [...prev];
+      for (const id of itemIds) {
+        if (!set.has(id)) next.push(id);
+      }
+      return next;
+    });
+  }
+
+  const activeOtherFilterCount =
     (isCompletionFiltered ? 1 : 0) +
-    (filterModule ? 1 : 0) +
     (filterAssignee ? 1 : 0) +
     (onlyBlockerChain ? 1 : 0);
+  const activeFilterCount = activeOtherFilterCount + (hasModuleFilter ? 1 : 0);
 
   function toggleCompletionBucket(bucket: GraphCompletionBucket) {
     setSelectedBuckets((prev) =>
@@ -477,7 +655,7 @@ export function DependencyGraphView({
 
   function resetAllFilters() {
     setSelectedBuckets(ALL_COMPLETION_BUCKETS);
-    setFilterModule("");
+    setSelectedModuleIds([]);
     setFilterAssignee("");
     setOnlyBlockerChain(false);
   }
@@ -486,11 +664,12 @@ export function DependencyGraphView({
     modules.length === 0 ? "dag" : layoutMode;
 
   // Smart filtering: excludes pure parent containers, strictly respects completion buckets,
-  // and preserves 1-hop cross-module/assignee context neighbors within allowed completion states
+  // supports multi-select WBS modules, and lets the user toggle 1-hop cross-module context neighbors
   const { visibleTasks, contextOnlyIds } = useMemo(
     () =>
       filterGraphScopeTasks(tasks, dependencies, {
-        moduleId: filterModule || undefined,
+        moduleIds: hasModuleFilter ? selectedModuleSet : undefined,
+        includeCrossModuleContext,
         assigneeId: filterAssignee || undefined,
         completionBuckets: isCompletionFiltered ? selectedBucketSet : undefined,
         onlyBlockerChain,
@@ -500,10 +679,12 @@ export function DependencyGraphView({
       blockerChainNodeIds,
       dependencies,
       filterAssignee,
-      filterModule,
+      hasModuleFilter,
+      includeCrossModuleContext,
       isCompletionFiltered,
       onlyBlockerChain,
       selectedBucketSet,
+      selectedModuleSet,
       tasks,
     ]
   );
@@ -514,7 +695,11 @@ export function DependencyGraphView({
   const layoutSeqRef = useRef(0);
   const lastFittedKeyRef = useRef<string | null>(null);
 
-  const layoutFilterKey = `${workspace.project.id}|${effectiveLayoutMode}|${scopeMode}|${selectedBuckets.join(",")}|${filterModule}|${filterAssignee}|${onlyBlockerChain ? "1" : "0"}`;
+  const sortedModuleFilterKey = useMemo(
+    () => [...selectedModuleIds].sort().join(","),
+    [selectedModuleIds]
+  );
+  const layoutFilterKey = `${workspace.project.id}|${effectiveLayoutMode}|${scopeMode}|${selectedBuckets.join(",")}|${sortedModuleFilterKey}|${includeCrossModuleContext ? "ctx1" : "ctx0"}|${filterAssignee}|${onlyBlockerChain ? "1" : "0"}`;
 
   useEffect(() => {
     const seq = ++layoutSeqRef.current;
@@ -802,10 +987,14 @@ export function DependencyGraphView({
       }
 
       const defaultStatus = statuses.find((s) => s.isDefault) ?? statuses[0];
+      const singleSelectedModule =
+        selectedModuleIds.length === 1 && selectedModuleIds[0] !== GRAPH_UNASSIGNED_MODULE_KEY
+          ? selectedModuleIds[0]
+          : "";
       const preferredModuleId =
         preset?.moduleId !== undefined
           ? preset.moduleId || ""
-          : selectedTask?.moduleId || filterModule || modules[0]?.id || "";
+          : selectedTask?.moduleId || singleSelectedModule || modules[0]?.id || "";
       const preferredPredecessorId =
         preset?.predecessorId !== undefined
           ? preset.predecessorId || ""
@@ -827,9 +1016,9 @@ export function DependencyGraphView({
       canWrite,
       currentUser.id,
       filterAssignee,
-      filterModule,
       isAdmin,
       modules,
+      selectedModuleIds,
       selectedTask,
       statuses,
     ]
@@ -1565,6 +1754,234 @@ export function DependencyGraphView({
             />
           )}
 
+          {/* Dedicated Top-Bar WBS Milestone / Module Multi-Select Filter */}
+          {modules.length > 0 && (
+            <div className="relative flex items-center gap-1">
+              <Button
+                ref={moduleTriggerRef}
+                variant={hasModuleFilter || moduleFilterOpen ? "subtle" : "secondary"}
+                size="sm"
+                aria-expanded={moduleFilterOpen}
+                aria-haspopup="dialog"
+                onClick={() => {
+                  setFilterOpen(false);
+                  setModuleFilterOpen((v) => !v);
+                }}
+                className={cn(
+                  hasModuleFilter
+                    ? "border-accent-border bg-accent-soft text-accent hover:bg-accent-soft"
+                    : moduleFilterOpen
+                      ? "border-strong text-fg"
+                      : "border-hairline text-fg-secondary"
+                )}
+              >
+                {moduleFilterSummary?.color ? (
+                  <span
+                    className="h-2.5 w-2.5 shrink-0 rounded-pill"
+                    style={{ backgroundColor: moduleFilterSummary.color }}
+                  />
+                ) : (
+                  <Layers className="h-3.5 w-3.5 shrink-0" />
+                )}
+                <span className="max-w-[164px] truncate">
+                  {moduleFilterSummary ? moduleFilterSummary.label : "模块筛选"}
+                </span>
+                {selectedModuleIds.length > 1 && (
+                  <span className="ml-0.5 inline-flex h-4 min-w-4 items-center justify-center rounded-pill bg-accent px-1 font-mono-code text-micro font-semibold text-fg-inverse">
+                    {selectedModuleIds.length}
+                  </span>
+                )}
+              </Button>
+
+              {hasModuleFilter && (
+                <button
+                  type="button"
+                  aria-label="清空模块筛选"
+                  title="显示全部模块"
+                  onClick={() => setSelectedModuleIds([])}
+                  className="inline-flex h-7 w-7 items-center justify-center rounded-control text-fg-muted transition-colors hover:bg-hover hover:text-fg"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              )}
+
+              {moduleFilterOpen && (
+                <div
+                  ref={modulePanelRef}
+                  role="dialog"
+                  aria-label="按 WBS 模块筛选"
+                  className="z-dropdown absolute left-0 top-full mt-2 flex max-h-[460px] w-[356px] max-w-[calc(100vw-3rem)] flex-col overflow-hidden rounded-card border border-hairline bg-elevated shadow-ds-popover"
+                >
+                  <div className="flex shrink-0 items-center justify-between border-b border-hairline px-4 py-2.5">
+                    <div className="flex items-center gap-2">
+                      <Text as="span" variant="label" className="font-semibold">
+                        按 WBS 模块筛选
+                      </Text>
+                      {hasModuleFilter && (
+                        <span className="rounded-pill bg-accent-soft px-2 py-0.5 font-mono-code text-micro font-semibold text-accent">
+                          已选 {selectedModuleIds.length}
+                        </span>
+                      )}
+                    </div>
+                    {hasModuleFilter && (
+                      <button
+                        type="button"
+                        onClick={() => setSelectedModuleIds([])}
+                        className="inline-flex items-center gap-1 text-caption text-fg-muted transition-colors hover:text-fg"
+                      >
+                        <RotateCcw className="h-3 w-3" />
+                        <span>显示全部</span>
+                      </button>
+                    )}
+                  </div>
+
+                  {modules.length >= 4 && (
+                    <div className="shrink-0 border-b border-hairline px-3 py-2">
+                      <div className="relative">
+                        <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-fg-muted" />
+                        <Input
+                          size="sm"
+                          value={moduleSearch}
+                          onChange={(e) => setModuleSearch(e.target.value)}
+                          placeholder="搜索里程碑或模块名称..."
+                          className="pl-8 pr-7"
+                        />
+                        {moduleSearch && (
+                          <button
+                            type="button"
+                            aria-label="清空模块搜索"
+                            onClick={() => setModuleSearch("")}
+                            className="absolute right-2 top-2 text-fg-muted transition-colors hover:text-fg"
+                          >
+                            <X className="h-3.5 w-3.5" />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="min-h-0 flex-1 space-y-2.5 overflow-y-auto px-3 py-2.5">
+                    {filteredWbsModuleGroups.length === 0 ? (
+                      <div className="py-6 text-center text-caption text-fg-muted">
+                        没有匹配的里程碑或模块
+                      </div>
+                    ) : (
+                      filteredWbsModuleGroups.map((group) => {
+                        const groupIds = group.items.map((i) => i.id);
+                        const selectedInGroup = groupIds.filter((id) =>
+                          selectedModuleSet.has(id)
+                        ).length;
+                        const allGroupSelected =
+                          groupIds.length > 0 && selectedInGroup === groupIds.length;
+                        const partialGroupSelected =
+                          selectedInGroup > 0 && selectedInGroup < groupIds.length;
+                        const groupTaskTotal = group.items.reduce((s, i) => s + i.count, 0);
+
+                        return (
+                          <div key={group.key} className="space-y-0.5">
+                            {group.items.length > 1 || group.shortTag ? (
+                              <button
+                                type="button"
+                                onClick={() => toggleMilestoneModuleGroup(groupIds)}
+                                title="点击一键勾选/取消该里程碑下的全部模块"
+                                className="flex w-full items-center justify-between gap-2 rounded-control bg-subtle/65 px-2.5 py-1.5 text-left transition-colors hover:bg-hover"
+                              >
+                                <span className="flex min-w-0 items-center gap-1.5">
+                                  {group.shortTag && (
+                                    <span className="shrink-0 rounded bg-surface px-1.5 py-0.5 font-mono-code text-micro font-semibold text-fg">
+                                      {group.shortTag}
+                                    </span>
+                                  )}
+                                  <span className="truncate text-caption font-semibold text-fg-secondary">
+                                    {group.title}
+                                  </span>
+                                  <span className="shrink-0 font-mono-code text-micro text-fg-muted">
+                                    {groupTaskTotal}
+                                  </span>
+                                </span>
+                                <span
+                                  className={cn(
+                                    "flex h-4 w-4 shrink-0 items-center justify-center rounded-pill border transition-colors",
+                                    allGroupSelected
+                                      ? "border-accent bg-accent text-fg-inverse"
+                                      : partialGroupSelected
+                                        ? "border-accent bg-accent-soft text-accent"
+                                        : "border-strong bg-transparent"
+                                  )}
+                                >
+                                  {allGroupSelected ? (
+                                    <Check className="h-3 w-3" />
+                                  ) : partialGroupSelected ? (
+                                    <Minus className="h-2.5 w-2.5" />
+                                  ) : null}
+                                </span>
+                              </button>
+                            ) : null}
+
+                            <div className="space-y-0.5 pl-1">
+                              {group.items.map((item) => {
+                                const checked = selectedModuleSet.has(item.id);
+                                return (
+                                  <button
+                                    key={item.id}
+                                    type="button"
+                                    role="checkbox"
+                                    aria-checked={checked}
+                                    onClick={() => toggleModuleId(item.id)}
+                                    className={cn(
+                                      "flex w-full items-center justify-between gap-2 rounded-control px-2.5 py-1.5 text-left transition-colors duration-[var(--duration-fast)] hover:bg-hover/70",
+                                      checked ? "bg-accent-soft/45 text-fg" : "text-fg-secondary"
+                                    )}
+                                  >
+                                    <span className="flex min-w-0 items-center gap-2">
+                                      <span
+                                        className="h-2.5 w-2.5 shrink-0 rounded-pill"
+                                        style={{ backgroundColor: item.color }}
+                                      />
+                                      <span className="truncate text-label">{item.name}</span>
+                                      <span className="shrink-0 font-mono-code text-caption text-fg-muted">
+                                        {item.count}
+                                      </span>
+                                    </span>
+                                    <span
+                                      className={cn(
+                                        "flex h-4 w-4 shrink-0 items-center justify-center rounded-pill border transition-colors",
+                                        checked
+                                          ? "border-accent bg-accent text-fg-inverse"
+                                          : "border-strong bg-transparent"
+                                      )}
+                                    >
+                                      {checked && <Check className="h-3 w-3" />}
+                                    </span>
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        );
+                      })
+                    )}
+                  </div>
+
+                  <div className="shrink-0 border-t border-hairline bg-subtle/35 px-3.5 py-2.5">
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={includeCrossModuleContext}
+                      onClick={() => setIncludeCrossModuleContext((v) => !v)}
+                      className="flex w-full items-center justify-between gap-2 rounded-control px-1 py-0.5 text-left transition-colors hover:bg-hover/60"
+                    >
+                      <span className="text-caption text-fg-secondary">
+                        显示跨模块上下游关联节点
+                      </span>
+                      <ToggleSwitch checked={includeCrossModuleContext} />
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
           <div className="relative">
             <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-fg-muted" />
             <Input
@@ -1596,13 +2013,16 @@ export function DependencyGraphView({
           <div className="relative flex items-center gap-1.5">
             <Button
               ref={filterTriggerRef}
-              variant={activeFilterCount > 0 || filterOpen ? "subtle" : "secondary"}
+              variant={activeOtherFilterCount > 0 || filterOpen ? "subtle" : "secondary"}
               size="sm"
               aria-expanded={filterOpen}
               aria-haspopup="dialog"
-              onClick={() => setFilterOpen((v) => !v)}
+              onClick={() => {
+                setModuleFilterOpen(false);
+                setFilterOpen((v) => !v);
+              }}
               className={cn(
-                activeFilterCount > 0
+                activeOtherFilterCount > 0
                   ? "border-accent-border bg-accent-soft text-accent hover:bg-accent-soft"
                   : filterOpen
                     ? "border-strong text-fg"
@@ -1611,9 +2031,9 @@ export function DependencyGraphView({
             >
               <ListFilter className="h-3.5 w-3.5" />
               <span>筛选</span>
-              {activeFilterCount > 0 && (
+              {activeOtherFilterCount > 0 && (
                 <span className="ml-0.5 inline-flex h-4 min-w-4 items-center justify-center rounded-pill bg-accent px-1 font-mono-code text-micro font-semibold text-fg-inverse">
-                  {activeFilterCount}
+                  {activeOtherFilterCount}
                 </span>
               )}
             </Button>
@@ -1723,26 +2143,27 @@ export function DependencyGraphView({
                   </div>
                 </div>
 
-                {/* Section 2: Module, Assignee & Blocker Chain */}
+                {/* Section 2: Module shortcut, Assignee & Blocker Chain */}
                 <div className="space-y-3 border-t border-hairline px-4 py-3.5">
                   <div className="grid grid-cols-2 gap-2.5">
                     <div className="space-y-1">
                       <Text variant="caption" tone="secondary">
-                        模块
+                        模块（支持多选）
                       </Text>
-                      <Select
+                      <Button
+                        variant="secondary"
                         size="sm"
-                        aria-label="按模块筛选"
-                        value={filterModule}
-                        onChange={(e) => setFilterModule(e.target.value)}
+                        onClick={() => {
+                          setFilterOpen(false);
+                          setModuleFilterOpen(true);
+                        }}
+                        className="w-full justify-between px-2.5 font-normal"
                       >
-                        <option value="">全部模块</option>
-                        {modules.map((m) => (
-                          <option key={m.id} value={m.id}>
-                            {m.name}
-                          </option>
-                        ))}
-                      </Select>
+                        <span className="truncate">
+                          {hasModuleFilter ? `已选 ${selectedModuleIds.length} 个模块` : "全部模块"}
+                        </span>
+                        <Layers className="h-3.5 w-3.5 shrink-0 text-fg-muted" />
+                      </Button>
                     </div>
 
                     <div className="space-y-1">
@@ -2001,6 +2422,35 @@ export function DependencyGraphView({
                       <span className="rounded-pill border border-hairline bg-surface/85 px-2 py-0.5 font-mono-code text-micro font-medium tabular-nums text-fg-secondary">
                         {group.doneCount}/{group.taskCount} · {percent}%
                       </span>
+                      {(() => {
+                        const modKey = group.moduleId ?? GRAPH_UNASSIGNED_MODULE_KEY;
+                        const isSoleFocused =
+                          selectedModuleIds.length === 1 && selectedModuleIds[0] === modKey;
+                        return (
+                          <button
+                            type="button"
+                            data-graph-hud="true"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setSelectedModuleIds(isSoleFocused ? [] : [modKey]);
+                            }}
+                            title={
+                              isSoleFocused
+                                ? "退出单模块聚焦，恢复显示全部模块"
+                                : `仅聚焦查看「${group.name}」模块`
+                            }
+                            className={cn(
+                              "pointer-events-auto inline-flex h-6 items-center gap-1 rounded-pill border px-2 text-micro font-medium transition-colors",
+                              isSoleFocused
+                                ? "border-accent-border bg-accent text-fg-inverse hover:bg-accent-hover"
+                                : "border-hairline bg-surface/90 text-fg-secondary hover:border-strong hover:bg-surface hover:text-fg"
+                            )}
+                          >
+                            <LocateFixed className="h-3 w-3" />
+                            <span>{isSoleFocused ? "退出聚焦" : "聚焦"}</span>
+                          </button>
+                        );
+                      })()}
                       {canWrite && (
                         <button
                           type="button"

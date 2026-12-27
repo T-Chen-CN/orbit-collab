@@ -13,6 +13,7 @@ export const GRAPH_MODULE_HEADER_HEIGHT = 56;
 export const GRAPH_MODULE_PAD_X = 24;
 export const GRAPH_MODULE_PAD_BOTTOM = 24;
 export const GRAPH_MODULE_GAP = 44;
+export const GRAPH_UNASSIGNED_MODULE_KEY = "__unassigned__";
 
 export type GraphLayoutMode = "dag" | "module";
 
@@ -787,6 +788,8 @@ export function filterGraphScopeTasks(
   dependencies: DependencyItem[],
   options: {
     moduleId?: string;
+    moduleIds?: Set<string>;
+    includeCrossModuleContext?: boolean;
     assigneeId?: string;
     completionBuckets?: Set<GraphCompletionBucket>;
     onlyBlockerChain?: boolean;
@@ -830,7 +833,14 @@ export function filterGraphScopeTasks(
   const bucketMap = new Map<string, TaskItem>();
   for (const t of bucketTasks) bucketMap.set(t.id, t);
 
-  const hasModuleFilter = Boolean(options.moduleId);
+  const effectiveModuleSet =
+    options.moduleIds && options.moduleIds.size > 0
+      ? options.moduleIds
+      : options.moduleId
+        ? new Set([options.moduleId])
+        : null;
+  const hasModuleFilter = effectiveModuleSet !== null;
+  const includeCrossModuleContext = options.includeCrossModuleContext ?? true;
   const hasAssigneeFilter = Boolean(options.assigneeId);
   const hasBlockerFilter = Boolean(options.onlyBlockerChain);
 
@@ -838,9 +848,15 @@ export function filterGraphScopeTasks(
     return { visibleTasks: bucketTasks, contextOnlyIds: new Set() };
   }
 
+  const matchesModule = (t: TaskItem): boolean => {
+    if (!effectiveModuleSet) return true;
+    const key = t.moduleId ?? GRAPH_UNASSIGNED_MODULE_KEY;
+    return effectiveModuleSet.has(key);
+  };
+
   const primaryIds = new Set<string>();
   for (const t of bucketTasks) {
-    if (hasModuleFilter && t.moduleId !== options.moduleId) continue;
+    if (hasModuleFilter && !matchesModule(t)) continue;
     if (hasAssigneeFilter && t.assigneeId !== options.assigneeId) continue;
     if (hasBlockerFilter && !options.blockerChainNodeIds?.has(t.id)) continue;
     primaryIds.add(t.id);
@@ -849,7 +865,11 @@ export function filterGraphScopeTasks(
   const contextOnlyIds = new Set<string>();
   for (const id of primaryIds) {
     for (const nb of neighbors.get(id) ?? []) {
-      if (!primaryIds.has(nb) && bucketMap.has(nb)) {
+      const nbTask = bucketMap.get(nb);
+      if (!primaryIds.has(nb) && nbTask) {
+        if (hasModuleFilter && !includeCrossModuleContext && !matchesModule(nbTask)) {
+          continue;
+        }
         contextOnlyIds.add(nb);
       }
     }
