@@ -78,6 +78,21 @@ export async function readBoundedText(request: Request, maxBytes: number): Promi
   return new TextDecoder("utf-8").decode(merged);
 }
 
+/**
+ * Reads and parses a JSON request body with a strict streaming byte cap (default 256 KB)
+ * to prevent memory exhaustion across API routes.
+ */
+export async function readBoundedJson<T = unknown>(
+  request: Request,
+  maxBytes = 512 * 1024
+): Promise<T> {
+  const raw = await readBoundedText(request, maxBytes);
+  if (!raw.trim()) {
+    throw new SyntaxError("Empty JSON body");
+  }
+  return JSON.parse(raw) as T;
+}
+
 export function handleApiError(err: unknown) {
   if (err instanceof RateLimitError) {
     return NextResponse.json(

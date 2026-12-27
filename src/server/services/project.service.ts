@@ -9,6 +9,8 @@ import { computeHierarchyProgress } from "@/server/domain/algorithms";
 import { prisma } from "@/server/prisma";
 import { formatIsoDate, parseDateInput, startOfUtcDay } from "@/shared/utils";
 import { emitRealtime, recordActivity, writeActivityLog } from "./activity.service";
+import { deleteGiteeRepoWebhook, getActiveGiteeTokenOrThrow } from "./gitee.service";
+import { deleteGitHubRepoWebhook, getActiveGitHubTokenOrThrow } from "./github-oauth.service";
 
 const HEX_COLOR_RE = /^#[0-9a-fA-F]{6}$/;
 const PROJECT_KEY_RE = /^[A-Z][A-Z0-9]{1,9}$/;
@@ -445,6 +447,275 @@ export async function createProject(
   });
 
   return created;
+}
+
+export async function updateProject(
+  actor: ActorContext,
+  projectIdOrKey: string,
+  input: {
+    name?: string;
+    description?: string;
+    color?: string;
+    startDate?: string | null;
+    targetDate?: string | null;
+  }
+) {
+  assertScope(actor, "admin", "修改项目设置");
+  const resolved = await resolveProjectId(actor, projectIdOrKey);
+
+  const existing = await prisma.project.findUnique({
+    where: { id: resolved.id },
+  });
+  if (!existing) {
+    throw new AppError("目标项目不存在。", 404, "PROJECT_NOT_FOUND");
+  }
+
+  let nextName = existing.name;
+  if (input.name !== undefined) {
+    const trimmed = input.name.trim();
+    if (!trimmed || trimmed.length > 100) {
+      throw new AppError("项目名称不能为空且不超过 100 字符。", 400, "INVALID_PROJECT_NAME");
+    }
+    nextName = trimmed;
+  }
+
+  const nextDescription =
+    input.description !== undefined
+      ? input.description.trim().slice(0, 2000)
+      : existing.description;
+
+  const nextColor =
+    input.color !== undefined
+      ? normalizeHexColor(input.color, existing.color)
+      : existing.color;
+
+  let nextStartDate = existing.startDate;
+  if (input.startDate !== undefined) {
+    if (input.startDate === null || input.startDate === "") {
+      nextStartDate = null;
+    } else {
+      const parsed = parseDateInput(input.startDate);
+      if (!parsed) throw new AppError("项目开始日期格式无效（应为 YYYY-MM-DD）。", 400);
+      nextStartDate = parsed;
+    }
+  }
+
+  let nextTargetDate = existing.targetDate;
+  if (input.targetDate !== undefined) {
+    if (input.targetDate === null || input.targetDate === "") {
+      nextTargetDate = null;
+    } else {
+      const parsed = parseDateInput(input.targetDate);
+      if (!parsed) throw new AppError("项目目标日期格式无效（应为 YYYY-MM-DD）。", 400);
+      nextTargetDate = parsed;
+    }
+  }
+
+  if (nextStartDate && nextTargetDate && nextTargetDate.getTime() < nextStartDate.getTime()) {
+    throw new AppError("项目目标日期不能早于开始日期。", 400, "INVALID_DATE_RANGE");
+  }
+
+  const updated = await prisma.$transaction(async (tx) => {
+    const row = await tx.project.update({
+      where: { id: existing.id },
+      data: {
+        name: nextName,
+        description: nextDescription,
+        color: nextColor,
+        startDate: nextStartDate,
+        targetDate: nextTargetDate,
+      },
+    });
+
+    await writeActivityLog(tx, actor, {
+      projectId: row.id,
+      action: "PROJECT_UPDATED",
+      summary: `更新了项目「${row.name} (${row.key})」的基本设置`,
+    });
+
+    return row;
+  });
+
+  emitRealtime(actor, {
+    projectId: updated.id,
+    summary: `更新了项目「${updated.name} (${updated.key})」的基本设置`,
+    realtimeType: "PROJECT_UPDATED",
+  });
+
+  return {
+    id: updated.id,
+    key: updated.key,
+    name: updated.name,
+    description: updated.description,
+    color: updated.color,
+    startDate: formatIsoDate(updated.startDate) || null,
+    targetDate: formatIsoDate(updated.targetDate) || null,
+  };
+}
+
+/**
+ * Permanently deletes a project and all its tasks, milestones, modules, statuses, and Git events.
+ * Anti-misdeletion safeguards:
+ * 1. Strictly Web-UI HUMAN ADMIN only (MCP / Agent tokens are unconditionally blocked).
+ * 2. Requires both exact case-sensitive `confirmKey === project.key` and `confirmPhrase === "DELETE <KEY>"`.
+ * 3. Best-effort removes managed remote GitHub / Gitee Webhooks before deleting database rows.
+ * 4. Atomically deletes tasks before project cascade, prunes deleted projectId from restricted MCP tokens
+ *    without ever widening scope to null, and records a permanent workspace-level audit log.
+ */
+export async function deleteProject(
+  actor: ActorContext,
+  projectIdOrKey: string,
+  input: {
+    confirmKey: string;
+    confirmPhrase: string;
+  }
+): Promise<{
+  deleted: boolean;
+  projectId: string;
+  projectKey: string;
+  projectName: string;
+  deletedTaskCount: number;
+  remoteWebhooksRemoved: number;
+  webhookWarnings: string[];
+}> {
+  assertScope(actor, "admin", "删除项目");
+  if (actor.role !== "ADMIN" || actor.actorType !== "HUMAN") {
+    throw new PermissionError(
+      "为防止误删整库业务数据，永久删除项目仅支持系统管理员在网页端人工二次确认执行。",
+      403,
+      "HUMAN_ONLY_OPERATION"
+    );
+  }
+  if (actor.allowedProjectIds !== null) {
+    throw new PermissionError(
+      "受限项目范围的上下文无权执行删除项目操作。",
+      403,
+      "PROJECT_SCOPE_DENIED"
+    );
+  }
+
+  const project = await resolveProjectId(actor, projectIdOrKey);
+  const expectedPhrase = `DELETE ${project.key}`;
+  if (
+    input.confirmKey.trim() !== project.key ||
+    input.confirmPhrase.trim() !== expectedPhrase
+  ) {
+    throw new AppError(
+      `删除确认校验未通过：请准确输入「${expectedPhrase}」以确认永久删除项目 ${project.name}。`,
+      400,
+      "PROJECT_DELETE_CONFIRMATION_MISMATCH"
+    );
+  }
+
+  // Best-effort cleanup of managed remote GitHub / Gitee webhooks prior to local cascade
+  const boundRepos = await prisma.projectGitHubRepo.findMany({
+    where: { projectId: project.id, remoteWebhookId: { not: null } },
+  });
+  let remoteWebhooksRemoved = 0;
+  const webhookWarnings: string[] = [];
+
+  if (boundRepos.length > 0) {
+    let ghToken: string | null = null;
+    let giteeToken: string | null = null;
+    if (boundRepos.some((r) => r.provider !== "GITEE")) {
+      try {
+        ghToken = (await getActiveGitHubTokenOrThrow()).token;
+      } catch {
+        ghToken = null;
+      }
+    }
+    if (boundRepos.some((r) => r.provider === "GITEE")) {
+      try {
+        giteeToken = (await getActiveGiteeTokenOrThrow()).token;
+      } catch {
+        giteeToken = null;
+      }
+    }
+
+    for (const repo of boundRepos) {
+      if (!repo.remoteWebhookId) continue;
+      const isGitee = repo.provider === "GITEE";
+      const platformLabel = isGitee ? "Gitee" : "GitHub";
+      const token = isGitee ? giteeToken : ghToken;
+      if (!token) {
+        webhookWarnings.push(
+          `未连接 ${platformLabel} 令牌，未能自动移除仓库 ${repo.repoFullName} 上的远端 Webhook`
+        );
+        continue;
+      }
+      try {
+        if (isGitee) {
+          await deleteGiteeRepoWebhook(token, repo.repoFullName, repo.remoteWebhookId);
+        } else {
+          await deleteGitHubRepoWebhook(token, repo.repoFullName, repo.remoteWebhookId);
+        }
+        remoteWebhooksRemoved += 1;
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : "远端接口异常";
+        webhookWarnings.push(`清理 ${platformLabel} 仓库 ${repo.repoFullName} Webhook 未成功：${msg}`);
+      }
+    }
+  }
+
+  const deletedTaskCount = await prisma.$transaction(async (tx) => {
+    await tx.$executeRaw`SELECT id FROM "Project" WHERE id = ${project.id} FOR UPDATE`;
+
+    const taskCount = await tx.task.count({ where: { projectId: project.id } });
+
+    // Delete tasks first because Task.statusId -> WorkflowStatus uses ON DELETE NO ACTION
+    await tx.task.deleteMany({ where: { projectId: project.id } });
+    await tx.project.delete({ where: { id: project.id } });
+
+    // Prune deleted project ID from any project-scoped MCP tokens (never widen [] to null!)
+    const scopedTokens = await tx.mcpToken.findMany({
+      where: { allowedProjectIdsJson: { not: null } },
+      select: { id: true, allowedProjectIdsJson: true },
+    });
+    for (const tok of scopedTokens) {
+      if (!tok.allowedProjectIdsJson) continue;
+      try {
+        const parsed: unknown = JSON.parse(tok.allowedProjectIdsJson);
+        if (Array.isArray(parsed) && parsed.includes(project.id)) {
+          const nextIds = parsed.filter((id): id is string => typeof id === "string" && id !== project.id);
+          await tx.mcpToken.update({
+            where: { id: tok.id },
+            data: { allowedProjectIdsJson: JSON.stringify(nextIds) },
+          });
+        }
+      } catch {
+        // ignore malformed legacy JSON
+      }
+    }
+
+    // Record workspace-level (projectId = null) audit log so project deletion is permanently traceable
+    await tx.activityLog.create({
+      data: {
+        projectId: null,
+        taskId: null,
+        actorUserId: actor.userId,
+        actorType: "HUMAN",
+        action: "PROJECT_DELETED",
+        summary: `${actor.name} 永久删除了项目「${project.name} (${project.key})」（共清理 ${taskCount} 条任务）`,
+      },
+    });
+
+    return taskCount;
+  });
+
+  emitRealtime(actor, {
+    summary: `${actor.name} 删除了项目「${project.name} (${project.key})」`,
+    realtimeType: "PROJECT_UPDATED",
+  });
+
+  return {
+    deleted: true,
+    projectId: project.id,
+    projectKey: project.key,
+    projectName: project.name,
+    deletedTaskCount,
+    remoteWebhooksRemoved,
+    webhookWarnings,
+  };
 }
 
 export async function createMilestone(

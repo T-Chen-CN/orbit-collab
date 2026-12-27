@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { requireActor } from "@/server/auth/session";
-import { handleApiError, ok } from "@/server/http";
+import { handleApiError, ok, readBoundedJson } from "@/server/http";
 import * as projectService from "@/server/services/project.service";
 
 const schema = z.object({
@@ -17,7 +17,7 @@ export async function POST(
   try {
     const actor = await requireActor(request);
     const { id } = await context.params;
-    const body = schema.parse(await request.json());
+    const body = schema.parse(await readBoundedJson(request));
     const milestone = await projectService.createMilestone(actor, id, body);
     return ok({ milestone }, 201);
   } catch (err) {

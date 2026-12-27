@@ -21,6 +21,7 @@ import {
   resolveActiveProfile,
   switchActiveProfile,
   upsertProfile,
+  withConfigLock,
 } from "../src/config-store";
 
 const tempDirs: string[] = [];
@@ -91,6 +92,80 @@ describe("orbit-mcp config-store", () => {
     expect(cleared.removedName).toBe("prod");
     expect(cleared.remainingProfiles).toEqual(["staging"]);
     expect(loadConfig(cfgPath).activeProfile).toBe("staging");
+  });
+
+  it("serializes concurrent token refresh sections via withConfigLock across parallel callers", async () => {
+    const cfgPath = makeTempConfigPath();
+    const order: string[] = [];
+
+    const first = withConfigLock(cfgPath, async () => {
+      order.push("first-enter");
+      await new Promise((r) => setTimeout(r, 90));
+      order.push("first-exit");
+      return 1;
+    });
+    const second = withConfigLock(cfgPath, async () => {
+      order.push("second-enter");
+      order.push("second-exit");
+      return 2;
+    });
+
+    const [r1, r2] = await Promise.all([first, second]);
+    expect([r1, r2]).toEqual([1, 2]);
+    expect(order).toEqual(["first-enter", "first-exit", "second-enter", "second-exit"]);
+
+    // Rejects explicitly on timeout instead of entering critical section unlocked
+    let unlockedEntered = false;
+    const holder = withConfigLock(
+      cfgPath,
+      async () => {
+        await new Promise((r) => setTimeout(r, 180));
+      },
+      { staleMs: 5_000 }
+    );
+    await new Promise((r) => setTimeout(r, 20));
+    await expect(
+      withConfigLock(
+        cfgPath,
+        async () => {
+          unlockedEntered = true;
+        },
+        { timeoutMs: 60, staleMs: 5_000 }
+      )
+    ).rejects.toThrow(/超时/);
+    expect(unlockedEntered).toBe(false);
+    await holder;
+
+    // Owner-token verification prevents stale holder cleanup from deleting a newly reclaimed lock
+    const lockDir = `${cfgPath}.lock`;
+    let releaseStaleHolder!: () => void;
+    const staleHolderDone = new Promise<void>((r) => {
+      releaseStaleHolder = r;
+    });
+    const staleHolder = withConfigLock(
+      cfgPath,
+      async () => {
+        await staleHolderDone;
+      },
+      { staleMs: 40, timeoutMs: 500 }
+    );
+    await new Promise((r) => setTimeout(r, 70));
+
+    let reclaimerCheckedAfterStaleExit = false;
+    const reclaimer = withConfigLock(
+      cfgPath,
+      async () => {
+        // Stale holder now finishes while reclaimer owns lockDir
+        releaseStaleHolder();
+        await staleHolder;
+        expect(fs.existsSync(lockDir)).toBe(true);
+        reclaimerCheckedAfterStaleExit = true;
+      },
+      { staleMs: 40, timeoutMs: 500 }
+    );
+    await reclaimer;
+    expect(reclaimerCheckedAfterStaleExit).toBe(true);
+    expect(fs.existsSync(lockDir)).toBe(false);
   });
 });
 

@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { requireActor } from "@/server/auth/session";
-import { handleApiError, ok } from "@/server/http";
+import { handleApiError, ok, readBoundedJson } from "@/server/http";
 import * as projectService from "@/server/services/project.service";
 
 const reorderSchema = z.object({
@@ -14,7 +14,7 @@ export async function PUT(
   try {
     const actor = await requireActor(request);
     const { id } = await context.params;
-    const body = reorderSchema.parse(await request.json());
+    const body = reorderSchema.parse(await readBoundedJson(request));
     const statuses = await projectService.reorderWorkflowStatuses(actor, id, body.statusIds);
     return ok({ statuses });
   } catch (err) {

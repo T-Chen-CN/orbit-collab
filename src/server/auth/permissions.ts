@@ -63,11 +63,12 @@ export function assertProjectAccess(actor: ActorContext, projectId: string): voi
 
 /**
  * Global 2A RBAC policy:
- * - ADMIN is exempt from assigned-to-self restrictions across Web UI & MCP.
+ * - ADMIN is exempt from assigned-to-self restrictions by default, unless an ADMIN
+ *   explicitly restricted a specific OAuth/MCP token to `onlyAssignedToSelf = true`.
  * - Non-ADMIN roles (MEMBER / VIEWER) can only modify tasks explicitly assigned to themselves.
  */
 export function isSelfAssignedOnly(actor: ActorContext): boolean {
-  return actor.role !== "ADMIN";
+  return actor.role !== "ADMIN" || Boolean(actor.onlyAssignedToSelf);
 }
 
 export function canWriteTask(

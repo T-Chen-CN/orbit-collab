@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { requireActor } from "@/server/auth/session";
-import { handleApiError, ok } from "@/server/http";
+import { handleApiError, ok, readBoundedJson } from "@/server/http";
 import { enforceRateLimit } from "@/server/security/rate-limit";
 import * as mcpTokenService from "@/server/services/mcp-token.service";
 
@@ -16,7 +16,7 @@ export async function PATCH(
     enforceRateLimit(request, "mcp-token-rename", 30, 5 * 60_000);
     const actor = await requireActor(request);
     const { id } = await context.params;
-    const body = renameTokenSchema.parse(await request.json());
+    const body = renameTokenSchema.parse(await readBoundedJson(request));
     const token = await mcpTokenService.renameMcpToken(actor, id, body.name);
     return ok({ token });
   } catch (err) {

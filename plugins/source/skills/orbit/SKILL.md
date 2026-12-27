@@ -9,7 +9,7 @@ description: >-
 
 # Orbit（星轨协作）官方 Agent 协作指南
 
-本插件通过标准 **OAuth 2.1 + PKCE** 接入私有部署的 Orbit 研发协作平台，提供 33 个按角色/权限动态暴露的 MCP 工具与 3 个内置工作流 Prompt。
+本插件通过标准 **OAuth 2.1 + PKCE** 接入私有部署的 Orbit 研发协作平台，提供 34 个按角色/权限动态暴露的 MCP 工具与 3 个内置工作流 Prompt。
 
 ## 必守核心红线（始终生效）
 
@@ -30,4 +30,4 @@ description: >-
 | 编写高质量任务标题、正文与可勾选验收清单 | `references/task-authoring.md` | `orbit://docs/task-authoring` | AI 写/人读 Markdown 契约、四类任务正文骨架、表格/任务编号联动与 `qualityHints` 处理 |
 | 代码提交 / PR / 分支显式归因到任务 | `references/git-attribution.md` | `orbit://docs/git-attribution` | 全量 Git 动作排查、未归属比对、`link_task_git_events` 多对多累加归因与状态分离 |
 | 每日站会、阻塞排查、负载调配与工时复盘 | `references/standup-and-review.md` | `orbit://docs/standup-and-review` | 站会摘要、风险雷达、成员负荷超载调配、预估 vs 实际工时偏差复盘模板 |
-| 管理员项目搭建、成员/工作流配置与 33 工具速查 | `references/admin-and-workflows.md` | `orbit://docs/admin-and-workflows` | 管理员项目/里程碑/模块/工作流/Webhook 配置与 33 个分级工具全览 |
+| 管理员项目搭建、成员/工作流配置与 34 工具速查 | `references/admin-and-workflows.md` | `orbit://docs/admin-and-workflows` | 管理员项目/里程碑/模块/工作流/Webhook 配置与 34 个分级工具全览 |

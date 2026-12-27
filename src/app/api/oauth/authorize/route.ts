@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { requireActor } from "@/server/auth/session";
-import { handleApiError, ok } from "@/server/http";
+import { handleApiError, ok, readBoundedJson } from "@/server/http";
 import { enforceRateLimit } from "@/server/security/rate-limit";
 import {
   approveAuthorizationCode,
@@ -38,7 +38,7 @@ export async function POST(request: Request) {
   try {
     enforceRateLimit(request, "oauth-authorize-approve", 30, 5 * 60_000);
     const actor = await requireActor(request);
-    const body = approveSchema.parse(await request.json());
+    const body = approveSchema.parse(await readBoundedJson(request));
     const result = await approveAuthorizationCode(actor, body);
     return ok(result);
   } catch (err) {

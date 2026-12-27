@@ -1806,7 +1806,11 @@ export function TaskDetailDrawer({
                                   <GitEventKindBadge kind={g.kind} />
                                   <Badge tone="neutral" size="xs" className="font-mono-code">
                                     {g.repoFullName ||
-                                      (g.provider === "GIT" ? "本地 Git" : "GitHub")}
+                                      (g.provider === "GIT"
+                                        ? "本地 Git"
+                                        : g.provider === "GITEE"
+                                          ? "Gitee"
+                                          : "GitHub")}
                                   </Badge>
                                   <Text as="span" variant="mono" className="shrink-0 font-semibold">
                                     {g.ref}

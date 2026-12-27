@@ -1,6 +1,7 @@
 export type UserRole = "ADMIN" | "MEMBER" | "VIEWER";
 export type Priority = "URGENT" | "HIGH" | "MEDIUM" | "LOW";
-export type GitProvider = "GITHUB" | "GIT";
+export type HostingProvider = "GITHUB" | "GITEE";
+export type GitProvider = "GITHUB" | "GITEE" | "GIT";
 export type GitEventKind =
   | "COMMIT"
   | "PR"
@@ -519,6 +520,19 @@ export interface GitHubConnectionSummary {
   connectedBy: { id: string; name: string } | null;
 }
 
+export interface GiteeConnectionSummary {
+  id: string;
+  giteeUserId: number;
+  login: string;
+  name: string;
+  avatarUrl: string;
+  profileUrl: string;
+  scopes: string[];
+  authMethod: "PAT" | "OAUTH";
+  connectedAt: string;
+  connectedBy: { id: string; name: string } | null;
+}
+
 export interface GitHubDeviceFlowStartPayload {
   flowId: string;
   userCode: string;
@@ -551,6 +565,7 @@ export type ProjectGitHubWebhookStatus = "ACTIVE" | "LOCAL_ONLY" | "FAILED" | "P
 export interface ProjectGitHubRepoItem {
   id: string;
   projectId: string;
+  provider?: HostingProvider;
   githubRepoId: number;
   repoOwner: string;
   repoName: string;
@@ -586,6 +601,10 @@ export interface GitIntegrationPayload {
     oauthConfigured: boolean;
     connection: GitHubConnectionSummary | null;
   };
+  gitee?: {
+    oauthConfigured: boolean;
+    connection: GiteeConnectionSummary | null;
+  };
   boundRepos: ProjectGitHubRepoItem[];
   config: {
     enabled: boolean;
@@ -598,6 +617,7 @@ export interface GitIntegrationPayload {
     linkedEvents: number;
     unlinkedEvents: number;
   };
+  truncated?: boolean;
   events: GitEventItem[];
 }
 

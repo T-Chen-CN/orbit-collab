@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { requireActor } from "@/server/auth/session";
-import { handleApiError, ok } from "@/server/http";
+import { handleApiError, ok, readBoundedJson } from "@/server/http";
 import * as userService from "@/server/services/user.service";
 
 const createUserSchema = z.object({
@@ -31,7 +31,7 @@ export async function GET(request: Request) {
 export async function POST(request: Request) {
   try {
     const actor = await requireActor(request);
-    const body = createUserSchema.parse(await request.json());
+    const body = createUserSchema.parse(await readBoundedJson(request));
     const user = await userService.createTeamUser(actor, body);
     return ok({ user }, 201);
   } catch (err) {

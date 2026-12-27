@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { setSessionCookie } from "@/server/auth/session";
 import { AppError } from "@/server/auth/types";
-import { handleApiError } from "@/server/http";
+import { handleApiError, readBoundedJson } from "@/server/http";
 import { enforceKeyRateLimit, enforceRateLimit } from "@/server/security/rate-limit";
 import { getSetupStatus, initializeFirstAdmin } from "@/server/services/setup.service";
 
@@ -39,7 +39,7 @@ export async function POST(request: Request) {
     enforceRateLimit(request, "auth-setup-ip", 10, 15 * 60_000);
     enforceKeyRateLimit("auth-setup-global", "setup", 30, 15 * 60_000);
 
-    const body = await request.json();
+    const body = await readBoundedJson(request, 32 * 1024);
     const parsed = setupSchema.parse(body);
 
     const admin = await initializeFirstAdmin({

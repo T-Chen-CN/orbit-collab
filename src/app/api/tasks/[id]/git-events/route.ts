@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { requireActor } from "@/server/auth/session";
-import { handleApiError, ok } from "@/server/http";
+import { handleApiError, ok, readBoundedJson } from "@/server/http";
 import { linkGitEventsToTask } from "@/server/services/git-webhook.service";
 
 export const runtime = "nodejs";
@@ -31,7 +31,7 @@ export async function POST(
   try {
     const actor = await requireActor(request);
     const { id } = await context.params;
-    const body = linkSchema.parse(await request.json());
+    const body = linkSchema.parse(await readBoundedJson(request));
     const result = await linkGitEventsToTask(actor, id, body);
     return ok(result, 201);
   } catch (err) {

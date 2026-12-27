@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -122,6 +123,86 @@ export function saveConfig(config: OrbitConfigFile, configPath = resolveConfigPa
     // Windows does not enforce POSIX chmod bits; ignore
   }
   fs.renameSync(tmpPath, configPath);
+}
+
+const LOCK_STALE_MS = 15_000;
+const LOCK_WAIT_TIMEOUT_MS = 12_000;
+
+function sleepMs(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/**
+ * Coordinates cross-process access (e.g. multiple IDE/CLI MCP bridge processes sharing `~/.orbit/config.json`)
+ * using an atomic directory lock (`fs.mkdirSync`) so concurrent OAuth refresh rotations never race
+ * and trigger server-side refresh-token replay revocation.
+ */
+export async function withConfigLock<T>(
+  configPath = resolveConfigPath(),
+  fn: () => Promise<T>,
+  options?: { timeoutMs?: number; staleMs?: number }
+): Promise<T> {
+  const dir = path.dirname(configPath);
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const lockDir = `${configPath}.lock`;
+  const ownerFile = path.join(lockDir, "owner");
+  const lockToken = crypto.randomBytes(16).toString("hex");
+  const timeoutMs = options?.timeoutMs ?? LOCK_WAIT_TIMEOUT_MS;
+  const staleMs = options?.staleMs ?? LOCK_STALE_MS;
+  const deadline = Date.now() + timeoutMs;
+  let acquired = false;
+
+  while (Date.now() < deadline) {
+    try {
+      fs.mkdirSync(lockDir, { mode: 0o700 });
+      try {
+        fs.writeFileSync(ownerFile, `${lockToken}:${process.pid}:${Date.now()}`, {
+          mode: 0o600,
+        });
+      } catch {
+        try {
+          fs.rmSync(lockDir, { recursive: true, force: true });
+        } catch {
+          // ignore cleanup failure
+        }
+        throw new Error(`无法写入本地凭据锁元数据：${ownerFile}`);
+      }
+      acquired = true;
+      break;
+    } catch (err) {
+      const code = err && typeof err === "object" && "code" in err ? (err as { code?: string }).code : "";
+      if (code !== "EEXIST") {
+        throw err;
+      }
+      try {
+        const stat = fs.statSync(lockDir);
+        if (Date.now() - stat.mtimeMs > staleMs) {
+          fs.rmSync(lockDir, { recursive: true, force: true });
+          continue;
+        }
+      } catch {
+        continue;
+      }
+      await sleepMs(Math.min(40 + Math.floor(Math.random() * 40), Math.max(5, deadline - Date.now())));
+    }
+  }
+
+  if (!acquired) {
+    throw new Error(`等待本地 Orbit 凭据锁超时（${lockDir}），请稍后重试。`);
+  }
+
+  try {
+    return await fn();
+  } finally {
+    try {
+      const currentOwner = fs.readFileSync(ownerFile, "utf8");
+      if (currentOwner.startsWith(`${lockToken}:`)) {
+        fs.rmSync(lockDir, { recursive: true, force: true });
+      }
+    } catch {
+      // Lock was already cleaned up or reclaimed by a newer process after stale timeout
+    }
+  }
 }
 
 export function upsertProfile(
