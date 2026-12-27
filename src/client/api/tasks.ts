@@ -52,10 +52,13 @@ export const tasksApi = {
   },
 
   create(input: CreateTaskInput) {
-    return apiFetch<{ task: unknown }>("/api/tasks", {
-      method: "POST",
-      body: JSON.stringify(input),
-    });
+    return apiFetch<{ task: { id: string; key: string; title: string; moduleId: string | null } }>(
+      "/api/tasks",
+      {
+        method: "POST",
+        body: JSON.stringify(input),
+      }
+    );
   },
 
   update(taskId: string, patch: Record<string, unknown>) {
@@ -66,8 +69,28 @@ export const tasksApi = {
   },
 
   delete(taskId: string) {
-    return apiFetch<{ ok: boolean }>(`/api/tasks/${enc(taskId)}`, {
+    return apiFetch<{
+      deleted: boolean;
+      id: string;
+      key: string;
+      title: string;
+      restoreToken: string;
+    }>(`/api/tasks/${enc(taskId)}`, {
       method: "DELETE",
+    });
+  },
+
+  restore(restoreToken: string) {
+    return apiFetch<{
+      restored: boolean;
+      taskId: string;
+      key: string;
+      title: string;
+      restoredTaskCount: number;
+      restoredDependencyCount: number;
+    }>("/api/tasks/restore", {
+      method: "POST",
+      body: JSON.stringify({ restoreToken }),
     });
   },
 
