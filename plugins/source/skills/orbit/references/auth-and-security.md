@@ -24,8 +24,8 @@ description: 首次 OAuth 2.1 连接、多实例切换、whoami 预检、Policy 
   - `onlyAssignedToSelf`：是否受限于仅操作本人任务
   - `allowedProjectIds`：是否限定在指定项目白名单内
   - `serverVersion`（及可能附带的 `pluginUpdateHint`）
-- **Policy 2A 安全边界**：`MEMBER` 账号全局仅允许修改或删除指派给本人的任务，严禁尝试越权篡改他人任务。
-- **网页端人工安全红线**：账号密码修改、Token 吊销、OAuth 授权管理等高危安全控制仅限网页端人工操作，MCP 不会暴露此类工具。
+- **Policy 2A 安全边界**：`MEMBER` 账号全局仅允许修改或删除指派给本人的任务，严禁尝试越权篡改他人任务；若管理员签发了勾选「仅限操作本人任务（`onlyAssignedToSelf: true`）」的受限令牌，同样受此约束。
+- **网页端人工安全红线**：账号密码修改、Token 吊销、OAuth 授权管理、永久删除项目等高危安全控制仅限网页端人工操作，MCP 不会暴露此类工具。
 
 ## 3. 高危操作二次确认清单
 

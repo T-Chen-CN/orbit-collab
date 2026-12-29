@@ -4,12 +4,12 @@
 
 ## 核心能力
 
-- **多视图项目协同**：项目概览、WBS 里程碑/模块/子任务层级树、拖拽排序看板（规范分数索引）、双模式可折叠甘特排期图（支持「按模块/WBS」与「按人员」自由切换、模块/父任务/人员折叠、子任务父级双引导、跨人员拖拽改派、$O(V+E)$ Kahn 拓扑排序自动级联顺延 + 一键撤销）、阻塞风险雷达与全局命令面板（`Cmd/Ctrl + K`）。
+- **多视图项目协同**：项目概览、WBS 里程碑/模块/子任务层级树、拖拽排序看板（规范分数索引）、双模式可折叠甘特排期图（支持「按模块/WBS」与「按人员」自由切换、模块/父任务/人员折叠、子任务父级双引导、跨人员拖拽改派、$O(V+E)$ Kahn 拓扑排序自动级联顺延 + 一键撤销）、ELK 关联依赖画布（支持 WBS 模块化复合分区布局、按里程碑多选模块筛选、快捷键新增/秒删与服务端防篡改多步无损撤回）、阻塞风险雷达、项目设置编辑与四重防误删保护，以及全局命令面板（`Cmd/Ctrl + K`）。
 - **工时产能与复盘报表**：成员×日期工时负载热力图（支持拖拽调配负责人与排期、自动高亮超载日，并与「按人员甘特排期」双向定位打通）；支持按日期区间筛选与防公式注入的安全 CSV 导出。
-- **跨桌面端官方 AI 插件与远程 MCP Server（33 个带标准 Annotations 的分层工具 + 3 个工作流 Prompts）**：
-  - 提供独立公开官方插件仓库（`T-Chen-CN/orbit-plugins`）与 Claude Desktop `.mcpb` 安装包，内置免 npm 单文件零依赖 OAuth 2.1 连接器（`packages/orbit-mcp`），原生覆盖 **Claude Code、Antigravity、Cursor、VS Code、Claude Desktop、Gemini CLI 与 Codex**；安装后在对话里发送服务器地址、浏览器点击一次「同意授权」即永久生效并自动静默续期。
-  - 服务端内置 Streamable HTTP MCP（`/api/mcp`）与标准 **OAuth 2.1 + PKCE（S256）+ 原子轮换 Refresh Token**；按 `read`（13 只读工具，全部标注 `readOnlyHint: true` 免审批打扰）/ `write`（+11 工具）/ `admin`（+9 工具）动态暴露，同时保留高危账号/令牌吊销仅限网页端人工操作的安全红线。
-- **GitHub 一键代码仓与全量 Git 动作追踪**：支持 GitHub OAuth Device Flow 一键设备码授权（无需回调域名与 Client Secret，Access Token AES-256-GCM 加密存库）、项目多仓库勾选绑定、Webhook 全量实时采集与主动同步（覆盖 Commit / PR / Branch / Tag / Release / Merge / Revert 等所有 Git 动作，绝不截断、不依赖正则猜测且不自动修改任务状态）；未归属任何任务的 Git 动作显性高亮标出，支持在网页端与 MCP 中单任务多次累加关联、多对多归属与一键解绑。
+- **跨桌面端官方 AI 插件与远程 MCP Server（34 个带标准 Annotations 的分层工具 + 3 个工作流 Prompts）**：
+  - 提供独立公开官方插件仓库（`T-Chen-CN/orbit-plugins`）与 Claude Desktop `.mcpb` 安装包，内置免 npm 单文件零依赖 OAuth 2.1 连接器（`packages/orbit-mcp`，支持多 IDE 跨进程原子刷新锁），原生覆盖 **Claude Code、Antigravity、Cursor、VS Code、Claude Desktop、Gemini CLI 与 Codex**；安装后在对话里发送服务器地址、浏览器点击一次「同意授权」即永久生效并自动静默续期。
+  - 服务端内置 Streamable HTTP MCP（`/api/mcp`）与标准 **OAuth 2.1 + PKCE（S256）+ 原子轮换 Refresh Token**；按 `read`（13 只读工具，全部标注 `readOnlyHint: true` 免审批打扰）/ `write`（+11 工具）/ `admin`（+10 工具）动态暴露，同时保留高危账号/令牌吊销与永久删除项目仅限网页端人工操作的安全红线。
+- **GitHub + Gitee（码云）双平台代码仓与全量 Git 动作追踪**：支持 GitHub OAuth Device Flow 一键设备码授权与 Gitee 私人令牌 / OAuth 2.0 授权（令牌均采用 HKDF + AES-256-GCM 加密存库）、项目多仓库勾选绑定、Webhook 全量实时采集与主动同步（覆盖 Commit / PR / Branch / Tag / Release / Merge / Revert 等所有 Git 动作，绝不截断、不依赖正则猜测且不自动修改任务状态）；未归属任何任务的 Git 动作显性高亮标出，支持在网页端与 MCP 中单任务多次累加关联、多对多归属与一键解绑。
 - **实时同步与生产级安全**：基于 SSE 的多标签页实时推送（按角色/项目/用户隔离并支持吊销即时断流）、`tokenVersion` 强制会话失效、账号软停用、有界滑动窗口限流与单机 Docker Compose 自动 HTTPS 部署。
 
 ## 技术栈

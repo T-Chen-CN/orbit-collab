@@ -84,7 +84,7 @@ const HARNESS_OPTIONS: Array<{
     id: "claude-code",
     name: "Claude Code",
     tag: "发提示词 / CLI",
-    tagline: "发给 Claude Code 自动添加插件市场并接入，内置 33 工具 SOP 与斜杠指令",
+    tagline: "发给 Claude Code 自动添加插件市场并接入，内置 34 工具 SOP 与斜杠指令",
   },
   {
     id: "cursor",
@@ -728,7 +728,7 @@ export function McpCenterView({
               </div>
 
               <div className="flex flex-wrap items-center gap-2 border-t border-hairline pt-3 text-micro text-fg-muted">
-                <Badge tone="neutral" size="xs">33 个分级工具</Badge>
+                <Badge tone="neutral" size="xs">34 个分级工具</Badge>
                 <Badge tone="neutral" size="xs">只读免审批注解</Badge>
                 <Badge tone="neutral" size="xs">3 个内置工作流 Prompt</Badge>
                 <Badge tone="neutral" size="xs">多实例随时切换</Badge>

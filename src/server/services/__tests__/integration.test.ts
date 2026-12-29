@@ -1221,7 +1221,7 @@ describe("PostgreSQL Integration: MCP Server Protocol & Role-Scoped Tools", () =
     await memberClient.close();
     await memberServer.close();
 
-    // 3. ADMIN MCP session exposes all 33 tools: member management, workflow CRUD, masked Git config
+    // 3. ADMIN MCP session exposes all 34 tools: member management, project/workflow CRUD, masked Git config
     const adminOAuth = await issueTestOAuthToken(adminActor, {
       name: "Admin MCP",
       scopes: ["read", "write", "admin"],

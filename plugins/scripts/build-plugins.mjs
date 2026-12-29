@@ -190,7 +190,7 @@ const geminiMd = [
   "",
   "## 快速连接",
   "- 首次使用时调用 `orbit_connect` 并传入你的 Orbit 服务器地址（例如 `https://orbit.your-company.com`），将返回的授权链接直接交给用户在系统浏览器中打开并同意 OAuth 2.1 授权（严禁使用内置浏览器代开）。",
-  "- 完整 33 个工具分类与协作 SOP 总纲见 `skills/orbit/SKILL.md`（按场景拆分在 `skills/orbit/references/*.md`，也可直接读取 MCP Resource `orbit://docs/skill` 及各专题资源）。",
+  "- 完整 34 个工具分类与协作 SOP 总纲见 `skills/orbit/SKILL.md`（按场景拆分在 `skills/orbit/references/*.md`，也可直接读取 MCP Resource `orbit://docs/skill` 及各专题资源）。",
   "",
 ].join("\n");
 writeText(path.join(pluginRepoDir, "GEMINI.md"), geminiMd);
@@ -337,7 +337,7 @@ if (fs.existsSync(licensePath)) {
 
 const pluginReadme = `# Orbit（星轨协作）官方 Agent 插件
 
-一套开箱即用、免 npm 的跨桌面端官方插件，内置单文件零依赖 OAuth 2.1 连接器（\`dist/orbit-mcp.mjs\`）、全量 33 个研发协作工具 SOP、协作规范与高频斜杠指令。
+一套开箱即用、免 npm 的跨桌面端官方插件，内置单文件零依赖 OAuth 2.1 连接器（\`dist/orbit-mcp.mjs\`）、全量 34 个研发协作工具 SOP、协作规范与高频斜杠指令。
 
 > 本仓库由主仓库 [${CORE_REPO_URL}](${CORE_REPO_URL}) 在发版时自动构建同步（当前版本 \`v${version}\`）。
 
@@ -400,7 +400,7 @@ const mcpbManifest = {
   description:
     "Connect Claude Desktop to your self-hosted Orbit R&D collaboration workspace via OAuth 2.1.",
   long_description:
-    "Official Orbit MCP Bundle. Supports any self-hosted Orbit instance with automatic browser OAuth 2.1 + PKCE login, silent token refresh, multi-server switching, and all 33 role-scoped Orbit R&D tools.",
+    "Official Orbit MCP Bundle. Supports any self-hosted Orbit instance with automatic browser OAuth 2.1 + PKCE login, silent token refresh, multi-server switching, and all 34 role-scoped Orbit R&D tools.",
   author: {
     name: "Orbit Team",
     url: CORE_REPO_URL,

@@ -15,9 +15,9 @@ description: Orbit 全量 Git 动作追踪原则、排查未归属提交/PR、�
 ## 2. 标准归因 SOP
 
 ### 场景 A：排查并归属项目下未关联的 Git 动作
-1. 若不确定项目 Git 联动状态，先调用 `get_git_integration(project)` 确认已绑定仓库与未归属统计。
+1. 若不确定项目 Git 联动状态，先调用 `get_git_integration(project)` 确认已绑定仓库（GitHub / Gitee）与未归属统计（默认返回最新 500 条动作，可传 `limit` 调整）。
 2. 并行调用：
-   - `list_project_git_events(project, attribution="unlinked")` 获取全部未归属任务的 Git 动作；
+   - `list_project_git_events(project, attribution="unlinked")` 获取未归属任务的 Git 动作（可按 `provider: "GITHUB" | "GITEE" | "GIT"`、`kind`、`repoFullName`、`limit` 筛选）；
    - `list_tasks(project)` 获取项目任务列表。
 3. 结合仓库上下文（如本地 `git log` / 当前分支）、提交作者、时间与任务标题，先整理一份清晰的 **「Git 动作 → 目标任务」归属建议表** 呈现给用户。
 4. **待用户确认后**，调用 `link_task_git_events` 传入已同步的 `gitEventIds` 完成显式关联。
