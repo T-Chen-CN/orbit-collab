@@ -1,13 +1,47 @@
 import type { DependencyItem, TaskItem } from "./types/orbit";
 
-export const GRAPH_NODE_WIDTH = 268;
-export const GRAPH_NODE_HEIGHT = 128;
+export const GRAPH_NODE_WIDTH = 272;
+export const GRAPH_NODE_HEIGHT = 136;
 export const GRAPH_DUMMY_HEIGHT = 36;
 export const GRAPH_COL_GAP = 84;
 export const GRAPH_ROW_GAP = 22;
 export const GRAPH_COMPONENT_GAP = 64;
 export const GRAPH_PADDING = 56;
 export const GRAPH_ISOLATED_COLS = 4;
+
+export const GRAPH_MODULE_HEADER_HEIGHT = 56;
+export const GRAPH_MODULE_PAD_X = 24;
+export const GRAPH_MODULE_PAD_BOTTOM = 24;
+export const GRAPH_MODULE_GAP = 44;
+export const GRAPH_UNASSIGNED_MODULE_KEY = "__unassigned__";
+
+export type GraphLayoutMode = "dag" | "module";
+
+export interface GraphModuleInput {
+  id: string;
+  name: string;
+  color: string;
+  position: number;
+  milestoneId: string | null;
+  milestoneName?: string | null;
+  milestonePosition?: number | null;
+}
+
+export interface GraphModuleGroup {
+  id: string;
+  moduleId: string | null;
+  name: string;
+  color: string;
+  milestoneName: string | null;
+  shortMilestoneTag: string | null;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  taskCount: number;
+  doneCount: number;
+  blockedCount: number;
+}
 
 export interface GraphPoint {
   x: number;
@@ -40,6 +74,8 @@ export interface DependencyGraphLayout {
   edgeWaypoints: Map<string, GraphPoint[]>;
   /** Full orthogonal routed polyline points (startPoint -> bendPoints -> endPoint) from ELK */
   edgeRoutes?: Map<string, GraphPoint[]>;
+  /** WBS Module partition containers when `layoutMode === "module"` */
+  moduleGroups?: GraphModuleGroup[];
   linkedCount: number;
   isolatedCount: number;
   isolatedSectionY: number | null;
@@ -74,6 +110,91 @@ function compareTaskKeys(a: TaskItem, b: TaskItem): number {
   return a.key.localeCompare(b.key);
 }
 
+/**
+ * Extracts a crisp, compact milestone prefix for task cards & WBS module headers
+ * (e.g. "Module 4 · 批量投放台（...）" -> "Module 4", "M0 · 底座..." -> "M0").
+ */
+export function extractShortMilestoneTag(milestoneName?: string | null): string | null {
+  const trimmed = milestoneName?.trim();
+  if (!trimmed) return null;
+  const segments = trimmed.split(/\s*[·｜|—–:]\s*/);
+  if (segments.length > 1 && segments[0].trim().length > 0 && segments[0].trim().length <= 18) {
+    return segments[0].trim();
+  }
+  const withoutParens = trimmed.replace(/\s*[（(][^）)]*[）)]\s*$/, "").trim();
+  const base = withoutParens || trimmed;
+  return base.length <= 16 ? base : `${base.slice(0, 15)}…`;
+}
+
+export interface WbsOrderedModuleBucket {
+  groupId: string;
+  moduleId: string | null;
+  name: string;
+  color: string;
+  milestoneName: string | null;
+  shortMilestoneTag: string | null;
+  milestonePosition: number;
+  modulePosition: number;
+  tasks: TaskItem[];
+}
+
+/**
+ * Groups tasks by WBS Module and sorts buckets strictly following the WBS hierarchy:
+ * Milestone.position ASC -> Module.position ASC -> Unassigned tasks last.
+ */
+export function buildWbsOrderedModuleBuckets(
+  tasks: TaskItem[],
+  modules: GraphModuleInput[] = []
+): WbsOrderedModuleBucket[] {
+  const modMap = new Map<string, GraphModuleInput>();
+  for (const m of modules) modMap.set(m.id, m);
+
+  const bucketsMap = new Map<string, WbsOrderedModuleBucket>();
+
+  for (const t of tasks) {
+    const mod = t.moduleId ? modMap.get(t.moduleId) : undefined;
+    const key = mod ? mod.id : "__unassigned__";
+    let bucket = bucketsMap.get(key);
+    if (!bucket) {
+      const milestoneName = mod?.milestoneName?.trim() || null;
+      bucket = {
+        groupId: `mod:${key}`,
+        moduleId: mod ? mod.id : null,
+        name: mod ? mod.name : "未归属模块",
+        color: mod?.color || "#64748b",
+        milestoneName,
+        shortMilestoneTag: extractShortMilestoneTag(milestoneName),
+        milestonePosition:
+          mod && mod.milestonePosition !== null && mod.milestonePosition !== undefined
+            ? mod.milestonePosition
+            : mod
+              ? 99999
+              : 999999,
+        modulePosition: mod ? mod.position : 999999,
+        tasks: [],
+      };
+      bucketsMap.set(key, bucket);
+    }
+    bucket.tasks.push(t);
+  }
+
+  for (const b of bucketsMap.values()) {
+    b.tasks.sort(compareTaskKeys);
+  }
+
+  return [...bucketsMap.values()].sort((a, b) => {
+    if (a.moduleId === null && b.moduleId !== null) return 1;
+    if (a.moduleId !== null && b.moduleId === null) return -1;
+    if (a.milestonePosition !== b.milestonePosition) {
+      return a.milestonePosition - b.milestonePosition;
+    }
+    if (a.modulePosition !== b.modulePosition) {
+      return a.modulePosition - b.modulePosition;
+    }
+    return a.name.localeCompare(b.name, "zh-CN");
+  });
+}
+
 interface LayoutVertex {
   id: string;
   isDummy: boolean;
@@ -95,9 +216,14 @@ interface LayoutVertex {
 export function computeDependencyGraphLayout(
   tasks: TaskItem[],
   dependencies: DependencyItem[],
-  options: { includeIsolated?: boolean } = {}
+  options: {
+    includeIsolated?: boolean;
+    layoutMode?: GraphLayoutMode;
+    modules?: GraphModuleInput[];
+  } = {}
 ): DependencyGraphLayout {
   const includeIsolated = options.includeIsolated ?? false;
+  const layoutMode = options.layoutMode ?? "dag";
   const taskMap = new Map<string, TaskItem>();
   for (const t of tasks) taskMap.set(t.id, t);
 
@@ -107,6 +233,113 @@ export function computeDependencyGraphLayout(
       taskMap.has(d.predecessorId) &&
       taskMap.has(d.successorId)
   );
+
+  if (layoutMode === "module") {
+    const linkedTaskIds = new Set<string>();
+    for (const e of validEdges) {
+      linkedTaskIds.add(e.predecessorId);
+      linkedTaskIds.add(e.successorId);
+    }
+    const candidateTasks = includeIsolated
+      ? tasks
+      : tasks.filter((t) => linkedTaskIds.has(t.id));
+    const buckets = buildWbsOrderedModuleBuckets(candidateTasks, options.modules ?? []);
+
+    const nodes = new Map<string, GraphNodePosition>();
+    const orderedNodeIds: string[] = [];
+    const edgeWaypoints = new Map<string, GraphPoint[]>();
+    const moduleGroups: GraphModuleGroup[] = [];
+
+    let cursorY = GRAPH_PADDING;
+    let maxRight = GRAPH_PADDING + 800;
+
+    for (const bucket of buckets) {
+      const bucketIds = new Set(bucket.tasks.map((t) => t.id));
+      const intraEdges = validEdges.filter(
+        (e) => bucketIds.has(e.predecessorId) && bucketIds.has(e.successorId)
+      );
+      const sub = computeDependencyGraphLayout(bucket.tasks, intraEdges, {
+        includeIsolated: true,
+        layoutMode: "dag",
+      });
+
+      const offsetX = GRAPH_PADDING + GRAPH_MODULE_PAD_X - sub.bounds.minX;
+      const offsetY = cursorY + GRAPH_MODULE_HEADER_HEIGHT - sub.bounds.minY;
+
+      for (const id of sub.orderedNodeIds) {
+        const pos = sub.nodes.get(id);
+        if (!pos) continue;
+        nodes.set(id, {
+          ...pos,
+          x: Math.round(pos.x + offsetX),
+          y: Math.round(pos.y + offsetY),
+          isIsolated: !linkedTaskIds.has(id),
+        });
+        orderedNodeIds.push(id);
+      }
+
+      for (const [eid, pts] of sub.edgeWaypoints.entries()) {
+        edgeWaypoints.set(
+          eid,
+          pts.map((p) => ({ x: Math.round(p.x + offsetX), y: Math.round(p.y + offsetY) }))
+        );
+      }
+
+      const boxW = Math.round(sub.bounds.width + GRAPH_MODULE_PAD_X * 2);
+      const boxH = Math.round(
+        sub.bounds.height + GRAPH_MODULE_HEADER_HEIGHT + GRAPH_MODULE_PAD_BOTTOM
+      );
+      const doneCount = bucket.tasks.filter((t) => t.status.category === "DONE").length;
+      const blockedCount = bucket.tasks.filter(
+        (t) => t.isBlocked && t.status.category !== "DONE"
+      ).length;
+
+      moduleGroups.push({
+        id: bucket.groupId,
+        moduleId: bucket.moduleId,
+        name: bucket.name,
+        color: bucket.color,
+        milestoneName: bucket.milestoneName,
+        shortMilestoneTag: bucket.shortMilestoneTag,
+        x: GRAPH_PADDING,
+        y: cursorY,
+        width: boxW,
+        height: boxH,
+        taskCount: bucket.tasks.length,
+        doneCount,
+        blockedCount,
+      });
+
+      if (GRAPH_PADDING + boxW > maxRight) {
+        maxRight = GRAPH_PADDING + boxW;
+      }
+      cursorY += boxH + GRAPH_MODULE_GAP;
+    }
+
+    const minX = moduleGroups.length > 0 ? GRAPH_PADDING : 0;
+    const minY = moduleGroups.length > 0 ? GRAPH_PADDING : 0;
+    const maxX = moduleGroups.length > 0 ? maxRight : 800;
+    const maxY = moduleGroups.length > 0 ? cursorY - GRAPH_MODULE_GAP : 480;
+
+    return {
+      nodes,
+      orderedNodeIds,
+      edges: validEdges,
+      edgeWaypoints,
+      moduleGroups,
+      linkedCount: linkedTaskIds.size,
+      isolatedCount: tasks.length - linkedTaskIds.size,
+      isolatedSectionY: null,
+      bounds: {
+        minX,
+        minY,
+        maxX,
+        maxY,
+        width: Math.max(1, maxX - minX),
+        height: Math.max(1, maxY - minY),
+      },
+    };
+  }
 
   const outgoing = new Map<string, string[]>();
   const incoming = new Map<string, string[]>();
@@ -555,6 +788,8 @@ export function filterGraphScopeTasks(
   dependencies: DependencyItem[],
   options: {
     moduleId?: string;
+    moduleIds?: Set<string>;
+    includeCrossModuleContext?: boolean;
     assigneeId?: string;
     completionBuckets?: Set<GraphCompletionBucket>;
     onlyBlockerChain?: boolean;
@@ -598,7 +833,14 @@ export function filterGraphScopeTasks(
   const bucketMap = new Map<string, TaskItem>();
   for (const t of bucketTasks) bucketMap.set(t.id, t);
 
-  const hasModuleFilter = Boolean(options.moduleId);
+  const effectiveModuleSet =
+    options.moduleIds && options.moduleIds.size > 0
+      ? options.moduleIds
+      : options.moduleId
+        ? new Set([options.moduleId])
+        : null;
+  const hasModuleFilter = effectiveModuleSet !== null;
+  const includeCrossModuleContext = options.includeCrossModuleContext ?? true;
   const hasAssigneeFilter = Boolean(options.assigneeId);
   const hasBlockerFilter = Boolean(options.onlyBlockerChain);
 
@@ -606,9 +848,15 @@ export function filterGraphScopeTasks(
     return { visibleTasks: bucketTasks, contextOnlyIds: new Set() };
   }
 
+  const matchesModule = (t: TaskItem): boolean => {
+    if (!effectiveModuleSet) return true;
+    const key = t.moduleId ?? GRAPH_UNASSIGNED_MODULE_KEY;
+    return effectiveModuleSet.has(key);
+  };
+
   const primaryIds = new Set<string>();
   for (const t of bucketTasks) {
-    if (hasModuleFilter && t.moduleId !== options.moduleId) continue;
+    if (hasModuleFilter && !matchesModule(t)) continue;
     if (hasAssigneeFilter && t.assigneeId !== options.assigneeId) continue;
     if (hasBlockerFilter && !options.blockerChainNodeIds?.has(t.id)) continue;
     primaryIds.add(t.id);
@@ -617,7 +865,11 @@ export function filterGraphScopeTasks(
   const contextOnlyIds = new Set<string>();
   for (const id of primaryIds) {
     for (const nb of neighbors.get(id) ?? []) {
-      if (!primaryIds.has(nb) && bucketMap.has(nb)) {
+      const nbTask = bucketMap.get(nb);
+      if (!primaryIds.has(nb) && nbTask) {
+        if (hasModuleFilter && !includeCrossModuleContext && !matchesModule(nbTask)) {
+          continue;
+        }
         contextOnlyIds.add(nb);
       }
     }

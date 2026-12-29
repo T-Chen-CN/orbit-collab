@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   GRAPH_NODE_HEIGHT,
   GRAPH_NODE_WIDTH,
+  GRAPH_UNASSIGNED_MODULE_KEY,
   buildDependencyEdgePath,
   computeBlockerImpact,
   computeDependencyGraphLayout,
@@ -282,5 +283,34 @@ describe("Dependency Graph Left-to-Right Layout Engine", () => {
     });
     expect(u1Incomplete.visibleTasks.map((t) => t.id)).toEqual(["activeNode", "todoNode"]);
     expect([...u1Incomplete.contextOnlyIds]).toEqual(["todoNode"]);
+  });
+
+  it("supports multi-select moduleIds (including unassigned) and strict vs 1-hop cross-module context mode", () => {
+    const tasks = [
+      makeTask("t_m1", "CORE-10", { moduleId: "m1" }),
+      makeTask("t_m2", "CORE-11", { moduleId: "m2" }),
+      makeTask("t_m3", "CORE-12", { moduleId: "m3" }),
+      makeTask("t_none", "CORE-13", { moduleId: null }),
+    ];
+    const deps: DependencyItem[] = [
+      { id: "e1", predecessorId: "t_m1", successorId: "t_m2", type: "FS" },
+      { id: "e2", predecessorId: "t_m2", successorId: "t_m3", type: "FS" },
+    ];
+
+    // Strict mode (includeCrossModuleContext: false): isolates selected modules + unassigned only
+    const strictMulti = filterGraphScopeTasks(tasks, deps, {
+      moduleIds: new Set(["m2", GRAPH_UNASSIGNED_MODULE_KEY]),
+      includeCrossModuleContext: false,
+    });
+    expect(strictMulti.visibleTasks.map((t) => t.id)).toEqual(["t_m2", "t_none"]);
+    expect(strictMulti.contextOnlyIds.size).toBe(0);
+
+    // Context mode (includeCrossModuleContext: true): also brings 1-hop upstream/downstream neighbors
+    const contextMulti = filterGraphScopeTasks(tasks, deps, {
+      moduleIds: new Set(["m2"]),
+      includeCrossModuleContext: true,
+    });
+    expect(contextMulti.visibleTasks.map((t) => t.id)).toEqual(["t_m1", "t_m2", "t_m3"]);
+    expect([...contextMulti.contextOnlyIds]).toEqual(["t_m1", "t_m3"]);
   });
 });

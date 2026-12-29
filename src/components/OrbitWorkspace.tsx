@@ -755,6 +755,7 @@ export function OrbitWorkspace() {
         !e.metaKey &&
         !e.altKey &&
         e.key.toLowerCase() === "c" &&
+        activeTab !== "graph" &&
         !hasOpenOverlay() &&
         !commandPaletteOpen &&
         !newTaskOpen &&
@@ -782,6 +783,7 @@ export function OrbitWorkspace() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [
     commandPaletteOpen,
+    activeTab,
     currentUser,
     newProjectOpen,
     newTaskOpen,
@@ -1373,7 +1375,11 @@ export function OrbitWorkspace() {
               <DependencyGraphView
                 key={workspace.project.id}
                 workspace={workspace}
+                currentUser={currentUser}
+                users={assignableUsers}
                 onSelectTask={setSelectedTaskId}
+                onRefresh={refreshAll}
+                onToast={pushToast}
               />
             ) : activeTab === "workload" ? (
               <WorkloadView

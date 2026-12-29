@@ -1,3 +1,5 @@
+import crypto from "crypto";
+import zlib from "zlib";
 import { Prisma } from "@prisma/client";
 import {
   assertCanAssignTo,
@@ -27,10 +29,111 @@ import {
 } from "@/shared/utils";
 import { emitRealtime, recordActivity, writeActivityLog } from "./activity.service";
 import { formatTaskGitLinkItem } from "./git-webhook.service";
+import { decryptSecret, encryptSecret } from "@/server/security/crypto";
 
 const VALID_PRIORITIES = new Set(["URGENT", "HIGH", "MEDIUM", "LOW"]);
 const MAX_SPLIT_SUBTASKS = 50;
 const MAX_RESTORE_ITEMS = 200;
+const DELETE_RESTORE_TOKEN_PURPOSE = "task-delete-restore-token";
+const DELETE_RESTORE_TTL_MS = 2 * 60 * 60 * 1000; // 2 hours
+const MAX_RESTORE_TOKEN_CHARS = 190_000;
+const MAX_DECOMPRESSED_SNAPSHOT_BYTES = 4 * 1024 * 1024;
+const MAX_CONSUMED_RESTORE_NONCES = 5000;
+
+const globalForRestoreNonces = globalThis as unknown as {
+  orbitConsumedRestoreNonces: Map<string, number> | undefined;
+};
+
+function getConsumedRestoreNonceStore(): Map<string, number> {
+  if (!globalForRestoreNonces.orbitConsumedRestoreNonces) {
+    globalForRestoreNonces.orbitConsumedRestoreNonces = new Map();
+  }
+  return globalForRestoreNonces.orbitConsumedRestoreNonces;
+}
+
+function pruneConsumedRestoreNonces(store: Map<string, number>, now: number): void {
+  for (const [nonce, expiresAt] of store.entries()) {
+    if (expiresAt <= now) {
+      store.delete(nonce);
+    }
+  }
+  while (store.size >= MAX_CONSUMED_RESTORE_NONCES) {
+    const oldest = store.keys().next().value;
+    if (oldest === undefined) break;
+    store.delete(oldest);
+  }
+}
+
+export function encodeRestoreSnapshotPayload(
+  payload: DeletedTaskSnapshotPayload,
+  maxTokenChars = MAX_RESTORE_TOKEN_CHARS
+): string {
+  const jsonBytes = Buffer.from(JSON.stringify(payload), "utf8");
+  const compressed = zlib.deflateSync(jsonBytes, { level: 6 });
+  const packed = `z1.${compressed.toString("base64url")}`;
+  const token = encryptSecret(packed, DELETE_RESTORE_TOKEN_PURPOSE);
+  return token.length <= maxTokenChars ? token : "";
+}
+
+function decodeRestoreSnapshotPayload(restoreToken: string): DeletedTaskSnapshotPayload {
+  const decrypted = decryptSecret(restoreToken, DELETE_RESTORE_TOKEN_PURPOSE);
+  const rawJson = decrypted.startsWith("z1.")
+    ? zlib
+        .inflateSync(Buffer.from(decrypted.slice(3), "base64url"), {
+          maxOutputLength: MAX_DECOMPRESSED_SNAPSHOT_BYTES,
+        })
+        .toString("utf8")
+    : decrypted;
+  return JSON.parse(rawJson) as DeletedTaskSnapshotPayload;
+}
+
+interface DeletedTaskSnapshotPayload {
+  v: 1;
+  nonce: string;
+  expiresAt: number;
+  projectId: string;
+  rootTaskId: string;
+  rootTaskKey: string;
+  rootTaskTitle: string;
+  tasks: {
+    id: string;
+    key: string;
+    projectId: string;
+    moduleId: string | null;
+    parentId: string | null;
+    statusId: string;
+    assigneeId: string | null;
+    creatorId: string | null;
+    title: string;
+    description: string;
+    priority: string;
+    roleTag: string | null;
+    startDate: string | null;
+    dueDate: string | null;
+    estimatedHours: number;
+    isBlocked: boolean;
+    blockReason: string;
+    sortOrder: string;
+  }[];
+  dependencies: {
+    predecessorId: string;
+    successorId: string;
+    type: string;
+  }[];
+  gitLinks: {
+    taskId: string;
+    gitEventId: string;
+    linkedByUserId: string | null;
+    actorType: string;
+  }[];
+  timeLogs: {
+    taskId: string;
+    userId: string;
+    hours: number;
+    note: string;
+    loggedDate: string;
+  }[];
+}
 
 function assertValidPriority(priority: string | undefined, fallback: string): string {
   if (priority === undefined) return fallback;
@@ -1377,6 +1480,8 @@ export async function deleteTask(actor: ActorContext, taskIdOrKey: string) {
   const initialTask = await resolveTaskByIdOrKey(actor, taskIdOrKey);
   assertTaskWriteAccess(actor, initialTask, "删除任务");
 
+  let restoreToken = "";
+
   await prisma.$transaction(async (tx) => {
     await tx.$executeRaw`SELECT id FROM "Project" WHERE id = ${initialTask.projectId} FOR UPDATE`;
 
@@ -1384,12 +1489,28 @@ export async function deleteTask(actor: ActorContext, taskIdOrKey: string) {
     if (!existing) throw new AppError("任务不存在或已被删除。", 404, "TASK_NOT_FOUND");
     assertTaskWriteAccess(actor, existing, "删除任务");
 
-    if (isSelfAssignedOnly(actor)) {
-      const childTasks = await tx.task.findMany({
-        where: { parentId: existing.id },
-        select: { id: true, key: true, assigneeId: true },
+    // Collect full descendant subtree in topological parent-before-child order (cycle-guarded)
+    const subtree = [existing];
+    const visitedSubtreeIds = new Set<string>([existing.id]);
+    let frontier = [existing.id];
+    while (frontier.length > 0) {
+      const children = await tx.task.findMany({
+        where: { projectId: existing.projectId, parentId: { in: frontier } },
+        orderBy: [{ sortOrder: "asc" }, { createdAt: "asc" }],
       });
-      const teammatesChildren = childTasks.filter((sub) => sub.assigneeId !== actor.userId);
+      const freshChildren = children.filter((c) => !visitedSubtreeIds.has(c.id));
+      if (freshChildren.length === 0) break;
+      for (const c of freshChildren) {
+        visitedSubtreeIds.add(c.id);
+      }
+      subtree.push(...freshChildren);
+      frontier = freshChildren.map((c) => c.id);
+    }
+
+    if (isSelfAssignedOnly(actor)) {
+      const teammatesChildren = subtree
+        .slice(1)
+        .filter((sub) => sub.assigneeId !== actor.userId);
       if (teammatesChildren.length > 0) {
         throw new PermissionError(
           `权限受限：父任务下存在非本人负责的子任务（${teammatesChildren
@@ -1399,6 +1520,70 @@ export async function deleteTask(actor: ActorContext, taskIdOrKey: string) {
           "ONLY_ASSIGNED_TO_SELF_SUBTASKS"
         );
       }
+    }
+
+    // Only issue encrypted UI undo snapshot tokens for interactive HUMAN sessions (never pollute MCP AGENT context)
+    if (actor.actorType === "HUMAN") {
+      const allDeletedIds = subtree.map((t) => t.id);
+      const [deps, gitLinks, timeLogs] = await Promise.all([
+        tx.taskDependency.findMany({
+          where: {
+            OR: [
+              { predecessorId: { in: allDeletedIds } },
+              { successorId: { in: allDeletedIds } },
+            ],
+          },
+          select: { predecessorId: true, successorId: true, type: true },
+        }),
+        tx.taskGitLink.findMany({
+          where: { taskId: { in: allDeletedIds } },
+          select: { taskId: true, gitEventId: true, linkedByUserId: true, actorType: true },
+        }),
+        tx.timeLog.findMany({
+          where: { taskId: { in: allDeletedIds } },
+          select: { taskId: true, userId: true, hours: true, note: true, loggedDate: true },
+        }),
+      ]);
+
+      const snapshotPayload: DeletedTaskSnapshotPayload = {
+        v: 1,
+        nonce: crypto.randomBytes(16).toString("hex"),
+        expiresAt: Date.now() + DELETE_RESTORE_TTL_MS,
+        projectId: existing.projectId,
+        rootTaskId: existing.id,
+        rootTaskKey: existing.key,
+        rootTaskTitle: existing.title,
+        tasks: subtree.map((t) => ({
+          id: t.id,
+          key: t.key,
+          projectId: t.projectId,
+          moduleId: t.moduleId,
+          parentId: t.parentId,
+          statusId: t.statusId,
+          assigneeId: t.assigneeId,
+          creatorId: t.creatorId,
+          title: t.title,
+          description: t.description,
+          priority: t.priority,
+          roleTag: t.roleTag,
+          startDate: t.startDate ? formatIsoDate(t.startDate) : null,
+          dueDate: t.dueDate ? formatIsoDate(t.dueDate) : null,
+          estimatedHours: t.estimatedHours,
+          isBlocked: t.isBlocked,
+          blockReason: t.blockReason,
+          sortOrder: t.sortOrder,
+        })),
+        dependencies: deps,
+        gitLinks,
+        timeLogs: timeLogs.map((l) => ({
+          taskId: l.taskId,
+          userId: l.userId,
+          hours: l.hours,
+          note: l.note,
+          loggedDate: formatIsoDate(l.loggedDate),
+        })),
+      };
+      restoreToken = encodeRestoreSnapshotPayload(snapshotPayload);
     }
 
     await tx.task.delete({ where: { id: existing.id } });
@@ -1418,7 +1603,323 @@ export async function deleteTask(actor: ActorContext, taskIdOrKey: string) {
     realtimeType: "TASK_DELETED",
   });
 
-  return { deleted: true, key: initialTask.key };
+  return {
+    deleted: true,
+    id: initialTask.id,
+    key: initialTask.key,
+    title: initialTask.title,
+    ...(restoreToken ? { restoreToken } : {}),
+  };
+}
+
+export async function restoreDeletedTask(actor: ActorContext, restoreToken: string) {
+  assertScope(actor, "write", "撤回删除任务");
+
+  let payload: DeletedTaskSnapshotPayload;
+  try {
+    payload = decodeRestoreSnapshotPayload(restoreToken);
+  } catch {
+    throw new AppError("任务撤回凭证无效或已损坏。", 400, "INVALID_RESTORE_TOKEN");
+  }
+
+  if (
+    !payload ||
+    payload.v !== 1 ||
+    typeof payload.nonce !== "string" ||
+    payload.nonce.length < 16 ||
+    !payload.projectId ||
+    !payload.rootTaskId ||
+    !Array.isArray(payload.tasks) ||
+    payload.tasks.length === 0
+  ) {
+    throw new AppError("任务撤回凭证格式无效。", 400, "INVALID_RESTORE_TOKEN");
+  }
+
+  const now = Date.now();
+  if (now > payload.expiresAt) {
+    throw new AppError(
+      "任务撤回凭证已超过有效期，无法自动恢复。",
+      410,
+      "RESTORE_TOKEN_EXPIRED"
+    );
+  }
+
+  const nonceStore = getConsumedRestoreNonceStore();
+  pruneConsumedRestoreNonces(nonceStore, now);
+  if (nonceStore.has(payload.nonce)) {
+    throw new AppError(
+      "该任务撤回凭证已被使用，无法重复恢复。",
+      409,
+      "RESTORE_TOKEN_ALREADY_USED"
+    );
+  }
+
+  const project = await resolveProjectByIdOrKey(actor, payload.projectId);
+  for (const t of payload.tasks) {
+    if (t.projectId !== project.id) {
+      throw new AppError("任务撤回凭证项目归属不一致。", 400, "INVALID_RESTORE_TOKEN");
+    }
+    assertTaskWriteAccess(
+      actor,
+      { projectId: project.id, assigneeId: t.assigneeId },
+      "撤回删除任务"
+    );
+  }
+
+  let restoredRootKey = payload.rootTaskKey;
+  let actualRestoredTaskCount = 0;
+  let restoredDependencyCount = 0;
+
+  await prisma.$transaction(async (tx) => {
+    await tx.$executeRaw`SELECT id FROM "Project" WHERE id = ${project.id} FOR UPDATE`;
+
+    pruneConsumedRestoreNonces(nonceStore, Date.now());
+    if (nonceStore.has(payload.nonce)) {
+      throw new AppError(
+        "该任务撤回凭证已被使用，无法重复恢复。",
+        409,
+        "RESTORE_TOKEN_ALREADY_USED"
+      );
+    }
+
+    const existingRoot = await tx.task.findUnique({
+      where: { id: payload.rootTaskId },
+      select: { id: true, key: true },
+    });
+    if (existingRoot) {
+      throw new AppError(
+        `任务 ${existingRoot.key} 已恢复，无需重复撤回。`,
+        409,
+        "TASK_ALREADY_RESTORED"
+      );
+    }
+
+    const [
+      lockedProject,
+      statuses,
+      modules,
+      existingProjectTasks,
+      collidingKeys,
+      validUsers,
+      validGitEvents,
+    ] = await Promise.all([
+      tx.project.findUnique({ where: { id: project.id }, select: { id: true, key: true, taskSeq: true } }),
+      tx.workflowStatus.findMany({ where: { projectId: project.id }, orderBy: { position: "asc" } }),
+      tx.module.findMany({ where: { projectId: project.id }, select: { id: true } }),
+      tx.task.findMany({ where: { projectId: project.id }, select: { id: true } }),
+      tx.task.findMany({
+        where: { key: { in: payload.tasks.map((t) => t.key) } },
+        select: { key: true },
+      }),
+      tx.user.findMany({
+        where: {
+          id: {
+            in: Array.from(
+              new Set(
+                [
+                  ...payload.tasks.flatMap((t) => [t.assigneeId, t.creatorId]),
+                  ...payload.gitLinks.map((g) => g.linkedByUserId),
+                  ...payload.timeLogs.map((l) => l.userId),
+                ].filter((id): id is string => Boolean(id))
+              )
+            ),
+          },
+        },
+        select: { id: true, role: true, disabledAt: true },
+      }),
+      payload.gitLinks.length > 0
+        ? tx.gitEvent.findMany({
+            where: {
+              projectId: project.id,
+              id: { in: Array.from(new Set(payload.gitLinks.map((g) => g.gitEventId))) },
+            },
+            select: { id: true },
+          })
+        : Promise.resolve([]),
+    ]);
+
+    if (!lockedProject || statuses.length === 0) {
+      throw new AppError("目标项目或工作流状态不存在，无法恢复任务。", 404, "PROJECT_NOT_FOUND");
+    }
+
+    const fallbackStatusId = (statuses.find((s) => s.isDefault) ?? statuses[0]).id;
+    const validStatusIds = new Set(statuses.map((s) => s.id));
+    const validModuleIds = new Set(modules.map((m) => m.id));
+    const existingTaskIds = new Set(existingProjectTasks.map((t) => t.id));
+    const usedKeys = new Set(collidingKeys.map((t) => t.key));
+    const userById = new Map(validUsers.map((u) => [u.id, u]));
+    const validGitEventIds = new Set(validGitEvents.map((e) => e.id));
+
+    let nextSeq = lockedProject.taskSeq;
+    const restoredIds = new Set<string>();
+    let rootParentIdToSync: string | null = null;
+
+    for (const t of payload.tasks) {
+      if (existingTaskIds.has(t.id)) continue;
+
+      let resolvedKey = t.key;
+      if (usedKeys.has(resolvedKey)) {
+        do {
+          nextSeq += 1;
+          resolvedKey = `${lockedProject.key}-${nextSeq}`;
+        } while (usedKeys.has(resolvedKey));
+      }
+      usedKeys.add(resolvedKey);
+      if (t.id === payload.rootTaskId) {
+        restoredRootKey = resolvedKey;
+      }
+
+      const resolvedParentId =
+        t.parentId && (restoredIds.has(t.parentId) || existingTaskIds.has(t.parentId))
+          ? t.parentId
+          : null;
+      if (t.id === payload.rootTaskId && resolvedParentId) {
+        rootParentIdToSync = resolvedParentId;
+      }
+
+      const assigneeUser = t.assigneeId ? userById.get(t.assigneeId) : undefined;
+      const resolvedAssigneeId =
+        assigneeUser && !assigneeUser.disabledAt && assigneeUser.role !== "VIEWER"
+          ? assigneeUser.id
+          : isSelfAssignedOnly(actor)
+            ? actor.userId
+            : null;
+      const resolvedCreatorId = t.creatorId && userById.has(t.creatorId) ? t.creatorId : null;
+
+      await tx.task.create({
+        data: {
+          id: t.id,
+          key: resolvedKey,
+          projectId: project.id,
+          moduleId: t.moduleId && validModuleIds.has(t.moduleId) ? t.moduleId : null,
+          parentId: resolvedParentId,
+          statusId: validStatusIds.has(t.statusId) ? t.statusId : fallbackStatusId,
+          assigneeId: resolvedAssigneeId,
+          creatorId: resolvedCreatorId,
+          title: t.title,
+          description: t.description,
+          priority: assertValidPriority(t.priority, "MEDIUM"),
+          roleTag: t.roleTag,
+          startDate: t.startDate ? parseDateInput(t.startDate) : null,
+          dueDate: t.dueDate ? parseDateInput(t.dueDate) : null,
+          estimatedHours: t.estimatedHours,
+          isBlocked: t.isBlocked,
+          blockReason: t.blockReason,
+          sortOrder: isValidSortOrder(t.sortOrder) ? t.sortOrder : "V",
+        },
+      });
+      restoredIds.add(t.id);
+    }
+
+    if (nextSeq !== lockedProject.taskSeq) {
+      await tx.project.update({
+        where: { id: project.id },
+        data: { taskSeq: nextSeq },
+      });
+    }
+
+    const allValidTaskIds = new Set([...existingTaskIds, ...restoredIds]);
+    if (payload.dependencies.length > 0) {
+      const currentEdges = await tx.taskDependency.findMany({
+        where: { predecessor: { projectId: project.id } },
+        select: { predecessorId: true, successorId: true },
+      });
+
+      for (const dep of payload.dependencies) {
+        if (
+          dep.predecessorId === dep.successorId ||
+          !allValidTaskIds.has(dep.predecessorId) ||
+          !allValidTaskIds.has(dep.successorId)
+        ) {
+          continue;
+        }
+        if (
+          currentEdges.some(
+            (e) => e.predecessorId === dep.predecessorId && e.successorId === dep.successorId
+          )
+        ) {
+          continue;
+        }
+        if (wouldCreateCycle(currentEdges, dep.predecessorId, dep.successorId)) {
+          continue;
+        }
+        await tx.taskDependency.create({
+          data: {
+            predecessorId: dep.predecessorId,
+            successorId: dep.successorId,
+            type: dep.type || "FS",
+          },
+        });
+        currentEdges.push({
+          predecessorId: dep.predecessorId,
+          successorId: dep.successorId,
+        });
+        restoredDependencyCount += 1;
+      }
+    }
+
+    const validGitLinksToRestore = payload.gitLinks
+      .filter((g) => restoredIds.has(g.taskId) && validGitEventIds.has(g.gitEventId))
+      .map((g) => ({
+        taskId: g.taskId,
+        gitEventId: g.gitEventId,
+        linkedByUserId: g.linkedByUserId && userById.has(g.linkedByUserId) ? g.linkedByUserId : null,
+        actorType: g.actorType || "HUMAN",
+      }));
+    if (validGitLinksToRestore.length > 0) {
+      await tx.taskGitLink.createMany({
+        data: validGitLinksToRestore,
+        skipDuplicates: true,
+      });
+    }
+
+    const validTimeLogsToRestore = payload.timeLogs
+      .filter((l) => restoredIds.has(l.taskId) && userById.has(l.userId))
+      .map((l) => ({
+        taskId: l.taskId,
+        userId: l.userId,
+        hours: l.hours,
+        note: l.note,
+        loggedDate: parseDateInput(l.loggedDate) ?? startOfUtcDay(new Date()),
+      }));
+    if (validTimeLogsToRestore.length > 0) {
+      await tx.timeLog.createMany({
+        data: validTimeLogsToRestore,
+        skipDuplicates: true,
+      });
+    }
+
+    if (rootParentIdToSync) {
+      await syncParentTaskStatus(tx, rootParentIdToSync, project.id);
+    }
+
+    actualRestoredTaskCount = restoredIds.size;
+
+    await writeActivityLog(tx, actor, {
+      projectId: project.id,
+      taskId: payload.rootTaskId,
+      action: "TASK_RESTORED",
+      summary: `撤回删除并恢复了任务 ${restoredRootKey}「${payload.rootTaskTitle}」`,
+    });
+  });
+
+  nonceStore.set(payload.nonce, payload.expiresAt);
+
+  emitRealtime(actor, {
+    projectId: project.id,
+    taskId: payload.rootTaskId,
+    summary: `撤回删除并恢复了任务 ${restoredRootKey}「${payload.rootTaskTitle}」`,
+    realtimeType: "TASK_CREATED",
+  });
+
+  return {
+    restored: true,
+    taskId: payload.rootTaskId,
+    key: restoredRootKey,
+    title: payload.rootTaskTitle,
+    restoredTaskCount: actualRestoredTaskCount,
+    restoredDependencyCount,
+  };
 }
 
 export async function addTaskDependency(
